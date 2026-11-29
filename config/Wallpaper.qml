@@ -24,7 +24,7 @@ PanelWindow {
     layer.enabled: true
     layer.effect: MultiEffect {
       blurEnabled: true
-      blurMax: 96
+      blurMax: 64
       blurMultiplier: 1.4
       blur: OverviewState.open ? 0.8 : 0.0
       contrast: OverviewState.open ? 0.08 : 0.0
