@@ -175,8 +175,6 @@ ShellRoot {
           || (clipboard.open || clipboard.closePending)
           || ((wallpaperPicker.opened || wallpaperPicker.closePending) && wallpaperPicker.imagesLoaded)
           || (avatarPicker.opened || avatarPicker.closePending)
-          || (ClockState.open && (!ClockState.screen || ClockState.screen === modelData))
-          || (SettingsState.open && (!SettingsState.screen || SettingsState.screen === modelData))
 
         MouseArea {
           anchors.fill: parent
