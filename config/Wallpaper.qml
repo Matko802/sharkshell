@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import Quickshell
 import Quickshell.Wayland
 import "Util.js" as Util
@@ -20,6 +21,13 @@ PanelWindow {
 
     anchors.fill: parent
     clip: true
+    layer.enabled: true
+    layer.effect: MultiEffect {
+      blurEnabled: true
+      blurMax: 64
+      blur: OverviewState.open ? 0.5 : 0.0
+      Behavior on blur { NumberAnimation { duration: 350; easing.type: Easing.OutCubic } }
+    }
 
     property bool frontIsA: true
     property var pending: null
