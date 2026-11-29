@@ -16,7 +16,7 @@ PanelWindow {
   WlrLayershell.namespace: "quickshell-wallpaper"
   WlrLayershell.layer: WlrLayer.Background
 
-  Item {
+Item {
     id: bg
 
     anchors.fill: parent
@@ -24,12 +24,25 @@ PanelWindow {
     layer.enabled: true
     layer.effect: MultiEffect {
       blurEnabled: true
-      blurMax: 96
-      blur: OverviewState.open ? 0.8 : 0.0
-      brightness: OverviewState.open ? -0.2 : 0.0
+      blurMax: 64
+      blurMultiplier: 1.5
+      blur: OverviewState.open ? 0.52 : 0.0
+      brightness: OverviewState.open ? -0.04 : 0.0
+      contrast: OverviewState.open ? 0.06 : 0.0
+      saturation: 0.0
+
       Behavior on blur { NumberAnimation { duration: 350; easing.type: Easing.OutCubic } }
       Behavior on brightness { NumberAnimation { duration: 350; easing.type: Easing.OutCubic } }
+      Behavior on contrast { NumberAnimation { duration: 350; easing.type: Easing.OutCubic } }
     }
+
+    Rectangle {
+      anchors.fill: parent
+      color: "#000000"
+      opacity: OverviewState.open ? 0.28 : 0.0
+      Behavior on opacity { NumberAnimation { duration: 350; easing.type: Easing.OutCubic } }
+    }
+  }
 
     property bool frontIsA: true
     property var pending: null
