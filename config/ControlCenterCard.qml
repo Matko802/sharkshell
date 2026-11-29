@@ -19,7 +19,7 @@ PanelWindow {
   color: "transparent"
   WlrLayershell.namespace: "quickshell-modal"
   BackgroundEffect.blurRegion: Region { item: TransparencyState.transparent && card.slideProg > 0 ? card : null }
-  WlrLayershell.layer: WlrLayer.Top
+  WlrLayershell.layer: WlrLayer.Overlay
   WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
   screen: ccCard.targetScreen
   visible: ccCard.shown && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)

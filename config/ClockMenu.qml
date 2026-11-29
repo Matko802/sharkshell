@@ -22,7 +22,7 @@ PanelWindow {
   color: "transparent"
   WlrLayershell.namespace: "quickshell-modal"
   BackgroundEffect.blurRegion: Region { item: TransparencyState.transparent ? card : null }
-  WlrLayershell.layer: WlrLayer.Top
+  WlrLayershell.layer: WlrLayer.Overlay
   WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
 
   property bool shown: false
