@@ -25,7 +25,7 @@ PanelWindow {
     layer.effect: MultiEffect {
       blurEnabled: true
       blurMax: 50
-      blurMultiplier: 2
+      blurMultiplier: 1.2
       blur: OverviewState.open ? 0.8 : 0.0
       Behavior on blur { NumberAnimation { duration: 350; easing.type: Easing.OutCubic } }
     }
