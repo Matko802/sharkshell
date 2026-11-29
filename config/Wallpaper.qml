@@ -26,8 +26,10 @@ PanelWindow {
       blurEnabled: true
       blurMax: 50
       blurMultiplier: 1.2
+      brightness: OverviewState.open ? -0.1 : 0.0
       blur: OverviewState.open ? 0.8 : 0.0
       Behavior on blur { NumberAnimation { duration: 350; easing.type: Easing.OutCubic } }
+      Behavior on brightness { NumberAnimation { duration: 350; easing.type: Easing.OutCubic } }
     }
 
     property bool frontIsA: true
