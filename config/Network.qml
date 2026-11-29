@@ -27,6 +27,7 @@ Scope {
   property var ethPending: ({})
   property var ethQueue: []
   property string wifiPending: ""
+  property bool watcherStopped: false
 
   readonly property bool hasEthernet: ethDevices.length > 0
   readonly property bool wifiToggleChecked: wifiPending !== "" ? wifiPending === "on" : wifiEnabled
@@ -102,14 +103,28 @@ Scope {
     onTriggered: root.wifiPending = ""
   }
 
+  function ethConnected(state) {
+    return state.indexOf("connected") === 0
+  }
+
   function ethChecked(device) {
     if (root.ethPending[device] !== undefined)
       return root.ethPending[device]
     for (let i = 0; i < root.ethDevices.length; i++) {
       if (root.ethDevices[i].name === device)
-        return root.ethDevices[i].state === "connected"
+        return root.ethConnected(root.ethDevices[i].state)
     }
     return false
+  }
+
+  function sameEthDevices(devs) {
+    if (devs.length !== root.ethDevices.length)
+      return false
+    for (let i = 0; i < devs.length; i++) {
+      if (devs[i].name !== root.ethDevices[i].name || devs[i].state !== root.ethDevices[i].state)
+        return false
+    }
+    return true
   }
 
   function clearEthPending(device) {
@@ -131,7 +146,7 @@ Scope {
           break
         }
       }
-      if ((pending[device] && state === "connected") || (!pending[device] && state === "disconnected")) {
+      if (pending[device] ? root.ethConnected(state) : (state === "disconnected" || state === "unavailable" || state === "unmanaged")) {
         delete pending[device]
         changed = true
       }
@@ -182,8 +197,11 @@ Scope {
 
   Timer {
     id: ethPendingTimer
-    interval: 5000
-    onTriggered: root.ethPending = ({})
+    interval: 10000
+    onTriggered: {
+      if (!ethProc.running)
+        root.ethPending = ({})
+    }
   }
 
   function scan() {
@@ -346,8 +364,32 @@ Scope {
 
   Process {
     id: watcher
-    running: !IdleManager.gaming
-    command: ["stdbuf", "-oL", "sh", "-c", "L=\"\"; PR=-1; PT=-1; while :; do R=$(nmcli radio wifi 2>/dev/null); WP=0; nmcli -t -f DEVICE,TYPE device status 2>/dev/null | grep -q '^[^:]*:wifi$' && WP=1; K=off; S=0; N=\"\"; IF=\"\"; if nmcli -t -f TYPE,STATE device status 2>/dev/null | grep -q '^ethernet:connected'; then K=eth; IF=$(nmcli -t -f DEVICE,TYPE,STATE device status 2>/dev/null | awk -F: '$2==\"ethernet\"&&$3==\"connected\"{print $1; exit}'); else L2=$(nmcli -t -f in-use,signal,ssid dev wifi 2>/dev/null | grep '^\\*' | head -n1); if [ -n \"$L2\" ]; then K=wifi; S=$(printf '%s' \"$L2\" | cut -d: -f2); N=$(printf '%s' \"$L2\" | cut -d: -f3-); IF=$(nmcli -t -f DEVICE,TYPE,STATE device status 2>/dev/null | awk -F: '$2==\"wifi\"&&$3==\"connected\"{print $1; exit}'); fi; fi; AC=$(nmcli -t -f NAME,TYPE connection show --active 2>/dev/null | awk -F: '$NF==\"wifi\"{sub(/:wifi$/,\"\");print;exit}'); ED=$(nmcli -t -f DEVICE,TYPE,STATE device status 2>/dev/null | awk -F: '$2==\"ethernet\"{printf \"%s=%s,\",$1,$3}'); RX=$(cat /sys/class/net/$IF/statistics/rx_bytes 2>/dev/null || echo 0); TX=$(cat /sys/class/net/$IF/statistics/tx_bytes 2>/dev/null || echo 0); DN=0; UP=0; if [ -n \"$IF\" ] && [ \"$PR\" -ge 0 ]; then DN=$(((RX-PR)/2)); UP=$(((TX-PT)/2)); fi; [ $DN -lt 0 ] && DN=0; [ $UP -lt 0 ] && UP=0; PR=$RX; PT=$TX; V=\"kind:$K|sig:$S|ssid:$N|radio:$R|wp:$WP|if:$IF|dn:$DN|up:$UP|ac:$AC|eth:$ED\"; if [ \"$V\" != \"$L\" ]; then printf '%s\\n' \"$V\"; L=\"$V\"; fi; sleep 2; done"]
+    running: !IdleManager.gaming && !root.watcherStopped
+    onRunningChanged: {
+      if (running || IdleManager.gaming)
+        return
+      root.watcherStopped = true
+      watcherRestartTimer.restart()
+    }
+    command: ["stdbuf", "-oL", "sh", "-c",
+      "L=\"\"; PR=-1; PT=-1; while :; do"
+      + " R=$(timeout 5 nmcli radio wifi 2>/dev/null);"
+      + " ST=$(timeout 5 nmcli -t -f DEVICE,TYPE,STATE device status 2>/dev/null);"
+      + " WP=0; printf '%s\\n' \"$ST\" | grep -q '^[^:]*:wifi:' && WP=1;"
+      + " K=off; S=0; N=\"\"; IF=\"\";"
+      + " ETH=$(printf '%s\\n' \"$ST\" | awk -F: '$2==\"ethernet\"{printf \"%s=%s,\",$1,$3}');"
+      + " EIF=$(printf '%s\\n' \"$ST\" | awk -F: '$2==\"ethernet\"&&$3 ~ /^connected/{print $1; exit}');"
+      + " WIF=$(printf '%s\\n' \"$ST\" | awk -F: '$2==\"wifi\"&&$3 ~ /^connected/{print $1; exit}');"
+      + " if [ -n \"$EIF\" ]; then K=eth; IF=\"$EIF\"; elif [ -n \"$WIF\" ]; then K=wifi; IF=\"$WIF\"; fi;"
+      + " if [ -n \"$WIF\" ]; then L2=$(timeout 15 nmcli -t -f in-use,signal,ssid dev wifi 2>/dev/null | grep '^\\*' | head -n1);"
+      + " if [ -n \"$L2\" ]; then S=$(printf '%s' \"$L2\" | cut -d: -f2); N=$(printf '%s' \"$L2\" | cut -d: -f3-); fi; fi;"
+      + " AC=$(timeout 5 nmcli -t -f NAME,TYPE connection show --active 2>/dev/null | awk -F: '$NF==\"wifi\"{sub(/:wifi$/,\"\");print;exit}');"
+      + " RX=$(cat /sys/class/net/$IF/statistics/rx_bytes 2>/dev/null || echo 0);"
+      + " TX=$(cat /sys/class/net/$IF/statistics/tx_bytes 2>/dev/null || echo 0);"
+      + " DN=0; UP=0; if [ -n \"$IF\" ] && [ \"$PR\" -ge 0 ]; then DN=$(((RX-PR)/2)); UP=$(((TX-PT)/2)); fi;"
+      + " [ \"$DN\" -lt 0 ] && DN=0; [ \"$UP\" -lt 0 ] && UP=0; PR=$RX; PT=$TX;"
+      + " V=\"kind:$K|sig:$S|ssid:$N|radio:$R|wp:$WP|if:$IF|dn:$DN|up:$UP|ac:$AC|eth:$ETH\";"
+      + " if [ \"$V\" != \"$L\" ]; then printf '%s\\n' \"$V\"; L=\"$V\"; fi; sleep 2; done"]
     stdout: SplitParser {
       onRead: data => {
         let k = "off", s = 0, n = "", r = "", wp = 0, ifn = "", dn = 0, up = 0
@@ -376,12 +418,13 @@ Scope {
                 return
               devs.push({ "name": item.slice(0, eq), "state": item.slice(eq + 1) })
             })
-            root.ethDevices = devs
+            if (!root.sameEthDevices(devs))
+              root.ethDevices = devs
           }
         })
         root.kind = k
         root.sig = s
-        root.ssid = n
+        root.ssid = n !== "" ? n : root.activeSsid
         root.wifiEnabled = r.trim() === "enabled"
         root.wifiPresent = wp === 1
         root.reconcileWifiPending()
@@ -390,5 +433,11 @@ Scope {
         root.upRate = up
       }
     }
+  }
+
+  Timer {
+    id: watcherRestartTimer
+    interval: 2000
+    onTriggered: root.watcherStopped = false
   }
 }
