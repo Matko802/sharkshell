@@ -37,7 +37,7 @@ ShellRoot {
     model: Quickshell.screens
     delegate: Component {
       PanelWindow {
-        id: barWindow
+        id: barExclusion
         required property var modelData
         screen: modelData
         anchors.top: true
@@ -46,8 +46,31 @@ ShellRoot {
         implicitHeight: 31
         color: "transparent"
         exclusionMode: ExclusionMode.Auto
-        exclusiveZone: OverviewState.open ? 0 : 31
+        exclusiveZone: root.barShown && !OverviewState.open ? 31 : 0
+        WlrLayershell.namespace: "quickshell-exclusion"
+        WlrLayershell.layer: WlrLayer.Overlay
+        mask: Region {}
+      }
+    }
+  }
+
+  Variants {
+    model: Quickshell.screens
+    delegate: Component {
+      PanelWindow {
+        id: barWindow
+        required property var modelData
+        screen: modelData
+        anchors.top: true
+        anchors.bottom: true
+        anchors.left: true
+        anchors.right: true
+        color: "transparent"
+        exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "quickshell"
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.keyboardFocus: (ClockState.open || SettingsState.open) ? WlrKeyboardFocus.Exclusive
+          : (ControlState.open ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None)
         readonly property bool blurWanted: root.barShown && TransparencyState.transparent && !IdleManager.gaming
         property bool blurActive: false
         property real blurProg: 0
@@ -81,28 +104,18 @@ ShellRoot {
           }
         }
         readonly property bool barVisible: root.barShown || clockMenu.shown || settingsMenu.shown || controlCard.shown
+        readonly property bool menuOpen: clockMenu.shown || settingsMenu.shown || controlCard.shown
         visible: barVisible
-        mask: Region { item: root.barShown ? barBg : null }
-        WlrLayershell.layer: WlrLayer.Overlay
-        BackgroundEffect.blurRegion: Region { item: blurTracker }
-        Rectangle {
-          id: barBg
-          anchors.top: parent.top
-          anchors.left: parent.left
-          anchors.right: parent.right
-          height: Theme.barHeight
-          color: Theme.bg
-          opacity: root.barShown ? 1 : 0
-          visible: opacity > 0.01
-          Bar { anchors.fill: parent }
+        mask: Region { item: barWindow.menuOpen ? inputFull : (root.barShown ? barBg : null) }
+        BackgroundEffect.blurRegion: Region {
+          Region { item: blurTracker }
+          Region { item: TransparencyState.transparent && controlCard.shown ? controlCard.blurItem : null }
+          Region { item: TransparencyState.transparent && clockMenu.shown ? clockMenu.blurItem : null }
+          Region { item: TransparencyState.transparent && settingsMenu.shown ? settingsMenu.blurItem : null }
         }
-        Rectangle {
-          id: blurTracker
-          anchors.top: parent.top
-          anchors.left: parent.left
-          width: Math.ceil(parent.width * barWindow.blurProg)
-          height: Math.ceil(barBg.height * barWindow.blurProg)
-          color: "transparent"
+        Item {
+          id: inputFull
+          anchors.fill: parent
         }
         ControlCenterCard {
           id: controlCard
@@ -121,6 +134,25 @@ ShellRoot {
             else if (action === "avatar")
               avatarPicker.toggle()
           }
+        }
+        Rectangle {
+          id: barBg
+          anchors.top: parent.top
+          anchors.left: parent.left
+          anchors.right: parent.right
+          height: Theme.barHeight
+          color: Theme.bg
+          opacity: root.barShown ? 1 : 0
+          visible: opacity > 0.01
+          Bar { anchors.fill: parent }
+        }
+        Rectangle {
+          id: blurTracker
+          anchors.top: parent.top
+          anchors.left: parent.left
+          width: Math.ceil(parent.width * barWindow.blurProg)
+          height: Math.ceil(barBg.height * barWindow.blurProg)
+          color: "transparent"
         }
       }
     }
@@ -175,8 +207,6 @@ ShellRoot {
           || (clipboard.open || clipboard.closePending)
           || ((wallpaperPicker.opened || wallpaperPicker.closePending) && wallpaperPicker.imagesLoaded)
           || (avatarPicker.opened || avatarPicker.closePending)
-          || (ClockState.open && (!ClockState.screen || ClockState.screen === modelData))
-          || (SettingsState.open && (!SettingsState.screen || SettingsState.screen === modelData))
 
         MouseArea {
           anchors.fill: parent

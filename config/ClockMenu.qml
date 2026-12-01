@@ -9,21 +9,12 @@ import Quickshell.Widgets
 import Quickshell.Services.Mpris
 import "Util.js" as Util
 
-PanelWindow {
+Item {
   id: root
+  anchors.fill: parent
 
   property var targetScreen: null
-
-  anchors.top: true
-  anchors.bottom: true
-  anchors.left: true
-  anchors.right: true
-  exclusionMode: ExclusionMode.Ignore
-  color: "transparent"
-  WlrLayershell.namespace: "quickshell-modal"
-  BackgroundEffect.blurRegion: Region { item: TransparencyState.transparent ? card : null }
-  WlrLayershell.layer: WlrLayer.Overlay
-  WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+  readonly property Item blurItem: card
 
   property bool shown: false
   property bool handingOver: false
@@ -73,10 +64,7 @@ PanelWindow {
   property var gpuHist: []
   property var _prevCpu: null
 
-  screen: root.targetScreen
   visible: root.shown && (!ClockState.screen || ClockState.screen === root.targetScreen)
-  implicitWidth: 700
-  implicitHeight: 424
 
   function pushHist(arr, v) {
     let a = arr.slice()

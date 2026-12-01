@@ -6,21 +6,12 @@ import Quickshell.Wayland
 import Quickshell.Services.Pipewire
 import "Util.js" as Util
 
-PanelWindow {
+Item {
   id: root
+  anchors.fill: parent
 
   property var targetScreen: null
-
-  anchors.top: true
-  anchors.bottom: true
-  anchors.left: true
-  anchors.right: true
-  exclusionMode: ExclusionMode.Ignore
-  color: "transparent"
-  WlrLayershell.namespace: "quickshell-modal"
-  BackgroundEffect.blurRegion: Region { item: TransparencyState.transparent ? card : null }
-  WlrLayershell.layer: WlrLayer.Overlay
-  WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+  readonly property Item blurItem: card
 
   property bool shown: false
 
@@ -176,10 +167,7 @@ PanelWindow {
     if (root.selIdx >= items.length) root.selIdx = items.length - 1
   }
 
-  screen: root.targetScreen
   visible: root.shown && (!SettingsState.screen || SettingsState.screen === root.targetScreen)
-  implicitWidth: 700
-  implicitHeight: 424
 
   Connections {
     target: SettingsState
