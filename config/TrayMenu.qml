@@ -63,7 +63,7 @@ Item {
     BackgroundEffect.blurRegion: Region { item: TransparencyState.transparent && root.open ? card : null }
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-    visible: root.open
+    visible: root.open && root.anchorWindow && root.anchorWindow.visible
 
     onVisibleChanged: {
       if (visible)
