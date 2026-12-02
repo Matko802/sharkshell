@@ -109,30 +109,39 @@ ShellRoot {
         mask: Region { item: barWindow.menuOpen ? inputFull : (root.barShown ? barBg : null) }
         BackgroundEffect.blurRegion: Region {
           Region { item: blurTracker }
-          Region { item: TransparencyState.transparent && controlCard.shown ? controlCard.blurItem : null }
-          Region { item: TransparencyState.transparent && clockMenu.shown ? clockMenu.blurItem : null }
-          Region { item: TransparencyState.transparent && settingsMenu.shown ? settingsMenu.blurItem : null }
+          Region { item: controlCard.blurItem }
+          Region { item: clockMenu.blurItem }
+          Region { item: settingsMenu.blurItem }
         }
         Item {
           id: inputFull
           anchors.fill: parent
         }
-        ControlCenterCard {
-          id: controlCard
-          targetScreen: modelData
-        }
-        ClockMenu {
-          id: clockMenu
-          targetScreen: modelData
-        }
-        SettingsMenu {
-          id: settingsMenu
-          targetScreen: modelData
-          onChoose: action => {
-            if (action === "wallpaper")
-              wallpaperPicker.toggle()
-            else if (action === "avatar")
-              avatarPicker.toggle()
+        Item {
+          id: cardArea
+          anchors.top: parent.top
+          anchors.topMargin: Theme.barHeight
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
+          clip: true
+          ControlCenterCard {
+            id: controlCard
+            targetScreen: modelData
+          }
+          ClockMenu {
+            id: clockMenu
+            targetScreen: modelData
+          }
+          SettingsMenu {
+            id: settingsMenu
+            targetScreen: modelData
+            onChoose: action => {
+              if (action === "wallpaper")
+                wallpaperPicker.toggle()
+              else if (action === "avatar")
+                avatarPicker.toggle()
+            }
           }
         }
         Rectangle {
@@ -150,8 +159,8 @@ ShellRoot {
           id: blurTracker
           anchors.top: parent.top
           anchors.left: parent.left
-          width: Math.ceil(parent.width * barWindow.blurProg)
-          height: Math.ceil(barBg.height * barWindow.blurProg)
+          width: root.barShown ? Math.ceil(parent.width * barWindow.blurProg) : 0
+          height: root.barShown ? Math.ceil(barBg.height * barWindow.blurProg) : 0
           color: "transparent"
         }
       }

@@ -11,7 +11,7 @@ Item {
   anchors.fill: parent
 
   property var targetScreen: null
-  readonly property Item blurItem: card
+  readonly property Item blurItem: blurGate
 
   property bool shown: false
 
@@ -189,19 +189,19 @@ Item {
     if (shown) {
       if (SettingsState.enterFromRight) {
         SettingsState.enterFromRight = false
-        card.y = 30
+        card.y = 0
         card.x = card.width + 8
         handoverIn.restart()
       } else {
         card.x = 0
-        card.y = 30 - card.height - 8
+        card.y = -card.height - 8
         slideIn.restart()
       }
       focusTimer.restart()
     }
   }
-  NumberAnimation { id: slideIn; target: card; property: "y"; to: 30; duration: 250; easing.type: Easing.OutCubic }
-  NumberAnimation { id: slideOut; target: card; property: "y"; to: 30 - card.height - 12; duration: 250; easing.type: Easing.InCubic; onFinished: root.shown = false }
+  NumberAnimation { id: slideIn; target: card; property: "y"; to: 0; duration: 250; easing.type: Easing.OutCubic }
+  NumberAnimation { id: slideOut; target: card; property: "y"; to: -card.height - 12; duration: 250; easing.type: Easing.InCubic; onFinished: root.shown = false }
   NumberAnimation { id: handoverIn; target: card; property: "x"; to: 0; duration: 130; easing.type: Easing.OutCubic }
   Timer {
     id: focusTimer
@@ -231,6 +231,15 @@ Item {
     color: Theme.bg
     border.color: Theme.outline
     border.width: 1
+
+      Rectangle {
+        id: blurGate
+        color: "transparent"
+        width: SettingsState.open && TransparencyState.transparent
+          && (!SettingsState.screen || SettingsState.screen === root.targetScreen) ? card.width : 0
+        height: SettingsState.open && TransparencyState.transparent
+          && (!SettingsState.screen || SettingsState.screen === root.targetScreen) ? card.height : 0
+      }
 
       ColumnLayout {
         anchors.left: parent.left

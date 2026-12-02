@@ -13,11 +13,24 @@ Item {
   signal requestClose()
 
   readonly property real cardW: 240
-  readonly property point iconPos: root.anchorItem
-    ? root.anchorItem.mapToItem(null, root.anchorItem.width / 2, root.anchorItem.height)
-    : Qt.point(0, 0)
+
+  function scenePos(item) {
+    let x = 0
+    let y = 0
+    let it = item
+    while (it) {
+      x += it.x
+      y += it.y
+      it = it.parent
+    }
+    return Qt.point(x, y)
+  }
+
+  readonly property point anchorPos: root.anchorItem ? root.scenePos(root.anchorItem) : Qt.point(0, 0)
+  readonly property point iconPos: Qt.point(root.anchorPos.x + (root.anchorItem ? root.anchorItem.width / 2 : 0),
+    root.anchorPos.y + (root.anchorItem ? root.anchorItem.height : 0))
   readonly property real cardX: Math.max(8, Math.min(root.anchorWindow.width - root.cardW - 8, root.iconPos.x - root.cardW / 2))
-  readonly property real cardY: root.anchorWindow.height + 4
+  readonly property real cardY: Theme.barHeight + 4
 
   property real showProg: root.open ? 1 : 0
   Behavior on showProg { NumberAnimation { duration: 150; easing.type: Easing.OutExpo } }

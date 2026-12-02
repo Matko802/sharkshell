@@ -14,7 +14,7 @@ Item {
   anchors.fill: parent
 
   property var targetScreen: null
-  readonly property Item blurItem: card
+  readonly property Item blurItem: blurGate
 
   property bool shown: false
   property bool handingOver: false
@@ -202,13 +202,13 @@ Item {
   }
   onShownChanged: {
     if (shown) {
-      card.y = 30 - card.height - 8
+      card.y = -card.height - 8
       slideIn.restart()
       focusTimer.restart()
     }
   }
-  NumberAnimation { id: slideIn; target: card; property: "y"; to: 30; duration: 250; easing.type: Easing.OutCubic }
-  NumberAnimation { id: slideOut; target: card; property: "y"; to: 30 - card.height - 12; duration: 250; easing.type: Easing.InCubic; onFinished: root.shown = false }
+  NumberAnimation { id: slideIn; target: card; property: "y"; to: 0; duration: 250; easing.type: Easing.OutCubic }
+  NumberAnimation { id: slideOut; target: card; property: "y"; to: -card.height - 12; duration: 250; easing.type: Easing.InCubic; onFinished: root.shown = false }
   NumberAnimation {
     id: handoverOut
     target: card
@@ -264,6 +264,15 @@ Item {
     Keys.onEscapePressed: ClockState.close()
 
     MouseArea { anchors.fill: parent }
+
+    Rectangle {
+      id: blurGate
+      color: "transparent"
+      width: ClockState.open && TransparencyState.transparent
+        && (!ClockState.screen || ClockState.screen === root.targetScreen) ? card.width : 0
+      height: ClockState.open && TransparencyState.transparent
+        && (!ClockState.screen || ClockState.screen === root.targetScreen) ? card.height : 0
+    }
 
     ColumnLayout {
       id: col
