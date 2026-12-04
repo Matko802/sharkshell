@@ -65,7 +65,7 @@ let
     '';
     meta = {
       mainProgram = "sharkshell";
-      description = "Sharkshell Quickshell desktop shell (wrapped quickshell + Power plugin)";
+      description = "Sharkshell Quickshell desktop shell with a native Rust daemon";
       homepage = "https://github.com/Matko802/sharkshell";
       license = pkgs.lib.licenses.mit;
       platforms = pkgs.lib.platforms.linux;
