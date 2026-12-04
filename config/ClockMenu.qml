@@ -118,14 +118,28 @@ Item {
     }
   }
 
+  function syncOpen() {
+    const active = ClockState.open && (!ClockState.screen || ClockState.screen === root.targetScreen)
+    if (active) {
+      if (root.handingOver) {
+        handoverOut.stop()
+        root.handingOver = false
+        card.x = 0
+      }
+      slideOut.stop()
+      if (root.shown)
+        slideIn.restart()
+      else
+        root.shown = true
+    } else if (root.shown && !root.handingOver) {
+      slideIn.stop()
+      slideOut.restart()
+    }
+  }
   Connections {
     target: ClockState
-    function onOpenChanged() {
-      if (ClockState.open && (!ClockState.screen || ClockState.screen === root.targetScreen))
-        root.shown = true
-      else if (!ClockState.open && root.shown && !root.handingOver && !slideOut.running)
-        slideOut.restart()
-    }
+    function onOpenChanged() { root.syncOpen() }
+    function onScreenChanged() { root.syncOpen() }
   }
   onShownChanged: {
     if (shown) {
@@ -135,7 +149,18 @@ Item {
     }
   }
   NumberAnimation { id: slideIn; target: card; property: "y"; to: 0; duration: 250; easing.type: Easing.OutCubic }
-  NumberAnimation { id: slideOut; target: card; property: "y"; to: -card.height - 12; duration: 250; easing.type: Easing.InCubic; onFinished: root.shown = false }
+  NumberAnimation {
+    id: slideOut
+    target: card
+    property: "y"
+    to: -card.height - 12
+    duration: 250
+    easing.type: Easing.InCubic
+    onFinished: {
+      if (!ClockState.open || (ClockState.screen && ClockState.screen !== root.targetScreen))
+        root.shown = false
+    }
+  }
   NumberAnimation {
     id: handoverOut
     target: card

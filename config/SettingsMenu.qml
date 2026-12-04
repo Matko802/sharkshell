@@ -168,21 +168,29 @@ Item {
 
   visible: root.shown && (!SettingsState.screen || SettingsState.screen === root.targetScreen)
 
+  function syncOpen() {
+    const active = SettingsState.open && (!SettingsState.screen || SettingsState.screen === root.targetScreen)
+    if (active) {
+      slideOut.stop()
+      root.activeTab = SettingsState.startTab
+      root.selIdx = 0
+      root.hoverIdx = -1
+      root.hoverTab = -1
+      SettingsState.startTab = 0
+      VisualizerState.checkBackends()
+      if (root.shown)
+        slideIn.restart()
+      else
+        root.shown = true
+    } else if (root.shown) {
+      slideIn.stop()
+      slideOut.restart()
+    }
+  }
   Connections {
     target: SettingsState
-    function onOpenChanged() {
-      if (SettingsState.open && (!SettingsState.screen || SettingsState.screen === root.targetScreen)) {
-        root.shown = true
-        root.activeTab = SettingsState.startTab
-        root.selIdx = 0
-        root.hoverIdx = -1
-        root.hoverTab = -1
-        SettingsState.startTab = 0
-        VisualizerState.checkBackends()
-      }
-      else if (!SettingsState.open && root.shown && !slideOut.running)
-        slideOut.restart()
-    }
+    function onOpenChanged() { root.syncOpen() }
+    function onScreenChanged() { root.syncOpen() }
   }
   onShownChanged: {
     if (shown) {
@@ -200,7 +208,18 @@ Item {
     }
   }
   NumberAnimation { id: slideIn; target: card; property: "y"; to: 0; duration: 250; easing.type: Easing.OutCubic }
-  NumberAnimation { id: slideOut; target: card; property: "y"; to: -card.height - 12; duration: 250; easing.type: Easing.InCubic; onFinished: root.shown = false }
+  NumberAnimation {
+    id: slideOut
+    target: card
+    property: "y"
+    to: -card.height - 12
+    duration: 250
+    easing.type: Easing.InCubic
+    onFinished: {
+      if (!SettingsState.open || (SettingsState.screen && SettingsState.screen !== root.targetScreen))
+        root.shown = false
+    }
+  }
   NumberAnimation { id: handoverIn; target: card; property: "x"; to: 0; duration: 130; easing.type: Easing.OutCubic }
   Timer {
     id: focusTimer
