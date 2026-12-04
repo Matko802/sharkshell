@@ -4,6 +4,7 @@ import Quickshell
 Item {
   id: root
   anchors.fill: parent
+  visible: root.shown
 
   property var targetScreen: null
   signal choose(string action)
