@@ -7,10 +7,6 @@ import Quickshell.Services.Pipewire
 
 Item {
   id: root
-  anchors.fill: parent
-
-  property var targetScreen: null
-  readonly property Item blurItem: card
 
   property bool shown: false
 
@@ -166,61 +162,21 @@ Item {
     if (root.selIdx >= items.length) root.selIdx = items.length - 1
   }
 
-  visible: root.shown && (!SettingsState.screen || SettingsState.screen === root.targetScreen)
-
-  function syncOpen() {
-    const active = SettingsState.open && (!SettingsState.screen || SettingsState.screen === root.targetScreen)
-    if (active) {
-      slideOut.stop()
-      root.activeTab = SettingsState.startTab
-      root.selIdx = 0
-      root.hoverIdx = -1
-      root.hoverTab = -1
-      SettingsState.startTab = 0
-      VisualizerState.checkBackends()
-      if (root.shown)
-        slideIn.restart()
-      else
-        root.shown = true
-    } else if (root.shown) {
-      slideIn.stop()
-      slideOut.restart()
-    }
+  function prepareOpen() {
+    root.activeTab = SettingsState.startTab
+    root.selIdx = 0
+    root.hoverIdx = -1
+    root.hoverTab = -1
+    SettingsState.startTab = 0
+    VisualizerState.checkBackends()
   }
-  Connections {
-    target: SettingsState
-    function onOpenChanged() { root.syncOpen() }
-    function onScreenChanged() { root.syncOpen() }
+  function grabFocus() {
+    focusTimer.restart()
   }
   onShownChanged: {
-    if (shown) {
-      if (SettingsState.enterFromRight) {
-        SettingsState.enterFromRight = false
-        card.y = 0
-        card.x = card.width + 8
-        handoverIn.restart()
-      } else {
-        card.x = 0
-        card.y = -card.height - 8
-        slideIn.restart()
-      }
+    if (shown)
       focusTimer.restart()
-    }
   }
-  NumberAnimation { id: slideIn; target: card; property: "y"; to: 0; duration: 250; easing.type: Easing.OutCubic }
-  NumberAnimation {
-    id: slideOut
-    target: card
-    property: "y"
-    to: -card.height - 12
-    duration: 250
-    easing.type: Easing.InCubic
-    onFinished: {
-      if (!SettingsState.open || (SettingsState.screen && SettingsState.screen !== root.targetScreen))
-        root.shown = false
-    }
-  }
-  NumberAnimation { id: handoverIn; target: card; property: "x"; to: 0; duration: 130; easing.type: Easing.OutCubic }
   Timer {
     id: focusTimer
     interval: 50
@@ -231,24 +187,10 @@ Item {
     }
   }
 
-  MouseArea {
-    anchors.fill: parent
-    onClicked: mouse => {
-      if (mouse.x >= card.x && mouse.x < card.x + card.width && mouse.y >= card.y && mouse.y < card.y + card.height)
-        return
-      SettingsState.close()
-    }
-  }
-
-  Rectangle {
+  Item {
     id: card
-    width: 700
-    height: 424
+    anchors.fill: parent
     clip: true
-    anchors.horizontalCenter: parent.horizontalCenter
-    color: Theme.bg
-    border.color: Theme.outline
-    border.width: 1
 
       ColumnLayout {
         anchors.left: parent.left

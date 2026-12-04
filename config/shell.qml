@@ -106,15 +106,14 @@ ShellRoot {
             barWindow.blurProg = 0
           }
         }
-        readonly property bool barVisible: root.barShown || clockMenu.shown || settingsMenu.shown || controlCard.shown
-        readonly property bool menuOpen: clockMenu.shown || settingsMenu.shown || controlCard.shown
+        readonly property bool barVisible: root.barShown || menuBox.shown || controlCard.shown
+        readonly property bool menuOpen: menuBox.shown || controlCard.shown
         visible: barVisible
         mask: Region { item: barWindow.menuOpen ? inputFull : (root.barShown ? barBg : null) }
         BackgroundEffect.blurRegion: Region {
           Region { item: blurTracker }
           Region { item: TransparencyState.transparent && controlCard.shown ? controlCard.blurItem : null }
-          Region { item: TransparencyState.transparent && clockMenu.shown ? clockMenu.blurItem : null }
-          Region { item: TransparencyState.transparent && settingsMenu.shown ? settingsMenu.blurItem : null }
+          Region { item: TransparencyState.transparent && menuBox.shown ? menuBox.blurItem : null }
         }
         Item {
           id: inputFull
@@ -132,12 +131,8 @@ ShellRoot {
             id: controlCard
             targetScreen: modelData
           }
-          ClockMenu {
-            id: clockMenu
-            targetScreen: modelData
-          }
-          SettingsMenu {
-            id: settingsMenu
+          MenuBox {
+            id: menuBox
             targetScreen: modelData
             onChoose: action => {
               if (action === "wallpaper")

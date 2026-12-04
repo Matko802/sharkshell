@@ -10,13 +10,9 @@ import Quickshell.Services.Mpris
 
 Item {
   id: root
-  anchors.fill: parent
 
   property var targetScreen: null
-  readonly property Item blurItem: card
-
   property bool shown: false
-  property bool handingOver: false
   property int activeTab: 0
   property date calDate: new Date()
   property int mediaIdx: 0
@@ -61,8 +57,6 @@ Item {
   property var memHist: []
   property var diskHist: []
   property var gpuHist: []
-
-  visible: root.shown && (!ClockState.screen || ClockState.screen === root.targetScreen)
 
   function pushHist(arr, v) {
     let a = arr.slice()
@@ -118,69 +112,12 @@ Item {
     }
   }
 
-  function syncOpen() {
-    const active = ClockState.open && (!ClockState.screen || ClockState.screen === root.targetScreen)
-    if (active) {
-      if (root.handingOver) {
-        handoverOut.stop()
-        root.handingOver = false
-        card.x = 0
-      }
-      slideOut.stop()
-      if (root.shown)
-        slideIn.restart()
-      else
-        root.shown = true
-    } else if (root.shown && !root.handingOver) {
-      slideIn.stop()
-      slideOut.restart()
-    }
-  }
-  Connections {
-    target: ClockState
-    function onOpenChanged() { root.syncOpen() }
-    function onScreenChanged() { root.syncOpen() }
+  function grabFocus() {
+    focusTimer.restart()
   }
   onShownChanged: {
-    if (shown) {
-      card.y = -card.height - 8
-      slideIn.restart()
+    if (shown)
       focusTimer.restart()
-    }
-  }
-  NumberAnimation { id: slideIn; target: card; property: "y"; to: 0; duration: 250; easing.type: Easing.OutCubic }
-  NumberAnimation {
-    id: slideOut
-    target: card
-    property: "y"
-    to: -card.height - 12
-    duration: 250
-    easing.type: Easing.InCubic
-    onFinished: {
-      if (!ClockState.open || (ClockState.screen && ClockState.screen !== root.targetScreen))
-        root.shown = false
-    }
-  }
-  NumberAnimation {
-    id: handoverOut
-    target: card
-    property: "x"
-    to: -card.width
-    duration: 130
-    easing.type: Easing.OutCubic
-    onFinished: {
-      ClockState.open = false
-      root.shown = false
-      root.handingOver = false
-      card.x = 0
-    }
-  }
-  function startHandover() {
-    if (root.handingOver || !root.shown)
-      return
-    root.handingOver = true
-    SettingsState.openFromClock({ screen: root.targetScreen })
-    handoverOut.restart()
   }
   Timer {
     id: focusTimer
@@ -192,24 +129,10 @@ Item {
     }
   }
 
-  MouseArea {
-    anchors.fill: parent
-    onClicked: mouse => {
-      if (mouse.x >= card.x && mouse.x < card.x + card.width && mouse.y >= card.y && mouse.y < card.y + card.height)
-        return
-      ClockState.close()
-    }
-  }
-
-  Rectangle {
+  Item {
     id: card
-    width: 700
-    height: 424
+    anchors.fill: parent
     clip: true
-    anchors.horizontalCenter: parent.horizontalCenter
-    color: Theme.bg
-    border.color: Theme.outline
-    border.width: 1
     focus: true
     Keys.onTabPressed: root.activeTab = (root.activeTab + 1) % 3
     Keys.onBacktabPressed: root.activeTab = (root.activeTab + 2) % 3
@@ -276,7 +199,7 @@ Item {
             Layout.preferredHeight: 28
             icon: "settings"
             iconSize: 16
-            onClicked: root.startHandover()
+            onClicked: SettingsState.openFromClock({ screen: root.targetScreen })
           }
       }
 

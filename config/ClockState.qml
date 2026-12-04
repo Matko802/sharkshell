@@ -11,7 +11,7 @@ Scope {
 
   IpcHandler {
     target: "clock"
-    function toggle(): void { root.open = !root.open }
+    function toggle(): void { root.toggle(null) }
     function open(): void { root.open = true }
     function close(): void { root.open = false }
   }
