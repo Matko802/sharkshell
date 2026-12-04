@@ -7,7 +7,6 @@ import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Widgets
 import Quickshell.Services.Mpris
-import "Util.js" as Util
 
 Item {
   id: root
@@ -738,7 +737,7 @@ Item {
                           Process {
                             id: visProc
                             running: root.shown && root.activeTab === 2 && VisualizerState.visualizerAvailable
-                            command: ["sh", Quickshell.shellDir + "/qs-run.sh", "sh", "-c", VisualizerState.command(VisualizerState.mode, VisualizerState.bars)]
+                            command: Daemon.guarded(["sh", "-c", VisualizerState.command(VisualizerState.mode, VisualizerState.bars)])
                             stdout: SplitParser {
                               onRead: data => {
                                 const parts = String(data).split(";")

@@ -28,7 +28,7 @@ Text {
   Process {
     id: mangoWatch
     running: false
-    command: ["sh", Quickshell.shellDir + "/qs-run.sh", "stdbuf", "-oL", "mmsg", "watch", "all-monitors"]
+    command: Daemon.guarded(["stdbuf", "-oL", "mmsg", "watch", "all-monitors"])
     stdout: SplitParser {
       onRead: data => {
         try {

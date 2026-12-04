@@ -1,5 +1,4 @@
 import QtQuick
-import "Material.js" as Material
 
 Item {
   id: root

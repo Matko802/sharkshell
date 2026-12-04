@@ -371,7 +371,7 @@ Scope {
       root.watcherStopped = true
       watcherRestartTimer.restart()
     }
-    command: ["sh", Quickshell.shellDir + "/qs-run.sh", "stdbuf", "-oL", "sh", "-c",
+    command: Daemon.guarded(["stdbuf", "-oL", "sh", "-c",
       "P=$PPID; L=\"\"; PR=-1; PT=-1; while kill -0 \"$P\" 2>/dev/null; do"
       + " R=$(timeout 5 nmcli radio wifi 2>/dev/null);"
       + " ST=$(timeout 5 nmcli -t -f DEVICE,TYPE,STATE device status 2>/dev/null);"
@@ -389,7 +389,7 @@ Scope {
       + " DN=0; UP=0; if [ -n \"$IF\" ] && [ \"$PR\" -ge 0 ]; then DN=$(((RX-PR)/2)); UP=$(((TX-PT)/2)); fi;"
       + " [ \"$DN\" -lt 0 ] && DN=0; [ \"$UP\" -lt 0 ] && UP=0; PR=$RX; PT=$TX;"
       + " V=\"kind:$K|sig:$S|ssid:$N|radio:$R|wp:$WP|if:$IF|dn:$DN|up:$UP|ac:$AC|eth:$ETH\";"
-      + " if [ \"$V\" != \"$L\" ]; then printf '%s\\n' \"$V\"; L=\"$V\"; fi; sleep 2; done"]
+      + " if [ \"$V\" != \"$L\" ]; then printf '%s\\n' \"$V\"; L=\"$V\"; fi; sleep 2; done"])
     stdout: SplitParser {
       onRead: data => {
         let k = "off", s = 0, n = "", r = "", wp = 0, ifn = "", dn = 0, up = 0

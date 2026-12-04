@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
-import "Util.js" as Util
 
 Item {
   id: root
@@ -152,7 +151,7 @@ Item {
 
   Process {
     id: visProc
-    command: ["sh", Quickshell.shellDir + "/qs-run.sh", "sh", "-c", VisualizerState.command(VisualizerState.mode, root.topBars)]
+    command: Daemon.guarded(["sh", "-c", VisualizerState.command(VisualizerState.mode, root.topBars)])
     onStarted: root.lastFrame = Date.now()
     onExited: {
       hideTimer.stop()

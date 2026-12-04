@@ -1,5 +1,5 @@
 {
-  description = "sharkshell - Quickshell desktop shell with a native output-power QML plugin";
+  description = "sharkshell - Quickshell desktop shell backed by a native Rust daemon";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
@@ -15,14 +15,12 @@
       packages = forAllSystems (pkgs:
         let
           sharkshellPkgs = pkgs.callPackage ./packaging.nix { };
-          outputPower = pkgs.callPackage ./output-power.nix { };
           sharkshelld = pkgs.callPackage ./sharkshelld.nix { };
         in {
           default = sharkshellPkgs.sharkshell;
           sharkshell = sharkshellPkgs.sharkshell;
           sharkshell-config = sharkshellPkgs.qsConfig;
           shark-colors = sharkshellPkgs.sharkColorsBin;
-          output-power = outputPower;
           sharkshelld = sharkshelld;
         });
 
@@ -39,13 +37,6 @@
         default = pkgs.mkShell {
           packages = with pkgs; [
             quickshell
-            cmake
-            ninja
-            pkg-config
-            wayland
-            wayland-scanner
-            qt6.qtbase
-            qt6.qtdeclarative
             rustc
             cargo
           ];

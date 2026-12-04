@@ -3,6 +3,14 @@ name = "sharkshelld"
 version = "0.1.0"
 edition = "2021"
 
+[[bin]]
+name = "sharkshelld"
+path = "src/main.rs"
+
+[[bin]]
+name = "sharkshellctl"
+path = "src/ctl.rs"
+
 [dependencies]
 libc = "0.2"
 serde_json = "1"

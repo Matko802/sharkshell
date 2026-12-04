@@ -76,22 +76,13 @@ Item {
             return
         root.screenIsOff = off
         const action = off ? "power-off-monitors" : "power-on-monitors"
-        screenProc.command = ["sh", "-c", "command -v niri >/dev/null 2>&1 && niri msg action " + action + " 2>/dev/null || exit 10"]
+        screenProc.command = ["sh", "-c", "command -v niri >/dev/null 2>&1 && exec niri msg action " + action + " 2>/dev/null || true"]
         screenProc.running = true
     }
 
     Process {
         id: screenProc
         running: false
-        onExited: exitCode => {
-            if (exitCode === 10 && powerBridge.item)
-                powerBridge.item.setAllPower(!root.screenIsOff)
-        }
-    }
-
-    Loader {
-        id: powerBridge
-        source: "OutputPowerBridge.qml"
     }
 
     function _restartTimers() {
@@ -254,7 +245,7 @@ Item {
     Process {
         id: activityWatch
         running: root.enabled
-        command: ["sh", Quickshell.shellDir + "/qs-run.sh", "sh", "-c", "command -v mmsg >/dev/null 2>&1 && exec mmsg watch all-devices || exit 0"]
+        command: Daemon.guarded(["sh", "-c", "command -v mmsg >/dev/null 2>&1 && exec mmsg watch all-devices || exit 0"])
         stdout: SplitParser {
             onRead: _ => root.markActive()
         }
@@ -353,7 +344,7 @@ Item {
     Process {
         id: gamepadWatch
         running: root.enabled
-        command: ["sh", Quickshell.shellDir + "/qs-run.sh", "bash", "-c", root.gamepadWatchScript]
+        command: Daemon.guarded(["bash", "-c", root.gamepadWatchScript])
         stdout: SplitParser {
             onRead: _ => root.markActive()
         }

@@ -11,48 +11,35 @@ let
     sed "s|@TEMPLATE_DIR@|$out/matugen/templates|g" $src/config.toml > $out/matugen/config.toml
   '';
 
-  outputPower = pkgs.callPackage ./output-power.nix { };
   sharkshelld = pkgs.callPackage ./sharkshelld.nix { };
 
   sharkColors = pkgs.python3.withPackages (ps: [ ps.materialyoucolor ps.pillow ]);
   sharkColorsBin = pkgs.writeShellScriptBin "shark-colors"
     "exec ${sharkColors}/bin/python3 ${./scripts/shark-colors} \"$@\"";
 
-  ipcSpecs = [
-    { name = "lock"; target = "lock"; action = "lock"; }
-    { name = "powermenu"; target = "power"; action = "toggle"; }
-    { name = "bar"; target = "bar"; action = "toggle"; }
-    { name = "emojipicker"; target = "emoji"; action = "toggle"; }
-    { name = "launcher"; target = "launcher"; action = "toggle"; }
-    { name = "settingsmenu"; target = "settings"; action = "toggle"; }
-    { name = "clipboard"; target = "clipboard"; action = "toggle"; }
-    { name = "clockmenu"; target = "clock"; action = "toggle"; }
-    { name = "perfprofile"; target = "perf"; action = "cycle"; }
+  ipcNames = [
+    "lock"
+    "powermenu"
+    "bar"
+    "emojipicker"
+    "launcher"
+    "settingsmenu"
+    "clipboard"
+    "clockmenu"
+    "perfprofile"
   ];
-
-  ipcCmdsPkg = pkgs.runCommand "sharkshell-ipc-cmds" { } ''
-    mkdir -p $out/bin
-    ${pkgs.lib.concatMapStringsSep "\n" (s: ''
-      cat > $out/bin/${s.name} <<'EOF'
-      #!${pkgs.runtimeShell}
-      exec ${pkgs.quickshell}/bin/quickshell ipc call ${s.target} ${s.action} "$@"
-      EOF
-      chmod +x $out/bin/${s.name}
-    '') ipcSpecs}
-  '';
 
   sharkshell = pkgs.symlinkJoin {
     name = "sharkshell";
-    paths = [ pkgs.quickshell sharkColorsBin ipcCmdsPkg sharkshelld ];
+    paths = [ pkgs.quickshell sharkColorsBin sharkshelld ];
     buildInputs = [ pkgs.makeWrapper ];
     postBuild = ''
-      mkdir -p "$out/lib/qt-6/qml/Quickshell"
-      ln -sfn ${outputPower}/lib/qt-6/qml/Quickshell/Power "$out/lib/qt-6/qml/Quickshell/Power"
       mkdir -p "$out/libexec"
       ln -sfn ${pkgs.quickshell}/bin/.quickshell-wrapped "$out/libexec/sharkshell"
       rm -f "$out/bin/quickshell"
       makeWrapper "$out/libexec/sharkshell" "$out/bin/quickshell" \
         --argv0 sharkshell \
+        --set SHARKSHELL_DAEMON 1 \
         --prefix PATH : "${lib.makeBinPath [ pkgs.imagemagick pkgs.cliphist pkgs.coreutils pkgs.xdg-utils sharkshelld ]}" \
         --prefix XDG_DATA_DIRS : "$out/share" \
         --prefix QT_PLUGIN_PATH : "${pkgs.qt6.qtbase}/${pkgs.qt6.qtbase.qtPluginPrefix}" \
@@ -70,6 +57,11 @@ let
         --suffix QML_IMPORT_PATH : "''${SHARKSHELL_EXTRA_QML_PATH-}" \
         --run 'mkdir -p "''${XDG_CACHE_HOME:-$HOME/.cache}/sharkshell/qmlcache"; export QML_DISK_CACHE_PATH="''${XDG_CACHE_HOME:-$HOME/.cache}/sharkshell/qmlcache"'
       ln -s quickshell "$out/bin/sharkshell"
+      rm -f "$out/bin/sharkshellctl"
+      cp ${sharkshelld}/bin/sharkshellctl "$out/bin/sharkshellctl"
+      for n in ${pkgs.lib.concatStringsSep " " ipcNames}; do
+        ln -sfn sharkshellctl "$out/bin/$n"
+      done
     '';
     meta = {
       mainProgram = "sharkshell";

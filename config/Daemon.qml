@@ -11,7 +11,12 @@ Singleton {
     return dir && dir.length > 0 ? dir + "/sharkshell.sock" : "/tmp/sharkshell.sock"
   }
   readonly property bool connected: socket.connected
+  readonly property bool guardAvailable: Quickshell.env("SHARKSHELL_DAEMON") === "1" || root.daemonAvailable
   property bool daemonAvailable: false
+
+  function guarded(cmd) {
+    return root.guardAvailable ? ["sharkshelld", "spawn", "--"].concat(cmd) : cmd
+  }
 
   signal message(var data)
 

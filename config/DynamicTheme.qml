@@ -2,8 +2,6 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
-import "DynamicColor.js" as DynColor
-import "Util.js" as Util
 
 Scope {
   id: root
@@ -44,15 +42,15 @@ Scope {
   }
 
   function role(name, fallback) {
-    if (root.roles[name] && DynColor.isValid(root.roles[name]))
+    if (root.roles[name] && DynamicColor.isValid(root.roles[name]))
       return String(root.roles[name])
     var c = root.toCamel(name)
-    if (root.roles[c] && DynColor.isValid(root.roles[c]))
+    if (root.roles[c] && DynamicColor.isValid(root.roles[c]))
       return String(root.roles[c])
     var s = root.toSnake(name)
-    if (root.roles[s] && DynColor.isValid(root.roles[s]))
+    if (root.roles[s] && DynamicColor.isValid(root.roles[s]))
       return String(root.roles[s])
-    return DynColor.validOr(root.roles[name], fallback)
+    return DynamicColor.validOr(root.roles[name], fallback)
   }
 
   function setEnabled(v) {
@@ -400,7 +398,7 @@ Scope {
         var cv = cmap[ck]
         if (typeof cv === "string" && /^[0-9a-fA-F]{6}$/.test(cv))
           nmap[ck] = "#" + String(cv).toLowerCase()
-        else if (DynColor.isValid(cv))
+        else if (DynamicColor.isValid(cv))
           nmap[ck] = String(cv)
       }
       if (!nmap["background"] || !nmap["primary"])

@@ -51,7 +51,7 @@ Scope {
   Process {
     id: watcher
     running: !Daemon.connected
-    command: ["sh", Quickshell.shellDir + "/qs-run.sh", "stdbuf", "-oL", "bash", "-c",
+    command: Daemon.guarded(["stdbuf", "-oL", "bash", "-c",
       "P=$PPID; L=\"\"; while kill -0 \"$P\" 2>/dev/null; do"
       + " D=$(ls /sys/class/backlight 2>/dev/null | head -n1);"
       + " A=no; V=-1; M=-1;"
@@ -62,7 +62,7 @@ Scope {
       + " fi;"
       + " X=\"a:$A|d:$D|v:$V|m:$M\";"
       + " if [ \"$X\" != \"$L\" ]; then printf '%s\\n' \"$X\"; L=\"$X\"; fi;"
-      + " sleep 2; done"]
+      + " sleep 2; done"])
     stdout: SplitParser {
       onRead: data => {
         let a = "no", d = "", v = -1, m = -1
