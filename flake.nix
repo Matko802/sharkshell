@@ -16,12 +16,14 @@
         let
           sharkshellPkgs = pkgs.callPackage ./packaging.nix { };
           outputPower = pkgs.callPackage ./output-power.nix { };
+          sharkshelld = pkgs.callPackage ./sharkshelld.nix { };
         in {
           default = sharkshellPkgs.sharkshell;
           sharkshell = sharkshellPkgs.sharkshell;
           sharkshell-config = sharkshellPkgs.qsConfig;
           shark-colors = sharkshellPkgs.sharkColorsBin;
           output-power = outputPower;
+          sharkshelld = sharkshelld;
         });
 
       overlays.default = final: _prev:
@@ -44,6 +46,8 @@
             wayland-scanner
             qt6.qtbase
             qt6.qtdeclarative
+            rustc
+            cargo
           ];
         };
       });

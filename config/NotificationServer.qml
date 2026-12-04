@@ -1,7 +1,6 @@
 pragma Singleton
 import QtQuick
 import Quickshell
-import Quickshell.Io
 import Quickshell.Services.Notifications
 
 Scope {
@@ -10,77 +9,8 @@ Scope {
   property bool dnd: false
   property var notifications: []
   property var hiddenToasts: []
-  property var notifPids: ({})
-  property var pendingNotifs: []
-  property var pendingSenders: []
 
   property int meaningfulCount: 0
-
-  Process {
-    id: senderWatch
-    running: true
-    command: ["sh", Quickshell.shellDir + "/notif-watch.sh"]
-    stdout: SplitParser {
-      onRead: data => root.handleSenderLine(data)
-    }
-    onExited: senderRestart.restart()
-  }
-
-  Timer {
-    id: senderRestart
-    interval: 1000
-    onTriggered: senderWatch.running = true
-  }
-
-  function handleSenderLine(line) {
-    const parts = String(line).split("\t")
-    if (parts.length < 2)
-      return
-    const pid = parseInt(parts[0], 10)
-    const app = parts.slice(1).join("\t")
-    root.pendingSenders = [...root.pendingSenders, { "pid": isNaN(pid) ? -1 : pid, "app": app }]
-    root.matchSenders()
-  }
-
-  function queueNotif(notif) {
-    root.pendingNotifs = [...root.pendingNotifs, { "id": notif.id, "app": notif.appName || notif.desktopEntry || "" }]
-    root.matchSenders()
-  }
-
-  function matchSenders() {
-    const notifs = root.pendingNotifs.slice()
-    const senders = root.pendingSenders.slice()
-    const pids = Object.assign({}, root.notifPids)
-    let changed = false
-    while (notifs.length > 0 && senders.length > 0) {
-      const n = notifs[0]
-      let idx = -1
-      for (let j = 0; j < senders.length; j++) {
-        if (String(senders[j].app).toLowerCase() === String(n.app).toLowerCase()) {
-          idx = j
-          break
-        }
-      }
-      if (idx < 0)
-        idx = 0
-      pids[n.id] = senders[idx].pid
-      senders.splice(idx, 1)
-      notifs.splice(0, 1)
-      changed = true
-    }
-    if (changed)
-      root.notifPids = pids
-    root.pendingNotifs = notifs
-    root.pendingSenders = senders
-  }
-
-  function forgetPid(id) {
-    if (root.notifPids[id] === undefined)
-      return
-    const pids = Object.assign({}, root.notifPids)
-    delete pids[id]
-    root.notifPids = pids
-  }
 
   function isMeaningful(n) {
     if (!n) return false
@@ -171,7 +101,6 @@ Scope {
     imageSupported: true
 
     onNotification: notif => {
-      root.queueNotif(notif)
       notif.tracked = true
       if (!root.isMeaningful(notif))
         return
@@ -245,7 +174,6 @@ Scope {
     root.meaningfulCount = root.notifications.length
     root.centerRemove(notif.id)
     root.hiddenToasts = root.hiddenToasts.filter(x => x !== notif.id)
-    root.forgetPid(notif.id)
     const i = findPopupIndex(notif.id)
     if (i >= 0 && !popupModel.get(i).leaving)
       popupModel.setProperty(i, "leaving", true)
@@ -257,7 +185,6 @@ Scope {
     else {
       root.centerRemove(id)
       root.hiddenToasts = root.hiddenToasts.filter(x => x !== id)
-      root.forgetPid(id)
     }
     const i = findPopupIndex(id)
     if (i >= 0 && !popupModel.get(i).leaving)
@@ -271,9 +198,6 @@ Scope {
     root.centerModel.clear()
     root.hiddenToasts = []
     popupModel.clear()
-    root.notifPids = ({})
-    root.pendingNotifs = []
-    root.pendingSenders = []
   }
 
   function getLive(id) {
@@ -322,8 +246,7 @@ Scope {
         console.log("[notif] default action failed:", e)
       }
     }
-    const pid = root.notifPids[id] || -1
-    AppFocus.focusPid(pid, live.desktopEntry || live.appName)
+    AppFocus.focusPid(-1, live.desktopEntry || live.appName)
     return !!action
   }
 

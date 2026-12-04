@@ -42,6 +42,7 @@ PanelWindow {
   property var dragOrigins: ({})
   property var dragPositions: ({})
   property string lastRows: ""
+  property string lastEntriesJson: ""
   property string pendingSelectPath: ""
   property bool iconsHidden: false
   property bool menuOpen: false
@@ -338,6 +339,52 @@ PanelWindow {
     root.persistLayout()
   }
 
+  function applyEntries(entries) {
+    const prevSel = root.selectedPaths.slice()
+    const list = []
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]
+      if (!entry || !entry.path)
+        continue
+      list.push({
+        isDir: !!entry.is_dir,
+        display: String(entry.display || ""),
+        path: String(entry.path),
+        thumb: String(entry.thumb || ""),
+        icon: String(entry.icon || ""),
+        kind: String(entry.kind || "file"),
+        exec: String(entry.exec || "")
+      })
+    }
+    list.sort(function(a, b) {
+      if (a.isDir !== b.isDir)
+        return a.isDir ? -1 : 1
+      const an = a.display.toLowerCase()
+      const bn = b.display.toLowerCase()
+      return an < bn ? -1 : an > bn ? 1 : 0
+    })
+    const json = JSON.stringify(list)
+    if (json === root.lastEntriesJson)
+      return
+    root.lastEntriesJson = json
+    root.entries = list
+    if (root.pendingSelectPath !== "") {
+      const target = root.pendingSelectPath
+      root.pendingSelectPath = ""
+      root.selectedPaths = list.some(entry => entry.path === target) ? [target] : []
+    } else {
+      const sel = []
+      for (let i = 0; i < list.length; i++) {
+        if (prevSel.indexOf(list[i].path) >= 0)
+          sel.push(list[i].path)
+      }
+      root.selectedPaths = sel
+    }
+    if (root.menuOpen)
+      root.menuOpen = false
+    root.persistLayout()
+  }
+
   function iconFor(entry) {
     if (!entry)
       return "text-x-generic"
@@ -560,9 +607,17 @@ PanelWindow {
   Timer {
     interval: 5000
     repeat: true
-    running: true
+    running: !Daemon.connected
     triggeredOnStart: true
     onTriggered: root.scan()
+  }
+
+  Connections {
+    target: Daemon
+    function onMessage(msg) {
+      if (msg && msg.type === "desktop")
+        root.applyEntries(msg.entries || [])
+    }
   }
 
   MouseArea {

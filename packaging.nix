@@ -12,6 +12,7 @@ let
   '';
 
   outputPower = pkgs.callPackage ./output-power.nix { };
+  sharkshelld = pkgs.callPackage ./sharkshelld.nix { };
 
   sharkColors = pkgs.python3.withPackages (ps: [ ps.materialyoucolor ps.pillow ]);
   sharkColorsBin = pkgs.writeShellScriptBin "shark-colors"
@@ -42,14 +43,25 @@ let
 
   sharkshell = pkgs.symlinkJoin {
     name = "sharkshell";
-    paths = [ pkgs.quickshell sharkColorsBin ipcCmdsPkg ];
+    paths = [ pkgs.quickshell sharkColorsBin ipcCmdsPkg sharkshelld ];
     buildInputs = [ pkgs.makeWrapper ];
     postBuild = ''
       mkdir -p "$out/lib/qt-6/qml/Quickshell"
       ln -sfn ${outputPower}/lib/qt-6/qml/Quickshell/Power "$out/lib/qt-6/qml/Quickshell/Power"
-      wrapProgram "$out/bin/quickshell" \
-        --prefix PATH : "${lib.makeBinPath [ pkgs.imagemagick pkgs.cliphist pkgs.coreutils pkgs.xdg-utils ]}" \
+      mkdir -p "$out/libexec"
+      ln -sfn ${pkgs.quickshell}/bin/.quickshell-wrapped "$out/libexec/sharkshell"
+      rm -f "$out/bin/quickshell"
+      makeWrapper "$out/libexec/sharkshell" "$out/bin/quickshell" \
+        --argv0 sharkshell \
+        --prefix PATH : "${lib.makeBinPath [ pkgs.imagemagick pkgs.cliphist pkgs.coreutils pkgs.xdg-utils sharkshelld ]}" \
+        --prefix XDG_DATA_DIRS : "$out/share" \
+        --prefix QT_PLUGIN_PATH : "${pkgs.qt6.qtbase}/${pkgs.qt6.qtbase.qtPluginPrefix}" \
+        --prefix QT_PLUGIN_PATH : "${pkgs.qt6Packages.qtdeclarative}/${pkgs.qt6.qtbase.qtPluginPrefix}" \
+        --prefix QT_PLUGIN_PATH : "${pkgs.qt6Packages.qtwayland}/${pkgs.qt6.qtbase.qtPluginPrefix}" \
+        --prefix QT_PLUGIN_PATH : "${pkgs.qt6Packages.qtsvg}/${pkgs.qt6.qtbase.qtPluginPrefix}" \
         --prefix QT_PLUGIN_PATH : "${pkgs.qt6Packages.qtimageformats}/${pkgs.qt6.qtbase.qtPluginPrefix}" \
+        --prefix NIXPKGS_QT6_QML_IMPORT_PATH : "${pkgs.qt6Packages.qtdeclarative}/${pkgs.qt6.qtbase.qtQmlPrefix}" \
+        --prefix NIXPKGS_QT6_QML_IMPORT_PATH : "${pkgs.qt6Packages.qtwayland}/${pkgs.qt6.qtbase.qtQmlPrefix}" \
         --prefix NIXPKGS_QT6_QML_IMPORT_PATH : "$out/lib/qt-6/qml" \
         --prefix QML2_IMPORT_PATH : "$out/lib/qt-6/qml" \
         --prefix QML2_IMPORT_PATH : "${pkgs.qt6Packages.qt5compat}/${pkgs.qt6.qtbase.qtQmlPrefix}" \
@@ -57,9 +69,10 @@ let
         --suffix QML2_IMPORT_PATH : "''${SHARKSHELL_EXTRA_QML_PATH-}" \
         --suffix QML_IMPORT_PATH : "''${SHARKSHELL_EXTRA_QML_PATH-}" \
         --run 'mkdir -p "''${XDG_CACHE_HOME:-$HOME/.cache}/sharkshell/qmlcache"; export QML_DISK_CACHE_PATH="''${XDG_CACHE_HOME:-$HOME/.cache}/sharkshell/qmlcache"'
+      ln -s quickshell "$out/bin/sharkshell"
     '';
     meta = {
-      mainProgram = "quickshell";
+      mainProgram = "sharkshell";
       description = "Sharkshell Quickshell desktop shell (wrapped quickshell + Power plugin)";
       homepage = "https://github.com/Matko802/sharkshell";
       license = pkgs.lib.licenses.mit;

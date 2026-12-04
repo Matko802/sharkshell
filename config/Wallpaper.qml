@@ -21,15 +21,17 @@ PanelWindow {
 
     anchors.fill: parent
     clip: true
-    layer.enabled: true
+    property real effectBlur: OverviewState.open ? 0.8 : 0.0
+    property real effectBrightness: OverviewState.open ? -0.1 : 0.0
+    Behavior on effectBlur { NumberAnimation { duration: 350; easing.type: Easing.OutCubic } }
+    Behavior on effectBrightness { NumberAnimation { duration: 350; easing.type: Easing.OutCubic } }
+    layer.enabled: OverviewState.open || bg.effectBlur > 0.001
     layer.effect: MultiEffect {
       blurEnabled: true
       blurMax: 50
       blurMultiplier: 1.2
-      brightness: OverviewState.open ? -0.1 : 0.0
-      blur: OverviewState.open ? 0.8 : 0.0
-      Behavior on blur { NumberAnimation { duration: 350; easing.type: Easing.OutCubic } }
-      Behavior on brightness { NumberAnimation { duration: 350; easing.type: Easing.OutCubic } }
+      brightness: bg.effectBrightness
+      blur: bg.effectBlur
     }
 
     property bool frontIsA: true

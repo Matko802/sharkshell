@@ -152,7 +152,7 @@ Item {
 
   Process {
     id: visProc
-    command: ["sh", "-c", VisualizerState.command(VisualizerState.mode, root.topBars)]
+    command: ["sh", Quickshell.shellDir + "/qs-run.sh", "sh", "-c", VisualizerState.command(VisualizerState.mode, root.topBars)]
     onStarted: root.lastFrame = Date.now()
     onExited: {
       hideTimer.stop()

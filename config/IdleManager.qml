@@ -254,7 +254,7 @@ Item {
     Process {
         id: activityWatch
         running: root.enabled
-        command: ["sh", "-c", "command -v mmsg >/dev/null 2>&1 && exec stdbuf -oL mmsg watch all-devices || sleep 999999"]
+        command: ["sh", Quickshell.shellDir + "/qs-run.sh", "sh", "-c", "command -v mmsg >/dev/null 2>&1 && exec mmsg watch all-devices || exit 0"]
         stdout: SplitParser {
             onRead: _ => root.markActive()
         }
@@ -264,6 +264,19 @@ Item {
         "declare -A readers",
         "declare -A kinds",
         "declare -A axes",
+        "",
+        "P=$PPID",
+        "",
+        "cleanup() {",
+        "  local pid",
+        "  for pid in \"${readers[@]}\"; do",
+        "    pkill -P \"$pid\" 2>/dev/null",
+        "    kill \"$pid\" 2>/dev/null",
+        "  done",
+        "}",
+        "",
+        "trap 'cleanup; exit 0' TERM INT",
+        "trap 'cleanup' EXIT",
         "",
         "emit_activity() {",
         "  echo active",
@@ -313,7 +326,7 @@ Item {
         "  udevadm info --query=property --name=\"$1\" 2>/dev/null | grep -qx 'ID_INPUT_JOYSTICK=1'",
         "}",
         "",
-        "while :; do",
+        "while kill -0 \"$P\" 2>/dev/null; do",
         "  for dev in /dev/input/event*; do",
         "    [ -e \"$dev\" ] || continue",
         "    if [ -z \"${kinds[$dev]}\" ]; then",
@@ -340,7 +353,7 @@ Item {
     Process {
         id: gamepadWatch
         running: root.enabled
-        command: ["bash", "-c", root.gamepadWatchScript]
+        command: ["sh", Quickshell.shellDir + "/qs-run.sh", "bash", "-c", root.gamepadWatchScript]
         stdout: SplitParser {
             onRead: _ => root.markActive()
         }

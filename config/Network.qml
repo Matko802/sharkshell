@@ -371,8 +371,8 @@ Scope {
       root.watcherStopped = true
       watcherRestartTimer.restart()
     }
-    command: ["stdbuf", "-oL", "sh", "-c",
-      "L=\"\"; PR=-1; PT=-1; while :; do"
+    command: ["sh", Quickshell.shellDir + "/qs-run.sh", "stdbuf", "-oL", "sh", "-c",
+      "P=$PPID; L=\"\"; PR=-1; PT=-1; while kill -0 \"$P\" 2>/dev/null; do"
       + " R=$(timeout 5 nmcli radio wifi 2>/dev/null);"
       + " ST=$(timeout 5 nmcli -t -f DEVICE,TYPE,STATE device status 2>/dev/null);"
       + " WP=0; printf '%s\\n' \"$ST\" | grep -q '^[^:]*:wifi:' && WP=1;"

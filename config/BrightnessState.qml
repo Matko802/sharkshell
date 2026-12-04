@@ -33,11 +33,26 @@ Scope {
     return ["bash", "-c", s]
   }
 
+  function apply() {
+    root.available = SystemStats.backlightAvailable
+    root.device = SystemStats.backlightDevice
+    root.bright = SystemStats.backlightMax > 0 && SystemStats.backlightValue >= 0
+      ? Math.min(1, Math.max(0, SystemStats.backlightValue / SystemStats.backlightMax))
+      : -1
+  }
+
+  Connections {
+    target: SystemStats
+    function onUpdated() {
+      root.apply()
+    }
+  }
+
   Process {
     id: watcher
-    running: true
-    command: ["stdbuf", "-oL", "bash", "-c",
-      "L=\"\"; while :; do"
+    running: !Daemon.connected
+    command: ["sh", Quickshell.shellDir + "/qs-run.sh", "stdbuf", "-oL", "bash", "-c",
+      "P=$PPID; L=\"\"; while kill -0 \"$P\" 2>/dev/null; do"
       + " D=$(ls /sys/class/backlight 2>/dev/null | head -n1);"
       + " A=no; V=-1; M=-1;"
       + " if [ -n \"$D\" ]; then"

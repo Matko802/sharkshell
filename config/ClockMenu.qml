@@ -62,7 +62,6 @@ Item {
   property var memHist: []
   property var diskHist: []
   property var gpuHist: []
-  property var _prevCpu: null
 
   visible: root.shown && (!ClockState.screen || ClockState.screen === root.targetScreen)
 
@@ -97,97 +96,26 @@ Item {
     if (Object.keys(root._iconCache).length < 200) root._iconCache[key] = s
     return s
   }
-  FileView { id: statFile; path: "/proc/stat" }
-  FileView { id: memFile; path: "/proc/meminfo" }
-  Process {
-    id: diskProc
-    command: ["sh", "-c", "df --output=pcent / 2>/dev/null | tail -1 | tr -d ' %'"]
-    stdout: StdioCollector {
-      onStreamFinished: {
-        const v = text.trim()
-        if (v !== "" && !isNaN(parseInt(v))) {
-          const iv = Util.clampPct(parseInt(v))
-          const cur = root.sysVals.slice()
-          while (cur.length < 4) cur.push("--")
-          cur[2] = String(iv)
-          root.sysVals = cur
-          root.diskHist = root.pushHist(root.diskHist, iv)
-        }
-      }
-    }
+  function statValue(value) {
+    return value === undefined || value === null || value < 0 ? "--" : String(value)
   }
-  Process {
-    id: gpuProc
-    command: ["sh", "-c", "for f in /sys/class/drm/card*/device/gpu_busy_percent; do v=$(cat \"$f\" 2>/dev/null); if [ -n \"$v\" ]; then printf '%s' \"$v\"; break; fi; done"]
-    stdout: StdioCollector {
-      onStreamFinished: {
-        const v = text.trim()
-        if (v !== "" && !isNaN(parseInt(v))) {
-          const iv = Util.clampPct(parseInt(v))
-          const cur = root.sysVals.slice()
-          while (cur.length < 4) cur.push("--")
-          cur[3] = String(iv)
-          root.sysVals = cur
-          root.gpuHist = root.pushHist(root.gpuHist, iv)
-        }
-      }
-    }
-  }
-  Timer {
-    interval: 4000
-    running: root.visible && root.activeTab === 1
-    repeat: true
-    triggeredOnStart: true
-    onTriggered: { statFile.reload(); memFile.reload(); diskProc.running = true; gpuProc.running = true }
-  }
+
   Connections {
-    target: statFile
-    function onLoaded() {
-      const txt = statFile.text()
-      if (!txt) return
-      const m = txt.match(/^cpu\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/m)
-      if (!m) return
-      const idle = parseInt(m[4]) + parseInt(m[5])
-      const total = m.slice(1,9).reduce((a,b)=>a+parseInt(b),0)
-      if (root._prevCpu && root._prevCpu.total > 0) {
-        const dT = total - root._prevCpu.total
-        const dI = idle - root._prevCpu.idle
-        if (dT > 0) {
-          const iv = Util.clampPct(Math.round((1 - dI/dT)*100))
-          const cur = root.sysVals.slice()
-          while (cur.length < 4) cur.push("--")
-          cur[0] = String(iv)
-          root.sysVals = cur
-          root.cpuHist = root.pushHist(root.cpuHist, iv)
-        }
-      }
-      root._prevCpu = { total, idle }
-    }
-  }
-  Connections {
-    target: memFile
-    function onLoaded() {
-      const txt = memFile.text()
-      if (!txt) return
-      const tM = txt.match(/MemTotal:\s+(\d+)\s+kB/)
-      const aM = txt.match(/MemAvailable:\s+(\d+)\s+kB/)
-      if (!tM) return
-      const total = parseInt(tM[1])
-      let avail = aM ? parseInt(aM[1]) : 0
-      if (!aM) {
-        const fM = txt.match(/MemFree:\s+(\d+)\s+kB/)
-        const bM = txt.match(/Buffers:\s+(\d+)\s+kB/)
-        const cM = txt.match(/Cached:\s+(\d+)\s+kB/)
-        avail = (fM?parseInt(fM[1]):0)+(bM?parseInt(bM[1]):0)+(cM?parseInt(cM[1]):0)
-      }
-      if (total > 0) {
-        const iv = Util.clampPct(Math.round((total - avail)/total*100))
-        const cur = root.sysVals.slice()
-        while (cur.length < 4) cur.push("--")
-        cur[1] = String(iv)
-        root.sysVals = cur
-        root.memHist = root.pushHist(root.memHist, iv)
-      }
+    target: SystemStats
+    function onUpdated() {
+      if (!root.visible || root.activeTab !== 1)
+        return
+      const cur = root.sysVals.slice()
+      while (cur.length < 4) cur.push("--")
+      cur[0] = root.statValue(SystemStats.cpu)
+      cur[1] = root.statValue(SystemStats.mem)
+      cur[2] = root.statValue(SystemStats.disk)
+      cur[3] = root.statValue(SystemStats.gpu)
+      root.sysVals = cur
+      if (SystemStats.cpu >= 0) root.cpuHist = root.pushHist(root.cpuHist, SystemStats.cpu)
+      if (SystemStats.mem >= 0) root.memHist = root.pushHist(root.memHist, SystemStats.mem)
+      if (SystemStats.disk >= 0) root.diskHist = root.pushHist(root.diskHist, SystemStats.disk)
+      if (SystemStats.gpu >= 0) root.gpuHist = root.pushHist(root.gpuHist, SystemStats.gpu)
     }
   }
 
@@ -810,7 +738,7 @@ Item {
                           Process {
                             id: visProc
                             running: root.shown && root.activeTab === 2 && VisualizerState.visualizerAvailable
-                            command: ["sh", "-c", VisualizerState.command(VisualizerState.mode, VisualizerState.bars)]
+                            command: ["sh", Quickshell.shellDir + "/qs-run.sh", "sh", "-c", VisualizerState.command(VisualizerState.mode, VisualizerState.bars)]
                             stdout: SplitParser {
                               onRead: data => {
                                 const parts = String(data).split(";")
