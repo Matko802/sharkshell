@@ -11,7 +11,7 @@ Item {
   anchors.fill: parent
 
   property var targetScreen: null
-  readonly property Item blurItem: blurGate
+  readonly property Item blurItem: card
 
   property bool shown: false
 
@@ -231,15 +231,6 @@ Item {
     color: Theme.bg
     border.color: Theme.outline
     border.width: 1
-
-      Rectangle {
-        id: blurGate
-        color: "transparent"
-        width: SettingsState.open && TransparencyState.transparent
-          && (!SettingsState.screen || SettingsState.screen === root.targetScreen) ? card.width : 0
-        height: SettingsState.open && TransparencyState.transparent
-          && (!SettingsState.screen || SettingsState.screen === root.targetScreen) ? card.height : 0
-      }
 
       ColumnLayout {
         anchors.left: parent.left

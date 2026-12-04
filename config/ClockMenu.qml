@@ -14,7 +14,7 @@ Item {
   anchors.fill: parent
 
   property var targetScreen: null
-  readonly property Item blurItem: blurGate
+  readonly property Item blurItem: card
 
   property bool shown: false
   property bool handingOver: false
@@ -264,15 +264,6 @@ Item {
     Keys.onEscapePressed: ClockState.close()
 
     MouseArea { anchors.fill: parent }
-
-    Rectangle {
-      id: blurGate
-      color: "transparent"
-      width: ClockState.open && TransparencyState.transparent
-        && (!ClockState.screen || ClockState.screen === root.targetScreen) ? card.width : 0
-      height: ClockState.open && TransparencyState.transparent
-        && (!ClockState.screen || ClockState.screen === root.targetScreen) ? card.height : 0
-    }
 
     ColumnLayout {
       id: col

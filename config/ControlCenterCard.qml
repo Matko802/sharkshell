@@ -9,7 +9,7 @@ Item {
   readonly property bool shown: card.slideProg > 0
   property int maxCardHeight: Math.max(320, Math.min(640, (ccCard.targetScreen?.height ?? 900) - 80))
   readonly property int cardHeight: Math.min(card.contentHeight + 32, maxCardHeight)
-  readonly property Item blurItem: blurGate
+  readonly property Item blurItem: card
 
   visible: ccCard.shown && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
 
@@ -33,15 +33,6 @@ Item {
       active: ccCard.shown
       swallowClicks: true
       open: ControlState.open && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
-
-      Rectangle {
-        id: blurGate
-        color: "transparent"
-        width: ControlState.open && TransparencyState.transparent
-          && (!ControlState.screen || ControlState.screen === ccCard.targetScreen) ? card.width : 0
-        height: ControlState.open && TransparencyState.transparent
-          && (!ControlState.screen || ControlState.screen === ccCard.targetScreen) ? card.height : 0
-      }
     }
   }
 }

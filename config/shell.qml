@@ -109,9 +109,9 @@ ShellRoot {
         mask: Region { item: barWindow.menuOpen ? inputFull : (root.barShown ? barBg : null) }
         BackgroundEffect.blurRegion: Region {
           Region { item: blurTracker }
-          Region { item: controlCard.blurItem }
-          Region { item: clockMenu.blurItem }
-          Region { item: settingsMenu.blurItem }
+          Region { item: TransparencyState.transparent && controlCard.shown ? controlCard.blurItem : null }
+          Region { item: TransparencyState.transparent && clockMenu.shown ? clockMenu.blurItem : null }
+          Region { item: TransparencyState.transparent && settingsMenu.shown ? settingsMenu.blurItem : null }
         }
         Item {
           id: inputFull
