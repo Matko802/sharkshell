@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
+import QtQuick.Shapes
 import Quickshell
 import Quickshell.Io
 import Quickshell.Widgets
@@ -90,7 +91,7 @@ Item {
 
     TopbarVisualizer {
       id: rightVisualizer
-      visible: !root.rightOnly && VisualizerState.topbar && rightVisualizer.hasAudio && !IdleManager.gaming
+      visible: !root.rightOnly && VisualizerState.topbar && rightVisualizer.hasAudio && !IdleManager.gaming && !rightVisualizer.mediaMenuOpen
     }
     Tray {
       visible: !root.rightOnly
@@ -354,15 +355,18 @@ Item {
     readonly property int historyCap: 512
     readonly property int topBars: VisualizerState.bars
     readonly property int idleMs: 20000
-    readonly property int silenceMs: 700
+    readonly property int silenceMs: 1500
     readonly property int hideMs: 400
-    readonly property bool visWanted: VisualizerState.topbar && VisualizerState.visualizerAvailable && !IdleManager.gaming
+    readonly property bool visWanted: VisualizerState.topbar && VisualizerState.visualizerAvailable && !IdleManager.gaming && !root.mediaMenuOpen
+    readonly property bool mediaMenuOpen: ClockState.open && ClockState.tab === 2
 
     property bool hasAudio: false
     property double lastActive: 0
     property double lastSound: 0
     property double lastFrame: 0
     property double lastRestart: 0
+    property double lastDisplay: 0
+    readonly property int displayInterval: Math.max(1, Math.round(1000 / VisualizerState.renderFps))
 
     function noteSignal() {
       root.lastActive = Date.now()
@@ -383,28 +387,6 @@ Item {
           if (v > 0) return false
         } else if (VisualizerState.mode === "oscilloscope") {
           if (i % 2 === 1 && Math.abs(v - 50) > 0.5) return false
-        } else if (v > 0.5 && Math.abs(v - 50) > 0.5) {
-          return false
-        }
-      }
-      return true
-    }
-
-    function visibleFlat() {
-      const pts = VisualizerState.mode === "oscilloscope" ? root.levels : root.waveHistory
-      const n = pts ? pts.length : 0
-      if (n < 2) return true
-      if (VisualizerState.mode === "oscilloscope") {
-        for (let i = 1; i < n; i += 2)
-          if (Math.abs(Util.clampPct(pts[i] || 0) - 50) > 0.5) return false
-        return true
-      }
-      const count = Math.max(2, Math.min(n, Math.floor(root.width)))
-      const start = n - count
-      for (let i = start; i < n; i++) {
-        const v = Util.clampPct(pts[i] || 0)
-        if (VisualizerState.mode === "bars") {
-          if (v > 0.5) return false
         } else if (v > 0.5 && Math.abs(v - 50) > 0.5) {
           return false
         }
@@ -501,25 +483,23 @@ Item {
             if (!isNaN(v)) arr.push(Util.clampPct(v))
           }
           if (arr.length === 0) return
-          root.lastFrame = Date.now()
+          const now = Date.now()
+          root.lastFrame = now
           const silent = root.frameSilent(arr)
           if (silent && !root.hasAudio) return
-          root.levels = arr
-          root.waveLevels = VisualizerState.stabilize(root.waveLevels, arr)
-          root.waveHistory = root.waveHistory.concat(root.waveLevels).slice(-root.historyCap)
           if (silent) {
-            if (root.lastSound > 0 && Date.now() - root.lastSound > root.silenceMs) {
-              if (root.visibleFlat()) {
-                if (!hideTimer.running) hideTimer.restart()
-              } else {
-                hideTimer.stop()
-              }
-            }
+            if (root.lastSound > 0 && now - root.lastSound > root.silenceMs && !hideTimer.running)
+              hideTimer.restart()
             return
           }
           hideTimer.stop()
-          root.lastSound = Date.now()
+          root.lastSound = now
           root.noteSignal()
+          if (now - root.lastDisplay < root.displayInterval) return
+          root.lastDisplay = now
+          root.levels = arr
+          root.waveLevels = VisualizerState.stabilize(root.waveLevels, arr)
+          root.waveHistory = root.waveHistory.concat(root.waveLevels).slice(-root.historyCap)
         }
       }
     }
@@ -559,68 +539,43 @@ Item {
       }
     }
 
-    Canvas {
-      id: waveCanvas
+    Shape {
+      id: waveShape
       anchors.fill: parent
       visible: VisualizerState.mode !== "bars"
       property var pts: VisualizerState.mode === "oscilloscope" ? root.levels : root.waveHistory
-      onPtsChanged: if (visible) requestPaint()
-      onVisibleChanged: if (visible) requestPaint()
-      onWidthChanged: if (visible) requestPaint()
-      onHeightChanged: if (visible) requestPaint()
-      Connections {
-        target: VisualizerState
-        function onModeChanged() {
-          if (waveCanvas.visible) waveCanvas.requestPaint()
+      property var polyPoints: []
+      function rebuild() {
+        if (!visible || width <= 0 || height <= 0) {
+          polyPoints = []
+          return
         }
-      }
-      function strokePath(ctx, w, a) {
-        ctx.strokeStyle = Theme.fg
-        ctx.lineWidth = w
-        ctx.globalAlpha = a
-        ctx.beginPath()
-        const n = pts ? pts.length : 0
-        const count = Math.max(2, Math.min(n, Math.floor(width)))
-        const start = n - count
-        for (var i = 0; i < count; i++) {
-          var v = Util.clampPct(pts[start + i] || 0)
-          var x = (i / (count - 1)) * width
-          var y = height - (v / 100) * height
-          if (i === 0) ctx.moveTo(x, y)
-          else ctx.lineTo(x, y)
-        }
-        ctx.stroke()
-        ctx.globalAlpha = 1
-      }
-      function scopePath(ctx, w, a) {
-        ctx.strokeStyle = Theme.fg
-        ctx.lineWidth = w
-        ctx.globalAlpha = a
-        ctx.beginPath()
-        const n = Math.floor((pts ? pts.length : 0) / 2)
-        for (var i = 0; i < n; i++) {
-          var x = Util.clampPct(pts[2 * i] || 0) / 100 * width
-          var y = height - Util.clampPct(pts[2 * i + 1] || 0) / 100 * height
-          if (i === 0) ctx.moveTo(x, y)
-          else ctx.lineTo(x, y)
-        }
-        ctx.stroke()
-        ctx.globalAlpha = 1
-      }
-      onPaint: {
-        var ctx = getContext("2d")
+        var out = []
         var n = pts ? pts.length : 0
-        if (width <= 0 || height <= 0) return
-        ctx.lineJoin = "round"
         if (VisualizerState.mode === "oscilloscope") {
-          if (n < 4) return
-          ctx.clearRect(0, 0, width, height)
-          scopePath(ctx, VisualizerState.thickness, 1)
+          var m = Math.floor(n / 2)
+          for (var i = 0; i < m; i++)
+            out.push(Qt.point(Util.clampPct(pts[2 * i] || 0) / 100 * width, height - Util.clampPct(pts[2 * i + 1] || 0) / 100 * height))
         } else {
-          if (n < 2) return
-          ctx.clearRect(0, 0, width, height)
-          strokePath(ctx, VisualizerState.thickness, 1)
+          var count = Math.max(2, Math.min(n, 96))
+          var start = n - count
+          for (var j = 0; j < count; j++)
+            out.push(Qt.point((j / (count - 1)) * width, height - Util.clampPct(pts[start + j] || 0) / 100 * height))
         }
+        polyPoints = out
+      }
+      onPtsChanged: rebuild()
+      onVisibleChanged: rebuild()
+      onWidthChanged: rebuild()
+      onHeightChanged: rebuild()
+      Component.onCompleted: rebuild()
+      ShapePath {
+        strokeColor: Theme.fg
+        strokeWidth: VisualizerState.thickness
+        fillColor: "transparent"
+        capStyle: ShapePath.RoundCap
+        joinStyle: ShapePath.RoundJoin
+        PathPolyline { path: waveShape.polyPoints }
       }
     }
 

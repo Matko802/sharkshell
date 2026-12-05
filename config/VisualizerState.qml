@@ -11,7 +11,9 @@ Scope {
   property int thickness: 1
   property int fps: 15
   property int maxFps: 60
+  property int maxRenderFps: 30
   readonly property int effectiveFps: Math.min(Math.max(1, root.fps), root.maxFps)
+  readonly property int renderFps: Math.min(root.effectiveFps, root.maxRenderFps)
   property int visWidth: 140
   property double waveSmoothing: 0.5
   property bool topbar: false
