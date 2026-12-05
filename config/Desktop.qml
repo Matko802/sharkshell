@@ -703,7 +703,7 @@ PanelWindow {
           sourceSize.width: 192
           sourceSize.height: 192
           asynchronous: true
-          cache: true
+          cache: false
           smooth: true
         }
 

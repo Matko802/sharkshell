@@ -614,7 +614,7 @@ Scope {
                     sourceSize.height: imgGrid.cellHeight - 8
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
-                    cache: true
+                    cache: false
                     smooth: true
                   }
 

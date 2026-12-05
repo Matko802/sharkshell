@@ -438,7 +438,7 @@ Scope {
                     source: !modelData.isDir ? Util.fileUrl(modelData.fullPath) : ""
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
-                    cache: true
+                    cache: false
                     smooth: true
                     sourceSize: Qt.size(52, 52)
                   }

@@ -56,7 +56,7 @@ let
         --suffix QML2_IMPORT_PATH : "''${SHARKSHELL_EXTRA_QML_PATH-}" \
         --suffix QML_IMPORT_PATH : "''${SHARKSHELL_EXTRA_QML_PATH-}" \
         --run 'mkdir -p "''${XDG_CACHE_HOME:-$HOME/.cache}/sharkshell/qmlcache"; export QML_DISK_CACHE_PATH="''${XDG_CACHE_HOME:-$HOME/.cache}/sharkshell/qmlcache"'
-      ln -s quickshell "$out/bin/sharkshell"
+      ln -sfn ${sharkshelld}/bin/sharkshelld "$out/bin/sharkshell"
       rm -f "$out/bin/sharkshellctl"
       cp ${sharkshelld}/bin/sharkshellctl "$out/bin/sharkshellctl"
       for n in ${pkgs.lib.concatStringsSep " " ipcNames}; do

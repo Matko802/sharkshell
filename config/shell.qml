@@ -65,9 +65,9 @@ ShellRoot {
         required property var modelData
         screen: modelData
         anchors.top: true
-        anchors.bottom: true
         anchors.left: true
         anchors.right: true
+        implicitHeight: barWindow.menuOpen ? modelData.height : Theme.barHeight
         color: "transparent"
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "quickshell"
@@ -626,22 +626,24 @@ ShellRoot {
         id: imgA
         fillMode: Image.Stretch
         asynchronous: true
-        cache: true
+        cache: false
         sourceSize: Qt.size(Math.max(1, Math.round(bg.width || window.screen?.width || 1920)), Math.max(1, Math.round(bg.height || window.screen?.height || 1080)))
         opacity: 0
         Behavior on opacity { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
         onStatusChanged: bg.onImageStatus(imgA)
+        onOpacityChanged: if (opacity === 0 && source !== "" && bg.pending !== imgA) source = ""
       }
 
       Image {
         id: imgB
         fillMode: Image.Stretch
         asynchronous: true
-        cache: true
+        cache: false
         sourceSize: Qt.size(Math.max(1, Math.round(bg.width || window.screen?.width || 1920)), Math.max(1, Math.round(bg.height || window.screen?.height || 1080)))
         opacity: 0
         Behavior on opacity { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
         onStatusChanged: bg.onImageStatus(imgB)
+        onOpacityChanged: if (opacity === 0 && source !== "" && bg.pending !== imgB) source = ""
       }
     }
   }

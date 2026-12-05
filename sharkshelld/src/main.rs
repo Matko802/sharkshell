@@ -1,11 +1,12 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::ffi::CString;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
@@ -31,8 +32,199 @@ struct Job {
     kind: String,
 }
 
+#[derive(PartialEq, Eq)]
+enum ConfigKey {
+    Path(PathBuf),
+    Name(String),
+}
+
+const CLIENT_COMMANDS: [&str; 5] = ["ipc", "kill", "list", "log", "msg"];
+
+fn is_client_command(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        arg == "--help"
+            || arg == "-h"
+            || arg == "--version"
+            || arg == "-V"
+            || CLIENT_COMMANDS.contains(&arg.as_str())
+    })
+}
+
+fn default_config(envs: &HashMap<String, String>) -> PathBuf {
+    let base = envs
+        .get("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(envs.get("HOME").map(String::as_str).unwrap_or(""))
+                .join(".config")
+        });
+    base.join("quickshell")
+}
+
+fn parse_key(args: &[String], cwd: &Path, envs: &HashMap<String, String>) -> ConfigKey {
+    let mut path: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        if arg == "-p" || arg == "--path" {
+            if let Some(value) = args.get(index + 1) {
+                path = Some(value.clone());
+                index += 2;
+                continue;
+            }
+        } else if let Some(value) = arg.strip_prefix("--path=") {
+            path = Some(value.to_string());
+        } else if arg == "-c" || arg == "--config" {
+            if let Some(value) = args.get(index + 1) {
+                name = Some(value.clone());
+                index += 2;
+                continue;
+            }
+        } else if let Some(value) = arg.strip_prefix("--config=") {
+            name = Some(value.to_string());
+        }
+        index += 1;
+    }
+    if path.is_none() {
+        path = envs
+            .get("QS_CONFIG_PATH")
+            .filter(|value| !value.is_empty())
+            .cloned();
+    }
+    if name.is_none() {
+        name = envs
+            .get("QS_CONFIG_NAME")
+            .filter(|value| !value.is_empty())
+            .cloned();
+    }
+    if let Some(path) = path {
+        let path = Path::new(&path);
+        let absolute = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            cwd.join(path)
+        };
+        return ConfigKey::Path(fs::canonicalize(&absolute).unwrap_or(absolute));
+    }
+    if let Some(name) = name {
+        return ConfigKey::Name(name);
+    }
+    let fallback = default_config(envs);
+    ConfigKey::Path(fs::canonicalize(&fallback).unwrap_or(fallback))
+}
+
+fn proc_envs(pid: u32) -> HashMap<String, String> {
+    let mut envs = HashMap::new();
+    if let Ok(data) = fs::read(format!("/proc/{pid}/environ")) {
+        for item in data.split(|byte| *byte == 0) {
+            if let Some(index) = item.iter().position(|byte| *byte == b'=') {
+                envs.insert(
+                    String::from_utf8_lossy(&item[..index]).into_owned(),
+                    String::from_utf8_lossy(&item[index + 1..]).into_owned(),
+                );
+            }
+        }
+    }
+    envs
+}
+
+fn process_key(pid: u32) -> Option<ConfigKey> {
+    let meta = fs::metadata(format!("/proc/{pid}")).ok()?;
+    if meta.uid() != unsafe { libc::getuid() } {
+        return None;
+    }
+    let cmdline = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let mut parts = cmdline
+        .split(|byte| *byte == 0)
+        .filter(|part| !part.is_empty())
+        .map(|part| String::from_utf8_lossy(part).into_owned());
+    let argv0 = parts.next()?;
+    let name = Path::new(&argv0).file_name()?.to_str()?;
+    if name != "sharkshell" && name != "quickshell" {
+        return None;
+    }
+    let args: Vec<String> = parts.collect();
+    if is_client_command(&args) {
+        return None;
+    }
+    let cwd = fs::read_link(format!("/proc/{pid}/cwd")).unwrap_or_else(|_| PathBuf::from("/"));
+    Some(parse_key(&args, &cwd, &proc_envs(pid)))
+}
+
+fn process_alive(pid: u32) -> bool {
+    unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+
+fn exec_shell(argv0: &str, args: &[String]) -> ! {
+    let executable = Path::new(argv0)
+        .parent()
+        .map(|dir| dir.join("quickshell"))
+        .unwrap_or_else(|| PathBuf::from("quickshell"));
+    let error = Command::new(&executable).args(args).exec();
+    eprintln!(
+        "sharkshell: failed to launch {}: {}",
+        executable.display(),
+        error
+    );
+    std::process::exit(1);
+}
+
+fn launch_shell() -> ! {
+    let argv0 = env::args().next().unwrap_or_else(|| "sharkshell".to_string());
+    let args: Vec<String> = env::args().skip(1).collect();
+    if is_client_command(&args) {
+        exec_shell(&argv0, &args);
+    }
+    let envs: HashMap<String, String> = env::vars().collect();
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    let key = parse_key(&args, &cwd, &envs);
+    let self_pid = std::process::id();
+    let mut victims = Vec::new();
+    if let Ok(entries) = fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let pid = match entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) {
+                Some(pid) => pid,
+                None => continue,
+            };
+            if pid == self_pid {
+                continue;
+            }
+            if process_key(pid).as_ref() == Some(&key) {
+                victims.push(pid);
+            }
+        }
+    }
+    for pid in &victims {
+        unsafe {
+            libc::kill(*pid as i32, libc::SIGTERM);
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && victims.iter().any(|pid| process_alive(*pid)) {
+        thread::sleep(Duration::from_millis(25));
+    }
+    for pid in &victims {
+        if process_alive(*pid) {
+            unsafe {
+                libc::kill(*pid as i32, libc::SIGKILL);
+            }
+        }
+    }
+    exec_shell(&argv0, &args)
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args
+        .first()
+        .and_then(|arg| Path::new(arg).file_name())
+        .and_then(|name| name.to_str())
+        == Some("sharkshell")
+    {
+        launch_shell();
+    }
     if args.get(1).map(String::as_str) == Some("spawn") {
         spawn_guard(&args);
     }

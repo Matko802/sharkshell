@@ -431,7 +431,7 @@ Item {
                         source: AvatarState.path !== "" ? Util.fileUrl(AvatarState.path) : ""
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
-                        cache: true
+                        cache: false
                         smooth: true
                       }
                       Text {

@@ -94,6 +94,9 @@ Item {
     if (shown) {
       card.y = -card.height - 8
       slideIn.restart()
+    } else {
+      clockContent.loading = false
+      settingsContent.loading = false
     }
   }
 
@@ -150,21 +153,98 @@ Item {
     clip: true
     visible: root.shown
 
-    ClockMenu {
+    Item {
       id: clockContent
       width: card.width
       height: card.height
-      targetScreen: root.targetScreen
+      property bool loading: false
+      property var targetScreen: root.targetScreen
+      readonly property bool shown: root.shown && (root.mode === 1 || root.handingOver)
       visible: root.shown && (root.mode === 1 || root.handingOver)
-      shown: root.shown && (root.mode === 1 || root.handingOver)
+
+      function prepareOpen() {
+        loading = true
+        if (clockLoader.item && clockLoader.item.prepareOpen)
+          clockLoader.item.prepareOpen()
+      }
+
+      function grabFocus() {
+        loading = true
+        if (clockLoader.item)
+          clockLoader.item.grabFocus()
+      }
+
+      function grabFocusFirst() {
+        loading = true
+        if (clockLoader.item && clockLoader.item.grabFocusFirst)
+          clockLoader.item.grabFocusFirst()
+      }
+
+      Loader {
+        id: clockLoader
+        anchors.fill: parent
+        active: clockContent.loading || clockContent.visible
+        sourceComponent: Component {
+          ClockMenu {
+            anchors.fill: parent
+            visible: true
+            shown: clockContent.shown
+            targetScreen: clockContent.targetScreen
+          }
+        }
+        onLoaded: {
+          if (item && clockContent.shown)
+            item.grabFocus()
+        }
+      }
     }
-    SettingsMenu {
+    Item {
       id: settingsContent
       width: card.width
       height: card.height
+      property bool loading: false
+      property bool pendingPrepare: false
+      property var targetScreen: root.targetScreen
+      readonly property bool shown: root.shown && (root.mode === 2 || root.handingOver)
       visible: root.shown && (root.mode === 2 || root.handingOver)
-      shown: root.shown && (root.mode === 2 || root.handingOver)
-      onChoose: action => root.choose(action)
+      signal choose(string action)
+
+      function prepareOpen() {
+        loading = true
+        pendingPrepare = true
+        if (settingsLoader.item) {
+          settingsLoader.item.prepareOpen()
+          pendingPrepare = false
+        }
+      }
+
+      function grabFocus() {
+        loading = true
+        if (settingsLoader.item)
+          settingsLoader.item.grabFocus()
+      }
+
+      Loader {
+        id: settingsLoader
+        anchors.fill: parent
+        active: settingsContent.loading || settingsContent.visible
+        sourceComponent: Component {
+          SettingsMenu {
+            anchors.fill: parent
+            visible: true
+            shown: settingsContent.shown
+            onChoose: action => root.choose(action)
+          }
+        }
+        onLoaded: {
+          if (item && settingsContent.pendingPrepare) {
+            item.prepareOpen()
+            settingsContent.pendingPrepare = false
+          }
+          if (item && settingsContent.shown)
+            item.grabFocus()
+        }
+      }
     }
   }
 }

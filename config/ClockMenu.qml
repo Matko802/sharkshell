@@ -13,7 +13,8 @@ Item {
 
   property var targetScreen: null
   property bool shown: false
-  property int activeTab: 0
+  property int activeTab: ClockState.tab
+  onActiveTabChanged: ClockState.tab = activeTab
   property date calDate: new Date()
   property int mediaIdx: 0
   onMediaIdxChanged: {

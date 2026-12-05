@@ -923,7 +923,7 @@ Scope {
           source: Util.fileUrl(modelData.thumbnailPath)
           fillMode: Image.PreserveAspectCrop
           asynchronous: true
-          cache: true
+          cache: false
           smooth: true
         }
 

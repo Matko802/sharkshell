@@ -8,6 +8,7 @@ Scope {
 
   property bool open: false
   property var screen: null
+  property int tab: 0
 
   IpcHandler {
     target: "clock"

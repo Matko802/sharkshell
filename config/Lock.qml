@@ -162,7 +162,7 @@ Scope {
             id: lockImgA
             fillMode: Image.Stretch
             asynchronous: true
-            cache: true
+            cache: false
             sourceSize: Qt.size(Math.max(1, Math.round(lockBg.width || 1920)), Math.max(1, Math.round(lockBg.height || 1080)))
             opacity: 0
             Behavior on opacity { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
@@ -185,7 +185,7 @@ Scope {
             id: lockImgB
             fillMode: Image.Stretch
             asynchronous: true
-            cache: true
+            cache: false
             sourceSize: Qt.size(Math.max(1, Math.round(lockBg.width || 1920)), Math.max(1, Math.round(lockBg.height || 1080)))
             opacity: 0
             Behavior on opacity { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
