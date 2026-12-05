@@ -4,22 +4,9 @@ import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Widgets
 
-PanelWindow {
+Item {
   id: root
-
-  anchors.top: true
-  anchors.bottom: true
-  anchors.left: true
-  anchors.right: true
-  exclusionMode: ExclusionMode.Ignore
-  color: "transparent"
-  WlrLayershell.namespace: "quickshell-desktop"
-  WlrLayershell.layer: WlrLayer.Bottom
-  WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-  BackgroundEffect.blurRegion: Region {
-    Region { item: root.menuOpen ? menu : null }
-    Region { item: root.banding && root.bandMoved ? band : null }
-  }
+  anchors.fill: parent
 
   readonly property string desktopDir: Quickshell.env("HOME") + "/Plocha"
   readonly property int cellW: 128

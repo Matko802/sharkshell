@@ -27,7 +27,6 @@ Item {
     property int _offSeconds: 0
     property bool screenIsOff: false
 
-    property bool dimStageArmed: true
     property bool lockStageArmed: true
     property bool screenOffStageArmed: true
     property bool suspendStageArmed: true
@@ -87,7 +86,6 @@ Item {
     function _restartTimers() {
         root._idleSeconds = 0
         root._offSeconds = 0
-        root.dimStageArmed = true
         root.lockStageArmed = true
         root.screenOffStageArmed = true
         root.suspendStageArmed = true
@@ -337,11 +335,9 @@ Item {
             root._offSeconds = 0
             root.screenOffStageArmed = true
             if (LockState.locked) {
-                root.dimStageArmed = false
                 root.undimScreen()
             } else {
                 root._idleSeconds = 0
-                root.dimStageArmed = true
                 root.lockStageArmed = true
                 root._setScreen(false)
             }
@@ -417,6 +413,8 @@ Item {
                 else
                     root._idleSeconds += 1
                 root._offSeconds += 1
+                if (root._lockedScreenOffSec > 0 && root._offSeconds >= Math.max(0, root._lockedScreenOffSec - root.dimTimeout))
+                    root.dimScreen()
                 if (root.screenOffStageArmed && root._lockedScreenOffSec > 0 && root._offSeconds >= root._lockedScreenOffSec) {
                     root._setScreen(true)
                     root.screenOffStageArmed = false
@@ -437,10 +435,6 @@ Item {
             }
             root._idleSeconds += 1
             root._offSeconds += 1
-            if (root.dimStageArmed && root.dimTimeout > 0 && root._idleSeconds >= root.dimTimeout) {
-                root.dimScreen()
-                root.dimStageArmed = false
-            }
             if (root.sessionInhibited) {
                 root.lockStageArmed = true
                 root.screenOffStageArmed = true

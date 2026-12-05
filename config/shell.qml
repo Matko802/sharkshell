@@ -187,15 +187,6 @@ ShellRoot {
   Variants {
     model: Quickshell.screens
     delegate: Component {
-      Desktop {
-        required property var modelData
-        screen: modelData
-      }
-    }
-  }
-  Variants {
-    model: Quickshell.screens
-    delegate: Component {
       PanelWindow {
         id: popupBackdrop
         required property var modelData
@@ -270,36 +261,6 @@ ShellRoot {
     repeat: false
     running: true
     onTriggered: avatarPicker.prewarm()
-  }
-
-  Variants {
-    model: Quickshell.screens
-    delegate: Component {
-      PanelWindow {
-        id: dimOverlay
-        required property var modelData
-        screen: modelData
-        anchors.top: true
-        anchors.bottom: true
-        anchors.left: true
-        anchors.right: true
-        color: "transparent"
-        exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "quickshell-dim"
-        WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-        mask: Region {}
-        readonly property bool overlayActive: IdleManager.dimmed && !BrightnessState.available && !LockState.locked
-        property real dimAlpha: overlayActive ? (1 - IdleManager.dimRatio) : 0
-        visible: overlayActive || dimAlpha > 0.001
-        Behavior on dimAlpha { NumberAnimation { duration: 350 } }
-        Rectangle {
-          anchors.fill: parent
-          color: "black"
-          opacity: dimOverlay.dimAlpha
-        }
-      }
-    }
   }
 
   component VolumeOSD: PanelWindow {
@@ -646,6 +607,8 @@ ShellRoot {
         onOpacityChanged: if (opacity === 0 && source !== "" && bg.pending !== imgB) source = ""
       }
     }
+
+    Desktop {}
   }
 
   component Polkit: Scope {

@@ -590,6 +590,14 @@ Scope {
             surf.wake()
           }
         }
+
+        Rectangle {
+          anchors.fill: parent
+          color: "black"
+          opacity: IdleManager.dimmed ? (1 - IdleManager.dimRatio) : 0
+          visible: opacity > 0.001
+          Behavior on opacity { NumberAnimation { duration: 350 } }
+        }
       }
     }
   }
