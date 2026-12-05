@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Window
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -16,6 +17,8 @@ Item {
   property int hoverIdx: -1
   property int hoverTab: -1
   readonly property string fontFamily: Theme.fontFamily
+  readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
+  function snap(v) { return Math.round(v * root.dpr) / root.dpr }
 
   readonly property var tabs: [
     { name: "Theme", glyph: "wallpaper" },
@@ -1176,7 +1179,7 @@ Item {
 
                     Rectangle {
                       Layout.fillWidth: true
-                      Layout.preferredHeight: 128
+                      Layout.preferredHeight: root.snap(128)
                       color: "transparent"
 
                       Image {
@@ -1220,7 +1223,7 @@ Item {
                       Layout.fillWidth: true
                       Layout.leftMargin: 12
                       Layout.rightMargin: 12
-                      Layout.preferredHeight: 1
+                      Layout.preferredHeight: root.snap(1)
                       color: Theme.border
                     }
 
@@ -1234,7 +1237,7 @@ Item {
 
                         Rectangle {
                           Layout.fillWidth: true
-                          Layout.preferredHeight: 28
+                          Layout.preferredHeight: root.snap(28)
                           color: "transparent"
                           RowLayout {
                             anchors.fill: parent
@@ -1266,7 +1269,7 @@ Item {
                           Layout.fillWidth: true
                           Layout.leftMargin: 12
                           Layout.rightMargin: 12
-                          Layout.preferredHeight: index < root.infoRows.length - 1 ? 1 : 0
+                          Layout.preferredHeight: index < root.infoRows.length - 1 ? root.snap(1) : 0
                           color: Theme.border
                         }
                       }
