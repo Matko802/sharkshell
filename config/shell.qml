@@ -106,7 +106,8 @@ ShellRoot {
             barWindow.blurProg = 0
           }
         }
-        readonly property bool barVisible: root.barShown || menuBox.shown || controlCard.shown
+        readonly property bool dimActive: IdleManager.dimmed && !BrightnessState.available
+        readonly property bool barVisible: root.barShown || menuBox.shown || controlCard.shown || dimActive
         readonly property bool menuOpen: menuBox.shown || controlCard.shown
         visible: barVisible
         mask: Region { item: barWindow.menuOpen ? inputFull : (root.barShown ? barBg : null) }
@@ -160,6 +161,15 @@ ShellRoot {
           width: root.barShown ? Math.ceil(parent.width * barWindow.blurProg) : 0
           height: root.barShown ? Math.ceil(barBg.height * barWindow.blurProg) : 0
           color: "transparent"
+        }
+        Rectangle {
+          id: dimLayer
+          anchors.fill: parent
+          color: "black"
+          z: 100
+          visible: barWindow.dimActive || opacity > 0.001
+          opacity: barWindow.dimActive ? (1 - IdleManager.dimRatio) : 0
+          Behavior on opacity { NumberAnimation { duration: 350 } }
         }
       }
     }

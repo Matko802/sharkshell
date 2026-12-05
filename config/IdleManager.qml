@@ -62,8 +62,8 @@ Item {
     property bool stayAwake: false
     property bool taskRunning: false
     property bool opencodeRunning: false
-    readonly property bool inhibited: stayAwake || gaming || opencodeRunning || mediaPlaying || (audioActive && !mediaPaused)
-    readonly property bool sessionInhibited: inhibited || taskRunning
+    readonly property bool inhibited: stayAwake || gaming || mediaPlaying || (audioActive && !mediaPaused)
+    readonly property bool sessionInhibited: inhibited || taskRunning || opencodeRunning
 
     onInhibitedChanged: {
         root._restartTimers()
@@ -101,11 +101,13 @@ Item {
     }
 
     function dimScreen() {
-        if (root.dimmed || root.screenIsOff || !BrightnessState.available || BrightnessState.bright < 0)
+        if (root.dimmed || root.screenIsOff)
+            return
+        root.dimmed = true
+        if (!BrightnessState.available || BrightnessState.bright < 0)
             return
         root._dimBase = BrightnessState.bright
         root._dimTarget = root._dimBase * root.dimRatio
-        root.dimmed = true
         BrightnessState.set(root._dimTarget)
     }
 
@@ -454,6 +456,12 @@ Item {
             if (root.dimStageArmed && root.dimTimeout > 0 && root._idleSeconds >= root.dimTimeout) {
                 root.dimScreen()
                 root.dimStageArmed = false
+            }
+            if (root.sessionInhibited) {
+                root.lockStageArmed = true
+                root.screenOffStageArmed = true
+                root.suspendStageArmed = true
+                return
             }
             if (root.lockStageArmed && root.lockTimeout > 0 && root._idleSeconds >= root.lockTimeout) {
                 LockState.locked = true
