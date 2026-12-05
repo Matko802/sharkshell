@@ -372,24 +372,30 @@ Scope {
       watcherRestartTimer.restart()
     }
     command: Daemon.guarded(["stdbuf", "-oL", "sh", "-c",
-      "P=$PPID; L=\"\"; PR=-1; PT=-1; while kill -0 \"$P\" 2>/dev/null; do"
-      + " R=$(timeout 5 nmcli radio wifi 2>/dev/null);"
-      + " ST=$(timeout 5 nmcli -t -f DEVICE,TYPE,STATE device status 2>/dev/null);"
-      + " WP=0; printf '%s\\n' \"$ST\" | grep -q '^[^:]*:wifi:' && WP=1;"
-      + " K=off; S=0; N=\"\"; IF=\"\";"
-      + " ETH=$(printf '%s\\n' \"$ST\" | awk -F: '$2==\"ethernet\"{printf \"%s=%s,\",$1,$3}');"
-      + " EIF=$(printf '%s\\n' \"$ST\" | awk -F: '$2==\"ethernet\"&&$3 ~ /^connected/{print $1; exit}');"
-      + " WIF=$(printf '%s\\n' \"$ST\" | awk -F: '$2==\"wifi\"&&$3 ~ /^connected/{print $1; exit}');"
-      + " if [ -n \"$EIF\" ]; then K=eth; IF=\"$EIF\"; elif [ -n \"$WIF\" ]; then K=wifi; IF=\"$WIF\"; fi;"
-      + " if [ -n \"$WIF\" ]; then L2=$(timeout 15 nmcli -t -f in-use,signal,ssid dev wifi 2>/dev/null | grep '^\\*' | head -n1);"
-      + " if [ -n \"$L2\" ]; then S=$(printf '%s' \"$L2\" | cut -d: -f2); N=$(printf '%s' \"$L2\" | cut -d: -f3-); fi; fi;"
-      + " AC=$(timeout 5 nmcli -t -f NAME,TYPE connection show --active 2>/dev/null | awk -F: '$NF==\"wifi\"{sub(/:wifi$/,\"\");print;exit}');"
-      + " RX=$(cat /sys/class/net/$IF/statistics/rx_bytes 2>/dev/null || echo 0);"
-      + " TX=$(cat /sys/class/net/$IF/statistics/tx_bytes 2>/dev/null || echo 0);"
-      + " DN=0; UP=0; if [ -n \"$IF\" ] && [ \"$PR\" -ge 0 ]; then DN=$(((RX-PR)/2)); UP=$(((TX-PT)/2)); fi;"
-      + " [ \"$DN\" -lt 0 ] && DN=0; [ \"$UP\" -lt 0 ] && UP=0; PR=$RX; PT=$TX;"
-      + " V=\"kind:$K|sig:$S|ssid:$N|radio:$R|wp:$WP|if:$IF|dn:$DN|up:$UP|ac:$AC|eth:$ETH\";"
-      + " if [ \"$V\" != \"$L\" ]; then printf '%s\\n' \"$V\"; L=\"$V\"; fi; sleep 2; done"])
+      "P=$PPID; L=\"\"; PR=-1; PT=-1; C=0; T=\"${XDG_RUNTIME_DIR:-/tmp}/sharkshell-net.$$\"; while kill -0 \"$P\" 2>/dev/null; do"
+      + " R=enabled; for f in /sys/class/rfkill/*/type; do"
+      + " [ -r \"$f\" ] && read -r t < \"$f\" || continue; [ \"$t\" = wlan ] || continue;"
+      + " b=${f%/type}; read -r s < \"$b/soft\" 2>/dev/null; read -r h < \"$b/hard\" 2>/dev/null;"
+      + " { [ \"$s\" = 1 ] || [ \"$h\" = 1 ]; } && R=disabled; done;"
+      + " WP=0; K=off; S=0; IF=\"\"; WIF=\"\"; ETH=\"\";"
+      + " for d in /sys/class/net/*; do n=${d##*/}; st=\"\"; read -r st < \"$d/operstate\" 2>/dev/null;"
+      + " if [ -d \"$d/wireless\" ]; then WP=1;"
+      + " [ \"$st\" = up ] && { WIF=$n; [ \"$K\" = eth ] || { K=wifi; IF=$n; }; };"
+      + " else [ -e \"$d/device\" ] || continue; c=disconnected;"
+      + " [ \"$st\" = up ] && { c=connected; K=eth; IF=$n; }; ETH=\"$ETH$n=$c,\"; fi; done;"
+      + " if [ -n \"$WIF\" ] && { [ \"$C\" = 0 ] || [ -z \"$N\" ]; }; then nmcli -t -f GENERAL.CONNECTION device show \"$WIF\" > \"$T\" 2>/dev/null;"
+      + " while IFS= read -r ln; do case $ln in GENERAL.CONNECTION:*) N=${ln#GENERAL.CONNECTION:};; esac; done < \"$T\"; fi;"
+      + " C=$(((C+1)%5));"
+      + " if [ -n \"$WIF\" ] && [ -r /proc/net/wireless ]; then while read -r ln; do case $ln in \"$WIF\":*) set -- $ln; q=${3%.};"
+      + " case $q in ''|*[!0-9]*) q=0;; esac; [ \"$q\" -gt 100 ] && q=100;"
+      + " if [ \"$q\" -le 70 ]; then S=$((q*100/70)); else S=$q; fi; break;; esac; done < /proc/net/wireless; fi;"
+      + " [ -z \"$WIF\" ] && N=\"\";"
+      + " RX=0; TX=0; [ -n \"$IF\" ] && { read -r RX < \"/sys/class/net/$IF/statistics/rx_bytes\" 2>/dev/null; read -r TX < \"/sys/class/net/$IF/statistics/tx_bytes\" 2>/dev/null; };"
+      + " RX=${RX:-0}; TX=${TX:-0};"
+      + " DN=0; UP=0; [ \"$PR\" -ge 0 ] && { DN=$(((RX-PR)/2)); UP=$(((TX-PT)/2)); };"
+      + " [ \"$DN\" -ge 0 ] || DN=0; [ \"$UP\" -ge 0 ] || UP=0; PR=$RX; PT=$TX;"
+      + " V=\"kind:$K|sig:$S|ssid:$N|radio:$R|wp:$WP|if:$IF|dn:$DN|up:$UP|ac:$N|eth:$ETH\";"
+      + " if [ \"$V\" != \"$L\" ]; then printf '%s\\n' \"$V\"; L=\"$V\"; fi; sleep 2; done; rm -f \"$T\""])
     stdout: SplitParser {
       onRead: data => {
         let k = "off", s = 0, n = "", r = "", wp = 0, ifn = "", dn = 0, up = 0

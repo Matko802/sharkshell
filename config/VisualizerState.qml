@@ -10,6 +10,10 @@ Scope {
   property int bars: 48
   property int thickness: 1
   property int fps: 15
+  property int maxFps: 60
+  property int maxRenderFps: 30
+  readonly property int effectiveFps: Math.min(Math.max(1, root.fps), root.maxFps)
+  readonly property int renderFps: Math.min(root.effectiveFps, root.maxRenderFps)
   property int visWidth: 140
   property double waveSmoothing: 0.5
   property bool topbar: false
@@ -20,13 +24,13 @@ Scope {
   readonly property var barOptions: [24, 32, 48, 64]
   readonly property var widthOptions: [80, 100, 120, 140, 160, 180, 200, 240]
   readonly property var thicknessOptions: [1, 2, 3, 4]
-  readonly property var fpsOptions: [10, 15, 20, 30, 45, 60, 90, 120, 144, 165, 240]
+  readonly property var fpsOptions: [10, 15, 20, 30, 45, 60]
   readonly property var waveSmoothOptions: [0, 0.25, 0.5, 0.75, 0.9, 0.95]
   readonly property string cacheDir: Quickshell.env("HOME") + "/.cache/sharkshell"
   readonly property string localSharkvis: "/mnt/ssd/My-Files/Projects/sharkvis/target/release/sharkvis"
 
   function cavaConfText() {
-    return "[general]\nbars = " + root.bars + "\nframerate = " + root.fps + "\n[input]\nmethod = pulse\nsource = auto\n[output]\nmethod = raw\nraw_target = /dev/stdout\ndata_format = ascii\nascii_max_range = 100\nbar_delimiter = 59\nframe_delimiter = 10\n"
+    return "[general]\nbars = " + root.bars + "\nframerate = " + root.renderFps + "\n[input]\nmethod = pulse\nsource = auto\n[output]\nmethod = raw\nraw_target = /dev/stdout\ndata_format = ascii\nascii_max_range = 100\nbar_delimiter = 59\nframe_delimiter = 10\n"
   }
 
   function cycleMode() {
@@ -79,7 +83,7 @@ Scope {
     if (!next || next.length === 0) return next
     var s = Math.max(0, Math.min(0.95, root.waveSmoothing))
     if (s <= 0) return next
-    var k = Math.pow(s, 60 / Math.max(1, root.fps))
+    var k = Math.pow(s, 60 / root.renderFps)
     var same = prev && prev.length === next.length
     var out = []
     for (var i = 0; i < next.length; i++) {
@@ -96,7 +100,7 @@ Scope {
   }
   function command(mode, bars) {
     const cfg = "$HOME/.cache/sharkshell/cava.conf"
-    const sharkvis = "if [ -x \"" + root.localSharkvis + "\" ]; then exec \"" + root.localSharkvis + "\" --raw --raw-mode \"" + mode + "\" --bars " + bars + " --fps " + root.fps + "; elif command -v sharkvis >/dev/null 2>&1; then exec sharkvis --raw --raw-mode \"" + mode + "\" --bars " + bars + " --fps " + root.fps + "; fi"
+    const sharkvis = "if [ -x \"" + root.localSharkvis + "\" ]; then exec \"" + root.localSharkvis + "\" --raw --raw-mode \"" + mode + "\" --bars " + bars + " --fps " + root.renderFps + "; elif command -v sharkvis >/dev/null 2>&1; then exec sharkvis --raw --raw-mode \"" + mode + "\" --bars " + bars + " --fps " + root.renderFps + "; fi"
     const cava = "if command -v cava >/dev/null 2>&1; then exec cava -p \"" + cfg + "\"; fi"
     return sharkvis + "; " + cava + "; exit 0"
   }
@@ -162,7 +166,7 @@ Scope {
     printErrors: false
     onLoaded: {
       var t = parseInt(text().trim(), 10)
-      if (!isNaN(t) && root.fpsOptions.indexOf(t) >= 0) root.fps = t
+      if (!isNaN(t)) root.fps = Math.max(1, Math.min(t, root.maxFps))
     }
     onFileChanged: reload()
   }

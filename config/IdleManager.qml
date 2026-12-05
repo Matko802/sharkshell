@@ -346,7 +346,7 @@ Item {
     }
 
     Timer {
-        interval: root.gameMode ? 10000 : 6000
+        interval: root.gameMode ? 10000 : 12000
         running: root.enabled
         repeat: true
         triggeredOnStart: true
@@ -354,8 +354,7 @@ Item {
             gameCheck.running = true
             if (!root.mediaPlaying)
                 audioCheck.running = true
-            taskCheck.running = true
-            opencodeCheck.running = true
+            procCheck.running = true
         }
     }
 
@@ -382,18 +381,14 @@ Item {
     }
 
     Process {
-        id: taskCheck
-        command: ["sh", "-c", "command -v pgrep >/dev/null 2>&1 && pgrep -f '(^|/)(nh|nixos-rebuild)([ /]|$)|nix +(build|develop|shell|run|flake)([ /]|$)' >/dev/null"]
-        onExited: (exitCode) => {
-            root.taskRunning = (exitCode === 0)
-        }
-    }
-
-    Process {
-        id: opencodeCheck
-        command: ["sh", "-c", "command -v pgrep >/dev/null 2>&1 && pgrep -f 'opencode([-.]|[ /]|$)' >/dev/null"]
-        onExited: (exitCode) => {
-            root.opencodeRunning = (exitCode === 0)
+        id: procCheck
+        command: ["sh", "-c", "t=0; o=0; for f in /proc/[0-9]*/comm; do read -r c < \"$f\" 2>/dev/null || continue; case $c in nh|nix|nixos-rebuild) t=1;; opencode|.opencode*) o=1;; esac; done; echo \"$t $o\""]
+        stdout: SplitParser {
+            onRead: line => {
+                const p = String(line).trim().split(" ")
+                root.taskRunning = p[0] === "1"
+                root.opencodeRunning = p[1] === "1"
+            }
         }
     }
 

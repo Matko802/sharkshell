@@ -13,9 +13,10 @@ let
 
   sharkshelld = pkgs.callPackage ./sharkshelld.nix { };
 
-  sharkColors = pkgs.python3.withPackages (ps: [ ps.materialyoucolor ps.pillow ]);
-  sharkColorsBin = pkgs.writeShellScriptBin "shark-colors"
-    "exec ${sharkColors}/bin/python3 ${./scripts/shark-colors} \"$@\"";
+  sharkColorsBin = pkgs.runCommand "shark-colors" { } ''
+    mkdir -p $out/bin
+    ln -s ${sharkshelld}/bin/shark-colors $out/bin/shark-colors
+  '';
 
   ipcNames = [
     "lock"
