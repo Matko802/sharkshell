@@ -106,8 +106,7 @@ ShellRoot {
             barWindow.blurProg = 0
           }
         }
-        readonly property bool dimActive: IdleManager.dimmed && !BrightnessState.available
-        readonly property bool barVisible: root.barShown || menuBox.shown || controlCard.shown || dimActive
+        readonly property bool barVisible: root.barShown || menuBox.shown || controlCard.shown
         readonly property bool menuOpen: menuBox.shown || controlCard.shown
         visible: barVisible
         mask: Region { item: barWindow.menuOpen ? inputFull : (root.barShown ? barBg : null) }
@@ -161,15 +160,6 @@ ShellRoot {
           width: root.barShown ? Math.ceil(parent.width * barWindow.blurProg) : 0
           height: root.barShown ? Math.ceil(barBg.height * barWindow.blurProg) : 0
           color: "transparent"
-        }
-        Rectangle {
-          id: dimLayer
-          anchors.fill: parent
-          color: "black"
-          z: 100
-          visible: barWindow.dimActive || opacity > 0.001
-          opacity: barWindow.dimActive ? (1 - IdleManager.dimRatio) : 0
-          Behavior on opacity { NumberAnimation { duration: 350 } }
         }
       }
     }
@@ -280,6 +270,36 @@ ShellRoot {
     repeat: false
     running: true
     onTriggered: avatarPicker.prewarm()
+  }
+
+  Variants {
+    model: Quickshell.screens
+    delegate: Component {
+      PanelWindow {
+        id: dimOverlay
+        required property var modelData
+        screen: modelData
+        anchors.top: true
+        anchors.bottom: true
+        anchors.left: true
+        anchors.right: true
+        color: "transparent"
+        exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.namespace: "quickshell-dim"
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        mask: Region {}
+        readonly property bool overlayActive: IdleManager.dimmed && !BrightnessState.available && !LockState.locked
+        property real dimAlpha: overlayActive ? (1 - IdleManager.dimRatio) : 0
+        visible: overlayActive || dimAlpha > 0.001
+        Behavior on dimAlpha { NumberAnimation { duration: 350 } }
+        Rectangle {
+          anchors.fill: parent
+          color: "black"
+          opacity: dimOverlay.dimAlpha
+        }
+      }
+    }
   }
 
   component VolumeOSD: PanelWindow {
