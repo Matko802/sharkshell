@@ -339,6 +339,7 @@ Item {
             } else {
                 root._idleSeconds = 0
                 root.lockStageArmed = true
+                root.undimScreen()
                 root._setScreen(false)
             }
         }
