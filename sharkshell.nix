@@ -37,6 +37,7 @@ in {
   config = lib.mkIf cfg.enable {
     environment.systemPackages = [ pkg.sharkshell ] ++ cfg.extraPackages;
     environment.variables.QUICKSHELL_FONT = cfg.fontName;
+    environment.variables.SHARKSHELL_DAEMON_MANAGED = "1";
     qt.enable = true;
 
     services.power-profiles-daemon.enable = lib.mkIf cfg.powerProfiles (lib.mkDefault true);
@@ -47,5 +48,17 @@ in {
       "L+ ${home}/.config/quickshell - - - - ${pkg.qsConfig}/quickshell"
       "L+ ${home}/.config/matugen - - - - ${pkg.matugenConfig}/matugen"
     ];
+
+    systemd.user.services.sharkshelld = {
+      description = "Sharkshell state daemon";
+      wantedBy = [ "graphical-session.target" ];
+      partOf = [ "graphical-session.target" ];
+      after = [ "graphical-session.target" ];
+      serviceConfig = {
+        ExecStart = "${pkg.sharkshelld}/bin/sharkshelld";
+        Restart = "on-failure";
+        RestartSec = 1;
+      };
+    };
   };
 }

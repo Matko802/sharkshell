@@ -11,6 +11,7 @@ Singleton {
     return dir && dir.length > 0 ? dir + "/sharkshell.sock" : "/tmp/sharkshell.sock"
   }
   readonly property bool connected: socket.connected
+  readonly property bool managed: Quickshell.env("SHARKSHELL_DAEMON_MANAGED") === "1"
   readonly property bool guardAvailable: Quickshell.env("SHARKSHELL_DAEMON") === "1" || root.daemonAvailable
   property bool daemonAvailable: false
 
@@ -29,7 +30,7 @@ Singleton {
 
   Process {
     id: daemonProc
-    running: root.daemonAvailable
+    running: root.daemonAvailable && !root.managed
     command: ["sh", "-c", "pgrep -x sharkshelld >/dev/null 2>&1 || exec sharkshelld"]
   }
 
@@ -61,7 +62,7 @@ Singleton {
     repeat: true
     running: root.daemonAvailable && !socket.connected
     onTriggered: {
-      if (!daemonProc.running)
+      if (!root.managed && !daemonProc.running)
         daemonProc.running = true
       socket.connected = true
     }

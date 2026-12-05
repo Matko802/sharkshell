@@ -300,11 +300,6 @@ fn main() {
         let state = state.clone();
         thread::spawn(move || stats_loop(clients, state));
     }
-    {
-        let clients = clients.clone();
-        let socket = socket.clone();
-        thread::spawn(move || watchdog(clients, socket));
-    }
 
     for stream in listener.incoming() {
         match stream {
@@ -360,23 +355,6 @@ fn socket_path() -> PathBuf {
     }
     let uid = unsafe { libc::getuid() };
     PathBuf::from(format!("/tmp/sharkshell-{}.sock", uid))
-}
-
-fn watchdog(clients: Clients, socket: PathBuf) {
-    let mut empty_since: Option<Instant> = None;
-    loop {
-        thread::sleep(Duration::from_secs(5));
-        let empty = clients.lock().unwrap().is_empty();
-        if !empty {
-            empty_since = None;
-            continue;
-        }
-        let start = *empty_since.get_or_insert_with(Instant::now);
-        if start.elapsed() >= Duration::from_secs(60) {
-            let _ = fs::remove_file(&socket);
-            std::process::exit(0);
-        }
-    }
 }
 
 fn broadcast(clients: &Clients, msg: &Value) {

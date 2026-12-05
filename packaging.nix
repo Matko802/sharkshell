@@ -72,5 +72,5 @@ let
     };
   };
 in {
-  inherit qsConfig sharkshell matugenConfig sharkColorsBin;
+  inherit qsConfig sharkshell matugenConfig sharkColorsBin sharkshelld;
 }
