@@ -38,6 +38,12 @@ enum ConfigKey {
     Name(String),
 }
 
+#[derive(PartialEq, Eq)]
+struct ShellKey {
+    session: Option<String>,
+    config: ConfigKey,
+}
+
 const CLIENT_COMMANDS: [&str; 5] = ["ipc", "kill", "list", "log", "msg"];
 
 fn is_client_command(args: &[String]) -> bool {
@@ -62,7 +68,14 @@ fn default_config(envs: &HashMap<String, String>) -> PathBuf {
     base.join("quickshell")
 }
 
-fn parse_key(args: &[String], cwd: &Path, envs: &HashMap<String, String>) -> ConfigKey {
+fn session_key(envs: &HashMap<String, String>) -> Option<String> {
+    envs.get("XDG_SESSION_ID")
+        .filter(|value| !value.is_empty())
+        .or_else(|| envs.get("WAYLAND_DISPLAY").filter(|value| !value.is_empty()))
+        .cloned()
+}
+
+fn parse_key(args: &[String], cwd: &Path, envs: &HashMap<String, String>) -> ShellKey {
     let mut path: Option<String> = None;
     let mut name: Option<String> = None;
     let mut index = 0;
@@ -99,20 +112,24 @@ fn parse_key(args: &[String], cwd: &Path, envs: &HashMap<String, String>) -> Con
             .filter(|value| !value.is_empty())
             .cloned();
     }
-    if let Some(path) = path {
+    let config = if let Some(path) = path {
         let path = Path::new(&path);
         let absolute = if path.is_absolute() {
             path.to_path_buf()
         } else {
             cwd.join(path)
         };
-        return ConfigKey::Path(fs::canonicalize(&absolute).unwrap_or(absolute));
+        ConfigKey::Path(fs::canonicalize(&absolute).unwrap_or(absolute))
+    } else if let Some(name) = name {
+        ConfigKey::Name(name)
+    } else {
+        let fallback = default_config(envs);
+        ConfigKey::Path(fs::canonicalize(&fallback).unwrap_or(fallback))
+    };
+    ShellKey {
+        session: session_key(envs),
+        config,
     }
-    if let Some(name) = name {
-        return ConfigKey::Name(name);
-    }
-    let fallback = default_config(envs);
-    ConfigKey::Path(fs::canonicalize(&fallback).unwrap_or(fallback))
 }
 
 fn proc_envs(pid: u32) -> HashMap<String, String> {
@@ -130,7 +147,7 @@ fn proc_envs(pid: u32) -> HashMap<String, String> {
     envs
 }
 
-fn process_key(pid: u32) -> Option<ConfigKey> {
+fn process_key(pid: u32) -> Option<ShellKey> {
     let meta = fs::metadata(format!("/proc/{pid}")).ok()?;
     if meta.uid() != unsafe { libc::getuid() } {
         return None;
