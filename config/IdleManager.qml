@@ -10,12 +10,11 @@ Item {
 
     property bool enabled: true
 
-    property int dimTimeout: 300
+    readonly property int dimTimeout: 30
     property int lockTimeout: 300
     property int screenOffDelay: 300
     property int lockedScreenOffDelay: 60
     property int suspendTimeout: 900
-    readonly property int dimDef: 300
     readonly property int lockDef: 300
     readonly property int screenOffDef: 300
     readonly property int lockedScreenOffDef: 60
@@ -127,12 +126,6 @@ Item {
         BrightnessState.set(base)
     }
 
-    function setDimTimeout(v) {
-        v = Math.round(v)
-        if (isNaN(v)) return
-        root.dimTimeout = Math.min(1800, Math.max(0, v))
-    }
-
     function setLockTimeout(v) {
         v = Math.round(v)
         if (isNaN(v)) return
@@ -157,7 +150,6 @@ Item {
         root.suspendTimeout = Math.min(3600, Math.max(0, v))
     }
 
-    onDimTimeoutChanged: dimTimeoutFile.setText(String(root.dimTimeout))
     onLockTimeoutChanged: lockTimeoutFile.setText(String(root.lockTimeout))
     onScreenOffDelayChanged: screenOffDelayFile.setText(String(root.screenOffDelay))
     onLockedScreenOffDelayChanged: lockedScreenOffDelayFile.setText(String(root.lockedScreenOffDelay))
@@ -165,23 +157,10 @@ Item {
 
     IpcHandler {
         target: "idle"
-        function setDim(v: real): void { root.setDimTimeout(v) }
         function setLock(v: real): void { root.setLockTimeout(v) }
         function setScreenOff(v: real): void { root.setScreenOffDelay(v) }
         function setLockedScreenOff(v: real): void { root.setLockedScreenOffDelay(v) }
         function setSuspend(v: real): void { root.setSuspendTimeout(v) }
-    }
-
-    FileView {
-        id: dimTimeoutFile
-        path: Quickshell.env("HOME") + "/.cache/sharkshell/dim-timeout"
-        watchChanges: true
-        printErrors: false
-        onLoaded: {
-            const v = parseInt(text().trim())
-            if (!isNaN(v)) root.dimTimeout = Math.min(1800, Math.max(0, v))
-        }
-        onFileChanged: reload()
     }
 
     FileView {
@@ -240,7 +219,7 @@ Item {
         id: nativeIdle
         enabled: root.enabled
         timeout: 1
-        respectInhibitors: false
+        respectInhibitors: true
         onIsIdleChanged: if (!isIdle) root.markActive()
     }
 
@@ -427,6 +406,11 @@ Item {
         running: root.enabled
         repeat: true
         onTriggered: {
+            if (!nativeIdle.isIdle) {
+                root._idleSeconds = 0
+                root._offSeconds = 0
+                return
+            }
             if (LockState.locked) {
                 if (root.sessionInhibited)
                     root._idleSeconds = 0
