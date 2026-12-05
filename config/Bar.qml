@@ -351,7 +351,7 @@ Item {
     property var levels: []
     property var waveLevels: []
     property var waveHistory: []
-    readonly property int historyCap: 2048
+    readonly property int historyCap: 512
     readonly property int topBars: VisualizerState.bars
     readonly property int idleMs: 20000
     readonly property int silenceMs: 700
@@ -503,6 +503,7 @@ Item {
           if (arr.length === 0) return
           root.lastFrame = Date.now()
           const silent = root.frameSilent(arr)
+          if (silent && !root.hasAudio) return
           root.levels = arr
           root.waveLevels = VisualizerState.stabilize(root.waveLevels, arr)
           root.waveHistory = root.waveHistory.concat(root.waveLevels).slice(-root.historyCap)
@@ -553,12 +554,6 @@ Item {
             anchors.right: parent.right
             height: Math.min(parent.height, Math.max(2, Math.round(parent.height * ((root.levels[index] || 0) / 100))))
             color: Theme.fg
-            Behavior on height {
-              NumberAnimation {
-                duration: 90
-                easing.type: Easing.OutCubic
-              }
-            }
           }
         }
       }
