@@ -158,10 +158,26 @@ fn process_alive(pid: u32) -> bool {
 }
 
 fn exec_shell(argv0: &str, args: &[String]) -> ! {
-    let executable = Path::new(argv0)
-        .parent()
-        .map(|dir| dir.join("quickshell"))
-        .unwrap_or_else(|| PathBuf::from("quickshell"));
+    let path = Path::new(argv0);
+    let executable = if path.components().count() > 1 {
+        path.parent()
+            .map(|dir| dir.join("quickshell"))
+            .unwrap_or_else(|| PathBuf::from("quickshell"))
+    } else {
+        env::var_os("PATH")
+            .and_then(|value| {
+                env::split_paths(&value)
+                    .map(|dir| dir.join("quickshell"))
+                    .find(|candidate| {
+                        candidate.exists()
+                            && candidate
+                                .parent()
+                                .map(|dir| dir.join("sharkshell").exists())
+                                .unwrap_or(false)
+                    })
+            })
+            .unwrap_or_else(|| PathBuf::from("quickshell"))
+    };
     let error = Command::new(&executable).args(args).exec();
     eprintln!(
         "sharkshell: failed to launch {}: {}",
