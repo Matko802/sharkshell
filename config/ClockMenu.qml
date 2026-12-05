@@ -389,6 +389,7 @@ Item {
                     id: dCard
                     width: notifList.width
                     height: nRow.implicitHeight + 20
+                    property real dragOff: 0
                     color: Theme.bgAlt
                     border.color: Theme.border
                     border.width: 1
