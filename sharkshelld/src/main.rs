@@ -387,9 +387,34 @@ fn niri_loop(clients: Clients) {
     }
 }
 
+fn niri_socket() -> Option<PathBuf> {
+    if let Ok(path) = env::var("NIRI_SOCKET") {
+        if !path.is_empty() {
+            return Some(PathBuf::from(path));
+        }
+    }
+    let runtime = env::var("XDG_RUNTIME_DIR").ok()?;
+    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in fs::read_dir(runtime).ok()?.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("niri.") || !name.ends_with(".sock") {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .unwrap_or(UNIX_EPOCH);
+        if newest.as_ref().map_or(true, |(stamp, _)| modified > *stamp) {
+            newest = Some((modified, entry.path()));
+        }
+    }
+    newest.map(|(_, path)| path)
+}
+
 fn niri_session(clients: &Clients) -> io::Result<()> {
-    let path = env::var("NIRI_SOCKET")
-        .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "NIRI_SOCKET is not set"))?;
+    let path = niri_socket()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "niri socket is not available"))?;
     let stream = UnixStream::connect(path)?;
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
@@ -426,7 +451,7 @@ fn refresh_snapshot(clients: &Clients) {
 }
 
 fn niri_snapshot() -> Option<Value> {
-    let path = env::var("NIRI_SOCKET").ok()?;
+    let path = niri_socket()?;
     let mut writer = UnixStream::connect(path).ok()?;
     writer.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
     let reader_stream = writer.try_clone().ok()?;
