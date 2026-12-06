@@ -8,7 +8,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -175,9 +175,9 @@ fn process_alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as i32, 0) == 0 }
 }
 
-fn exec_shell(argv0: &str, args: &[String]) -> ! {
+fn shell_executable(argv0: &str) -> PathBuf {
     let path = Path::new(argv0);
-    let executable = if path.components().count() > 1 {
+    if path.components().count() > 1 {
         path.parent()
             .map(|dir| dir.join("quickshell"))
             .unwrap_or_else(|| PathBuf::from("quickshell"))
@@ -195,7 +195,11 @@ fn exec_shell(argv0: &str, args: &[String]) -> ! {
                     })
             })
             .unwrap_or_else(|| PathBuf::from("quickshell"))
-    };
+    }
+}
+
+fn exec_shell(argv0: &str, args: &[String]) -> ! {
+    let executable = shell_executable(argv0);
     let error = Command::new(&executable).args(args).exec();
     eprintln!(
         "sharkshell: failed to launch {}: {}",
@@ -205,9 +209,69 @@ fn exec_shell(argv0: &str, args: &[String]) -> ! {
     std::process::exit(1);
 }
 
+fn spawn_shell(argv0: &str, args: &[String]) -> Child {
+    let executable = shell_executable(argv0);
+    let mut command = Command::new(&executable);
+    command.args(args);
+    unsafe {
+        command.pre_exec(|| {
+            disable_hugepages();
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            eprintln!(
+                "sharkshell: failed to launch {}: {}",
+                executable.display(),
+                error
+            );
+            std::process::exit(1);
+        }
+    }
+}
+
 fn disable_hugepages() {
     unsafe {
         libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
+    }
+}
+
+fn detach() {
+    let first = unsafe { libc::fork() };
+    if first < 0 {
+        return;
+    }
+    if first > 0 {
+        std::process::exit(0);
+    }
+    unsafe {
+        libc::setsid();
+    }
+    let second = unsafe { libc::fork() };
+    if second < 0 {
+        return;
+    }
+    if second > 0 {
+        std::process::exit(0);
+    }
+    if let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/null")
+    {
+        use std::os::unix::io::AsRawFd;
+        let fd = file.as_raw_fd();
+        unsafe {
+            libc::dup2(fd, 0);
+            libc::dup2(fd, 1);
+            libc::dup2(fd, 2);
+        }
+        std::mem::forget(file);
     }
 }
 
@@ -217,6 +281,18 @@ fn launch_shell() -> ! {
     if is_client_command(&args) {
         exec_shell(&argv0, &args);
     }
+    let mut detached = false;
+    let args: Vec<String> = args
+        .into_iter()
+        .filter(|arg| {
+            if arg == "-d" || arg == "--daemonize" {
+                detached = true;
+                false
+            } else {
+                true
+            }
+        })
+        .collect();
     disable_hugepages();
     let envs: HashMap<String, String> = env::vars().collect();
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
@@ -253,7 +329,11 @@ fn launch_shell() -> ! {
             }
         }
     }
-    exec_shell(&argv0, &args)
+    if detached {
+        detach();
+    }
+    let child = spawn_shell(&argv0, &args);
+    serve(Some(child))
 }
 
 fn main() {
@@ -270,29 +350,19 @@ fn main() {
         spawn_guard(&args);
     }
 
-    let clients: Clients = Arc::new(Mutex::new(Vec::new()));
-    let state: Arc<Mutex<SharedState>> = Arc::new(Mutex::new(SharedState::default()));
+    serve(None)
+}
 
-    let socket = socket_path();
-    if let Some(parent) = socket.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if socket.exists() {
-        if UnixStream::connect(&socket).is_ok() {
-            eprintln!("sharkshelld: already running at {}", socket.display());
-            return;
-        }
-        let _ = fs::remove_file(&socket);
-    }
-
-    let listener = match UnixListener::bind(&socket) {
-        Ok(listener) => listener,
-        Err(err) => {
-            eprintln!("sharkshelld: failed to bind {}: {}", socket.display(), err);
-            return;
+fn serve(child: Option<Child>) -> ! {
+    let (listener, clients, state) = match start_daemon() {
+        Some(parts) => parts,
+        None => {
+            if let Some(mut child) = child {
+                let _ = child.wait();
+            }
+            std::process::exit(1);
         }
     };
-    let _ = fs::set_permissions(&socket, fs::Permissions::from_mode(0o600));
 
     {
         let clients = clients.clone();
@@ -316,6 +386,18 @@ fn main() {
     {
         let clients = clients.clone();
         thread::spawn(move || input_loop(clients));
+    }
+
+    if let Some(mut child) = child {
+        thread::spawn(move || {
+            let code = child
+                .wait()
+                .ok()
+                .and_then(|status| status.code())
+                .unwrap_or(0);
+            let _ = fs::remove_file(socket_path());
+            std::process::exit(code);
+        });
     }
 
     for stream in listener.incoming() {
@@ -344,6 +426,35 @@ fn main() {
             }
         }
     }
+
+    std::process::exit(0);
+}
+
+fn start_daemon() -> Option<(UnixListener, Clients, Arc<Mutex<SharedState>>)> {
+    let clients: Clients = Arc::new(Mutex::new(Vec::new()));
+    let state: Arc<Mutex<SharedState>> = Arc::new(Mutex::new(SharedState::default()));
+
+    let socket = socket_path();
+    if let Some(parent) = socket.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if socket.exists() {
+        if UnixStream::connect(&socket).is_ok() {
+            eprintln!("sharkshelld: already running at {}", socket.display());
+            return None;
+        }
+        let _ = fs::remove_file(&socket);
+    }
+
+    let listener = match UnixListener::bind(&socket) {
+        Ok(listener) => listener,
+        Err(err) => {
+            eprintln!("sharkshelld: failed to bind {}: {}", socket.display(), err);
+            return None;
+        }
+    };
+    let _ = fs::set_permissions(&socket, fs::Permissions::from_mode(0o600));
+    Some((listener, clients, state))
 }
 
 fn spawn_guard(args: &[String]) -> ! {

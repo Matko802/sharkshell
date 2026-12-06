@@ -61,7 +61,10 @@ let
         --suffix QML2_IMPORT_PATH : "''${SHARKSHELL_EXTRA_QML_PATH-}" \
         --suffix QML_IMPORT_PATH : "''${SHARKSHELL_EXTRA_QML_PATH-}" \
         --run 'mkdir -p "''${XDG_CACHE_HOME:-$HOME/.cache}/sharkshell/qmlcache"; export QML_DISK_CACHE_PATH="''${XDG_CACHE_HOME:-$HOME/.cache}/sharkshell/qmlcache"'
-      ln -sfn ${sharkshelld}/bin/sharkshelld "$out/bin/sharkshell"
+      rm -f "$out/bin/sharkshell"
+      makeWrapper ${sharkshelld}/bin/sharkshelld "$out/bin/sharkshell" \
+        --argv0 sharkshell \
+        --prefix PATH : "$out/bin:${lib.makeBinPath [ pkgs.networkmanager pkgs.imagemagick pkgs.ffmpeg-headless ]}"
       rm -f "$out/bin/sharkshellctl"
       cp ${sharkshelld}/bin/sharkshellctl "$out/bin/sharkshellctl"
       for n in ${pkgs.lib.concatStringsSep " " ipcNames}; do
