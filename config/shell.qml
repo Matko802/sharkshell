@@ -75,37 +75,6 @@ ShellRoot {
         WlrLayershell.keyboardFocus: (ClockState.open || SettingsState.open) ? WlrKeyboardFocus.Exclusive
           : (ControlState.open ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None)
         readonly property bool blurWanted: root.barShown && TransparencyState.transparent && !IdleManager.gaming
-        property bool blurActive: false
-        property real blurProg: 0
-        Timer {
-          id: blurSettle
-          interval: 200
-          onTriggered: {
-            if (barWindow.blurActive !== barWindow.blurWanted) {
-              barWindow.blurActive = barWindow.blurWanted
-              barWindow.blurProg = 0
-            }
-          }
-        }
-        Timer {
-          id: blurSlice
-          interval: 16
-          repeat: true
-          running: barWindow.visible && barWindow.blurActive && barWindow.blurProg < 1
-          onTriggered: barWindow.blurProg = Math.min(1, barWindow.blurProg + 0.1)
-        }
-        onBlurWantedChanged: blurSettle.restart()
-        Component.onCompleted: blurSettle.restart()
-        onVisibleChanged: {
-          if (visible) {
-            blurSettle.restart()
-            barWindow.blurProg = 0
-          } else {
-            blurSettle.stop()
-            barWindow.blurActive = false
-            barWindow.blurProg = 0
-          }
-        }
         readonly property bool barVisible: root.barShown || menuBox.shown || controlCard.shown
         readonly property bool menuOpen: menuBox.shown || controlCard.shown
         visible: barVisible
@@ -157,8 +126,8 @@ ShellRoot {
           id: blurTracker
           anchors.top: parent.top
           anchors.left: parent.left
-          width: root.barShown ? Math.ceil(parent.width * barWindow.blurProg) : 0
-          height: root.barShown ? Math.ceil(barBg.height * barWindow.blurProg) : 0
+          width: barWindow.blurWanted ? Math.ceil(parent.width) : 0
+          height: barWindow.blurWanted ? Math.ceil(barBg.height) : 0
           color: "transparent"
         }
       }
