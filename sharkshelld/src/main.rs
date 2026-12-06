@@ -204,12 +204,19 @@ fn exec_shell(argv0: &str, args: &[String]) -> ! {
     std::process::exit(1);
 }
 
+fn disable_hugepages() {
+    unsafe {
+        libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
+    }
+}
+
 fn launch_shell() -> ! {
     let argv0 = env::args().next().unwrap_or_else(|| "sharkshell".to_string());
     let args: Vec<String> = env::args().skip(1).collect();
     if is_client_command(&args) {
         exec_shell(&argv0, &args);
     }
+    disable_hugepages();
     let envs: HashMap<String, String> = env::vars().collect();
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let key = parse_key(&args, &cwd, &envs);
@@ -341,6 +348,7 @@ fn spawn_guard(args: &[String]) -> ! {
     if unsafe { libc::getppid() } <= 1 {
         std::process::exit(1);
     }
+    disable_hugepages();
     use std::os::unix::process::CommandExt;
     let error = Command::new(&args[index]).args(&args[index + 1..]).exec();
     eprintln!("sharkshelld: spawn failed: {}", error);
