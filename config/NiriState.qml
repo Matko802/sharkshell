@@ -10,7 +10,6 @@ Singleton {
   property var workspaces: []
   property var windows: []
   property var focusedWindow: null
-  property var lastFocusedWindow: null
   property var keyboardLayouts: ({ names: [], current_idx: 0 })
   property bool overviewOpen: false
 
@@ -34,9 +33,7 @@ Singleton {
         break
       }
     }
-    if (focused)
-      root.lastFocusedWindow = focused
-    root.focusedWindow = focused || (root.overviewOpen ? root.lastFocusedWindow : null)
+    root.focusedWindow = focused
   }
 
   function replaceWindow(win) {
@@ -65,8 +62,6 @@ Singleton {
 
   function removeWindow(id) {
     root.windows = root.windows.filter(win => win && win.id !== id)
-    if (root.lastFocusedWindow && root.lastFocusedWindow.id === id)
-      root.lastFocusedWindow = null
     root.refreshFocused()
   }
 
@@ -149,7 +144,6 @@ Singleton {
       root.keyboardLayouts = Object.assign({}, root.keyboardLayouts, { current_idx: event.KeyboardLayoutSwitched.idx })
     } else if (event.OverviewOpenedOrClosed) {
       root.overviewOpen = !!event.OverviewOpenedOrClosed.is_open
-      root.refreshFocused()
     }
 
     root.niriEvent(event)
