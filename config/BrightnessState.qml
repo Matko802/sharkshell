@@ -49,42 +49,6 @@ Scope {
   }
 
   Process {
-    id: watcher
-    running: !Daemon.connected
-    command: Daemon.guarded(["stdbuf", "-oL", "bash", "-c",
-      "P=$PPID; L=\"\"; while kill -0 \"$P\" 2>/dev/null; do"
-      + " D=$(ls /sys/class/backlight 2>/dev/null | head -n1);"
-      + " A=no; V=-1; M=-1;"
-      + " if [ -n \"$D\" ]; then"
-      + " A=yes;"
-      + " M=$(cat /sys/class/backlight/$D/max_brightness 2>/dev/null);"
-      + " V=$(cat /sys/class/backlight/$D/brightness 2>/dev/null);"
-      + " fi;"
-      + " X=\"a:$A|d:$D|v:$V|m:$M\";"
-      + " if [ \"$X\" != \"$L\" ]; then printf '%s\\n' \"$X\"; L=\"$X\"; fi;"
-      + " sleep 2; done"])
-    stdout: SplitParser {
-      onRead: data => {
-        let a = "no", d = "", v = -1, m = -1
-        data.split("|").forEach(seg => {
-          const i = seg.indexOf(":")
-          if (i < 0)
-            return
-          const key = seg.slice(0, i)
-          const val = seg.slice(i + 1)
-          if (key === "a") a = val
-          else if (key === "d") d = val
-          else if (key === "v") v = parseInt(val)
-          else if (key === "m") m = parseInt(val)
-        })
-        root.available = a === "yes"
-        root.device = d
-        root.bright = v >= 0 && m > 0 ? Math.min(1, Math.max(0, v / m)) : -1
-      }
-    }
-  }
-
-  Process {
     id: setProc
     property int pct: 50
   }

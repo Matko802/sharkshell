@@ -27,7 +27,6 @@ Scope {
   property var ethPending: ({})
   property var ethQueue: []
   property string wifiPending: ""
-  property bool watcherStopped: false
 
   readonly property bool hasEthernet: ethDevices.length > 0
   readonly property bool wifiToggleChecked: wifiPending !== "" ? wifiPending === "on" : wifiEnabled
@@ -362,90 +361,24 @@ Scope {
     }
   }
 
-  Process {
-    id: watcher
-    running: !IdleManager.gaming && !root.watcherStopped
-    onRunningChanged: {
-      if (running || IdleManager.gaming)
+  Connections {
+    target: Daemon
+    function onMessage(msg) {
+      if (!msg || msg.type !== "net")
         return
-      root.watcherStopped = true
-      watcherRestartTimer.restart()
+      root.kind = msg.kind || "off"
+      root.sig = msg.sig || 0
+      root.activeSsid = msg.ssid || ""
+      root.ssid = root.activeSsid
+      root.wifiEnabled = msg.radio === "enabled"
+      root.wifiPresent = !!msg.wifi_present
+      root.iface = msg.iface || ""
+      root.downRate = msg.down || 0
+      root.upRate = msg.up || 0
+      const devs = msg.eth || []
+      if (!root.sameEthDevices(devs))
+        root.ethDevices = devs
+      root.reconcileWifiPending()
     }
-    command: Daemon.guarded(["stdbuf", "-oL", "sh", "-c",
-      "P=$PPID; L=\"\"; PR=-1; PT=-1; C=0; T=\"${XDG_RUNTIME_DIR:-/tmp}/sharkshell-net.$$\"; while kill -0 \"$P\" 2>/dev/null; do"
-      + " R=enabled; for f in /sys/class/rfkill/*/type; do"
-      + " [ -r \"$f\" ] && read -r t < \"$f\" || continue; [ \"$t\" = wlan ] || continue;"
-      + " b=${f%/type}; read -r s < \"$b/soft\" 2>/dev/null; read -r h < \"$b/hard\" 2>/dev/null;"
-      + " { [ \"$s\" = 1 ] || [ \"$h\" = 1 ]; } && R=disabled; done;"
-      + " WP=0; K=off; S=0; IF=\"\"; WIF=\"\"; ETH=\"\";"
-      + " for d in /sys/class/net/*; do n=${d##*/}; st=\"\"; read -r st < \"$d/operstate\" 2>/dev/null;"
-      + " if [ -d \"$d/wireless\" ]; then WP=1;"
-      + " [ \"$st\" = up ] && { WIF=$n; [ \"$K\" = eth ] || { K=wifi; IF=$n; }; };"
-      + " else [ -e \"$d/device\" ] || continue; c=disconnected; ix=\"\"; read -r ix < \"$d/ifindex\" 2>/dev/null;"
-      + " if [ -n \"$ix\" ] && [ -r \"/run/NetworkManager/devices/$ix\" ]; then while IFS= read -r ln; do case $ln in connection-uuid=*) [ -n \"${ln#connection-uuid=}\" ] && c=connected;; esac; done < \"/run/NetworkManager/devices/$ix\"; fi;"
-      + " [ \"$st\" = up ] || [ \"$c\" = connected ] || c=unavailable;"
-      + " [ \"$c\" = connected ] && { K=eth; IF=$n; }; ETH=\"$ETH$n=$c,\"; fi; done;"
-      + " if [ -n \"$WIF\" ] && { [ \"$C\" = 0 ] || [ -z \"$N\" ]; }; then nmcli -t -f GENERAL.CONNECTION device show \"$WIF\" > \"$T\" 2>/dev/null;"
-      + " while IFS= read -r ln; do case $ln in GENERAL.CONNECTION:*) N=${ln#GENERAL.CONNECTION:};; esac; done < \"$T\"; fi;"
-      + " C=$(((C+1)%5));"
-      + " if [ -n \"$WIF\" ] && [ -r /proc/net/wireless ]; then while read -r ln; do case $ln in \"$WIF\":*) set -- $ln; q=${3%.};"
-      + " case $q in ''|*[!0-9]*) q=0;; esac; [ \"$q\" -gt 100 ] && q=100;"
-      + " if [ \"$q\" -le 70 ]; then S=$((q*100/70)); else S=$q; fi; break;; esac; done < /proc/net/wireless; fi;"
-      + " [ -z \"$WIF\" ] && N=\"\";"
-      + " RX=0; TX=0; [ -n \"$IF\" ] && { read -r RX < \"/sys/class/net/$IF/statistics/rx_bytes\" 2>/dev/null; read -r TX < \"/sys/class/net/$IF/statistics/tx_bytes\" 2>/dev/null; };"
-      + " RX=${RX:-0}; TX=${TX:-0};"
-      + " DN=0; UP=0; [ \"$PR\" -ge 0 ] && { DN=$(((RX-PR)/2)); UP=$(((TX-PT)/2)); };"
-      + " [ \"$DN\" -ge 0 ] || DN=0; [ \"$UP\" -ge 0 ] || UP=0; PR=$RX; PT=$TX;"
-      + " V=\"kind:$K|sig:$S|ssid:$N|radio:$R|wp:$WP|if:$IF|dn:$DN|up:$UP|ac:$N|eth:$ETH\";"
-      + " if [ \"$V\" != \"$L\" ]; then printf '%s\\n' \"$V\"; L=\"$V\"; fi; sleep 2; done; rm -f \"$T\""])
-    stdout: SplitParser {
-      onRead: data => {
-        let k = "off", s = 0, n = "", r = "", wp = 0, ifn = "", dn = 0, up = 0
-        data.split("|").forEach(seg => {
-          const i = seg.indexOf(":")
-          if (i < 0)
-            return
-          const key = seg.slice(0, i)
-          const val = seg.slice(i + 1)
-          if (key === "kind") k = val
-          else if (key === "sig") s = parseInt(val) || 0
-          else if (key === "ssid") n = val
-          else if (key === "radio") r = val
-          else if (key === "wp") wp = parseInt(val) || 0
-          else if (key === "if") ifn = val
-          else if (key === "dn") dn = parseInt(val) || 0
-          else if (key === "up") up = parseInt(val) || 0
-          else if (key === "ac") root.activeSsid = val
-          else if (key === "eth") {
-            const devs = []
-            val.split(",").forEach(item => {
-              if (item === "")
-                return
-              const eq = item.indexOf("=")
-              if (eq < 0)
-                return
-              devs.push({ "name": item.slice(0, eq), "state": item.slice(eq + 1) })
-            })
-            if (!root.sameEthDevices(devs))
-              root.ethDevices = devs
-          }
-        })
-        root.kind = k
-        root.sig = s
-        root.ssid = n !== "" ? n : root.activeSsid
-        root.wifiEnabled = r.trim() === "enabled"
-        root.wifiPresent = wp === 1
-        root.reconcileWifiPending()
-        root.iface = ifn
-        root.downRate = dn
-        root.upRate = up
-      }
-    }
-  }
-
-  Timer {
-    id: watcherRestartTimer
-    interval: 2000
-    onTriggered: root.watcherStopped = false
   }
 }

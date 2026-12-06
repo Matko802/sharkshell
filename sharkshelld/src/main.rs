@@ -22,6 +22,7 @@ type Clients = Arc<Mutex<Vec<UnixStream>>>;
 struct SharedState {
     desktop: Option<Value>,
     stats: Option<Value>,
+    net: Option<Value>,
 }
 
 struct Job {
@@ -307,6 +308,15 @@ fn main() {
         let state = state.clone();
         thread::spawn(move || stats_loop(clients, state));
     }
+    {
+        let clients = clients.clone();
+        let state = state.clone();
+        thread::spawn(move || net_loop(clients, state));
+    }
+    {
+        let clients = clients.clone();
+        thread::spawn(move || input_loop(clients));
+    }
 
     for stream in listener.incoming() {
         match stream {
@@ -318,6 +328,9 @@ fn main() {
                         write_message(&mut stream, message);
                     }
                     if let Some(message) = &state.stats {
+                        write_message(&mut stream, message);
+                    }
+                    if let Some(message) = &state.net {
                         write_message(&mut stream, message);
                     }
                 }
@@ -929,6 +942,352 @@ fn stats_loop(clients: Clients, state: Arc<Mutex<SharedState>>) {
 
         thread::sleep(Duration::from_secs(2));
     }
+}
+
+fn net_loop(clients: Clients, state: Arc<Mutex<SharedState>>) {
+    let mut previous: Option<(u64, u64)> = None;
+    let mut last = String::new();
+    let mut ssid = String::new();
+    let mut cycle = 0u32;
+
+    loop {
+        let mut kind = "off";
+        let mut wireless = false;
+        let mut wifi: Option<String> = None;
+        let mut iface = String::new();
+        let mut eth = Vec::new();
+
+        let mut radio = "enabled";
+        if let Ok(entries) = fs::read_dir("/sys/class/rfkill") {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if read_text(path.join("type")).trim() != "wlan" {
+                    continue;
+                }
+                if read_text(path.join("soft")).trim() == "1"
+                    || read_text(path.join("hard")).trim() == "1"
+                {
+                    radio = "disabled";
+                }
+            }
+        }
+
+        if let Ok(entries) = fs::read_dir("/sys/class/net") {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().to_string();
+                let oper = read_text(path.join("operstate"));
+                let oper = oper.trim();
+                if path.join("wireless").is_dir() {
+                    wireless = true;
+                    if oper == "up" {
+                        wifi = Some(name.clone());
+                        if kind != "eth" {
+                            kind = "wifi";
+                            iface = name;
+                        }
+                    }
+                } else if path.join("device").exists() {
+                    let mut connection = "disconnected";
+                    if let Ok(index) = read_text(path.join("ifindex")).trim().parse::<u32>() {
+                        let uuid = read_text(format!("/run/NetworkManager/devices/{}", index));
+                        for line in uuid.lines() {
+                            if let Some(value) = line.strip_prefix("connection-uuid=") {
+                                if !value.is_empty() {
+                                    connection = "connected";
+                                }
+                            }
+                        }
+                    }
+                    if oper != "up" && connection != "connected" {
+                        connection = "unavailable";
+                    }
+                    if connection == "connected" {
+                        kind = "eth";
+                        iface = name.clone();
+                    }
+                    eth.push(json!({"name": name, "state": connection}));
+                }
+            }
+        }
+
+        let mut signal = 0i64;
+        if let Some(name) = &wifi {
+            let prefix = format!("{}:", name);
+            for line in read_text("/proc/net/wireless").lines() {
+                let mut fields = line.split_whitespace();
+                if fields.next() != Some(prefix.as_str()) {
+                    continue;
+                }
+                fields.next();
+                let quality = fields
+                    .next()
+                    .unwrap_or("0")
+                    .trim_end_matches('.')
+                    .parse::<f64>()
+                    .unwrap_or(0.0) as i64;
+                let quality = quality.clamp(0, 100);
+                signal = if quality <= 70 {
+                    quality * 100 / 70
+                } else {
+                    quality
+                };
+                break;
+            }
+        }
+
+        if wifi.is_none() {
+            ssid.clear();
+        } else if cycle == 0 || ssid.is_empty() {
+            if let Some(name) = &wifi {
+                if let Ok(output) = Command::new("nmcli")
+                    .args(["-t", "-f", "GENERAL.CONNECTION", "device", "show", name])
+                    .output()
+                {
+                    for line in String::from_utf8_lossy(&output.stdout).lines() {
+                        if let Some(value) = line.strip_prefix("GENERAL.CONNECTION:") {
+                            ssid = value.to_string();
+                        }
+                    }
+                }
+            }
+        }
+        cycle = (cycle + 1) % 5;
+
+        let mut rx = 0u64;
+        let mut tx = 0u64;
+        if !iface.is_empty() {
+            rx = read_text(format!("/sys/class/net/{}/statistics/rx_bytes", iface))
+                .trim()
+                .parse()
+                .unwrap_or(0);
+            tx = read_text(format!("/sys/class/net/{}/statistics/tx_bytes", iface))
+                .trim()
+                .parse()
+                .unwrap_or(0);
+        }
+        let (down, up) = match previous {
+            Some((previous_rx, previous_tx)) if rx >= previous_rx && tx >= previous_tx => {
+                ((rx - previous_rx) / 2, (tx - previous_tx) / 2)
+            }
+            _ => (0, 0),
+        };
+        previous = Some((rx, tx));
+
+        let message = json!({
+            "type": "net",
+            "kind": kind,
+            "sig": signal,
+            "ssid": ssid,
+            "radio": radio,
+            "wifi_present": wireless,
+            "iface": iface,
+            "down": down,
+            "up": up,
+            "eth": eth,
+        });
+        let key = message.to_string();
+        if key != last {
+            last = key;
+            state.lock().unwrap().net = Some(message.clone());
+            broadcast(&clients, &message);
+        }
+
+        thread::sleep(Duration::from_secs(2));
+    }
+}
+
+struct InputDevice {
+    fd: libc::c_int,
+    axes: HashMap<u16, i32>,
+}
+
+fn input_loop(clients: Clients) {
+    let mut devices: HashMap<PathBuf, InputDevice> = HashMap::new();
+    let mut last_emit: Option<Instant> = None;
+
+    loop {
+        if let Ok(entries) = fs::read_dir("/dev/input") {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().to_string();
+                if !name.starts_with("event") || devices.contains_key(&path) {
+                    continue;
+                }
+                if let Some(device) = open_joystick(&path) {
+                    devices.insert(path, device);
+                }
+            }
+        }
+
+        if devices.is_empty() {
+            thread::sleep(Duration::from_secs(2));
+            continue;
+        }
+
+        let paths: Vec<PathBuf> = devices.keys().cloned().collect();
+        let mut fds: Vec<libc::pollfd> = paths
+            .iter()
+            .map(|path| libc::pollfd {
+                fd: devices[path].fd,
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+
+        let ready = unsafe {
+            libc::poll(
+                fds.as_mut_ptr(),
+                fds.len() as libc::nfds_t,
+                1000,
+            )
+        };
+        if ready <= 0 {
+            continue;
+        }
+
+        let mut dead = Vec::new();
+        for index in 0..paths.len() {
+            if fds[index].revents & libc::POLLIN == 0 {
+                if fds[index].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                    dead.push(paths[index].clone());
+                }
+                continue;
+            }
+
+            let mut buf = [0u8; 24 * 64];
+            let count = unsafe {
+                let device = devices.get_mut(&paths[index]).unwrap();
+                libc::read(
+                    device.fd,
+                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.len(),
+                )
+            };
+            if count < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock {
+                    continue;
+                }
+                dead.push(paths[index].clone());
+                continue;
+            }
+            if count == 0 {
+                continue;
+            }
+
+            let mut active = false;
+            {
+                let device = devices.get_mut(&paths[index]).unwrap();
+                for chunk in buf[..count as usize].chunks_exact(24) {
+                    let kind = u16::from_ne_bytes([chunk[16], chunk[17]]);
+                    let code = u16::from_ne_bytes([chunk[18], chunk[19]]);
+                    let value = i32::from_ne_bytes([chunk[20], chunk[21], chunk[22], chunk[23]]);
+                    if kind == EV_KEY {
+                        if value > 0 {
+                            active = true;
+                        }
+                    } else if kind == EV_ABS {
+                        if code == 16 || code == 17 {
+                            if device.axes.get(&code).copied() != Some(value) {
+                                device.axes.insert(code, value);
+                                active = true;
+                            }
+                        } else if let Some(base) = device.axes.get(&code).copied() {
+                            if (value - base).abs() >= 128 {
+                                device.axes.insert(code, value);
+                                active = true;
+                            }
+                        } else {
+                            device.axes.insert(code, value);
+                        }
+                    }
+                }
+            }
+
+            if active {
+                let now = Instant::now();
+                let allow = last_emit
+                    .map(|stamp| now.duration_since(stamp) >= Duration::from_millis(200))
+                    .unwrap_or(true);
+                if allow {
+                    last_emit = Some(now);
+                    broadcast(&clients, &json!({"type": "activity"}));
+                }
+            }
+        }
+
+        for path in dead {
+            if let Some(device) = devices.remove(&path) {
+                unsafe {
+                    libc::close(device.fd);
+                }
+            }
+        }
+    }
+}
+
+fn open_joystick(path: &Path) -> Option<InputDevice> {
+    let name = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let fd = unsafe {
+        libc::open(
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return None;
+    }
+
+    let mut keys = [0u8; 96];
+    let mut axes = [0u8; 96];
+    let read_keys = unsafe {
+        libc::ioctl(
+            fd,
+            eviocgbit(EV_KEY as u32, keys.len() as u32),
+            keys.as_mut_ptr(),
+        )
+    } >= 0;
+    let read_axes = unsafe {
+        libc::ioctl(
+            fd,
+            eviocgbit(EV_ABS as u32, axes.len() as u32),
+            axes.as_mut_ptr(),
+        )
+    } >= 0;
+    let joystick = read_keys
+        && (0x120..=0x13f).any(|code| bit_set(&keys, code))
+        && (!read_axes || bit_set(&axes, 0) || bit_set(&axes, 1) || bit_set(&axes, 16) || bit_set(&axes, 17));
+
+    if !joystick {
+        unsafe {
+            libc::close(fd);
+        }
+        return None;
+    }
+
+    Some(InputDevice {
+        fd,
+        axes: HashMap::new(),
+    })
+}
+
+const EV_KEY: u16 = 0x01;
+const EV_ABS: u16 = 0x03;
+
+fn eviocgbit(event_type: u32, length: u32) -> libc::c_ulong {
+    const READ: u32 = 2;
+    ((READ << 30) | (length << 16) | ((b'E' as u32) << 8) | (0x20 + event_type)) as libc::c_ulong
+}
+
+fn bit_set(bits: &[u8], index: u32) -> bool {
+    let byte = (index / 8) as usize;
+    bits.get(byte)
+        .map(|value| value & (1 << (index % 8)) != 0)
+        .unwrap_or(false)
+}
+
+fn read_text(path: impl AsRef<Path>) -> String {
+    fs::read_to_string(path).unwrap_or_default()
 }
 
 fn read_cpu() -> (u64, u64) {
