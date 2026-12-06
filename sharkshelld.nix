@@ -1,7 +1,10 @@
 { pkgs }:
+let
+  version = (pkgs.lib.importTOML ./sharkshelld/Cargo.toml).package.version;
+in
 pkgs.rustPlatform.buildRustPackage {
   pname = "sharkshelld";
-  version = "0.1.0";
+  inherit version;
 
   src = ./sharkshelld;
   cargoLock.lockFile = ./sharkshelld/Cargo.lock;

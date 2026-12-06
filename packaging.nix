@@ -1,11 +1,13 @@
 { pkgs, lib }:
 let
-  qsConfig = pkgs.runCommand "sharkshell-config" { src = pkgs.lib.cleanSource ./config; } ''
+  version = (lib.importTOML ./sharkshelld/Cargo.toml).package.version;
+
+  qsConfig = pkgs.runCommand "sharkshell-config-${version}" { src = pkgs.lib.cleanSource ./config; } ''
     mkdir -p $out/quickshell
     cp -r $src/. $out/quickshell/
   '';
 
-  matugenConfig = pkgs.runCommand "sharkshell-matugen-config" { src = ./matugen; } ''
+  matugenConfig = pkgs.runCommand "sharkshell-matugen-config-${version}" { src = ./matugen; } ''
     mkdir -p $out/matugen/templates
     cp $src/templates/kitty.conf $src/templates/niri-borders.kdl $out/matugen/templates/
     sed "s|@TEMPLATE_DIR@|$out/matugen/templates|g" $src/config.toml > $out/matugen/config.toml
@@ -13,7 +15,7 @@ let
 
   sharkshelld = pkgs.callPackage ./sharkshelld.nix { };
 
-  sharkColorsBin = pkgs.runCommand "shark-colors" { } ''
+  sharkColorsBin = pkgs.runCommand "shark-colors-${version}" { } ''
     mkdir -p $out/bin
     ln -s ${sharkshelld}/bin/shark-colors $out/bin/shark-colors
   '';
@@ -31,7 +33,7 @@ let
   ];
 
   sharkshell = pkgs.symlinkJoin {
-    name = "sharkshell";
+    name = "sharkshell-${version}";
     paths = [ pkgs.quickshell sharkColorsBin sharkshelld ];
     buildInputs = [ pkgs.makeWrapper ];
     postBuild = ''
