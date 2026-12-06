@@ -77,7 +77,7 @@ Item {
     root.expandedApp = -1
   }
 
-  property string shellVersion: "1.0.0"
+  property string shellVersion: "@SHARKSHELL_VERSION@"
   property string qsVersion: ""
   property string kernelVersion: ""
   property string uptimeText: ""

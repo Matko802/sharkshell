@@ -5,6 +5,8 @@ let
   qsConfig = pkgs.runCommand "sharkshell-config-${version}" { src = pkgs.lib.cleanSource ./config; } ''
     mkdir -p $out/quickshell
     cp -r $src/. $out/quickshell/
+    substituteInPlace $out/quickshell/SettingsMenu.qml \
+      --replace-fail '@SHARKSHELL_VERSION@' '${version}'
   '';
 
   matugenConfig = pkgs.runCommand "sharkshell-matugen-config-${version}" { src = ./matugen; } ''
