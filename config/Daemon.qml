@@ -14,6 +14,7 @@ Singleton {
   readonly property bool managed: Quickshell.env("SHARKSHELL_DAEMON_MANAGED") === "1"
   readonly property bool guardAvailable: Quickshell.env("SHARKSHELL_DAEMON") === "1" || root.daemonAvailable
   property bool daemonAvailable: false
+  property int misses: 0
 
   function guarded(cmd) {
     return root.guardAvailable ? ["sharkshelld", "spawn", "--"].concat(cmd) : cmd
@@ -57,13 +58,32 @@ Singleton {
     onTriggered: socket.connected = true
   }
 
+  Connections {
+    target: socket
+    function onConnectedChanged() {
+      if (socket.connected)
+        root.misses = 0
+    }
+  }
+
+  Process {
+    id: reviveProc
+    running: false
+    command: ["systemctl", "--user", "restart", "sharkshelld"]
+  }
+
   Timer {
     interval: 1000
     repeat: true
     running: root.daemonAvailable && !socket.connected
     onTriggered: {
-      if (!root.managed && !daemonProc.running)
+      if (root.managed) {
+        root.misses++
+        if (root.misses >= 5 && (root.misses - 5) % 30 === 0 && !reviveProc.running)
+          reviveProc.running = true
+      } else if (!daemonProc.running) {
         daemonProc.running = true
+      }
       socket.connected = true
     }
   }

@@ -54,6 +54,7 @@ in {
       wantedBy = [ "graphical-session.target" ];
       partOf = [ "graphical-session.target" ];
       after = [ "graphical-session.target" ];
+      path = [ pkgs.networkmanager pkgs.imagemagick pkgs.ffmpeg-headless ];
       serviceConfig = {
         ExecStart = "${pkg.sharkshelld}/bin/sharkshelld";
         Restart = "on-failure";

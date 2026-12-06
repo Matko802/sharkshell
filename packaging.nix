@@ -45,7 +45,7 @@ let
       makeWrapper "$out/libexec/sharkshell" "$out/bin/quickshell" \
         --argv0 sharkshell \
         --set SHARKSHELL_DAEMON 1 \
-        --prefix PATH : "${lib.makeBinPath [ pkgs.imagemagick pkgs.cliphist pkgs.coreutils pkgs.xdg-utils sharkshelld ]}" \
+        --prefix PATH : "${lib.makeBinPath [ pkgs.imagemagick pkgs.networkmanager pkgs.cliphist pkgs.coreutils pkgs.xdg-utils sharkshelld ]}" \
         --prefix XDG_DATA_DIRS : "$out/share" \
         --prefix QT_PLUGIN_PATH : "${pkgs.qt6.qtbase}/${pkgs.qt6.qtbase.qtPluginPrefix}" \
         --prefix QT_PLUGIN_PATH : "${pkgs.qt6Packages.qtdeclarative}/${pkgs.qt6.qtbase.qtPluginPrefix}" \
