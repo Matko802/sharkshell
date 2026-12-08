@@ -16,6 +16,10 @@ Item {
   property int selIdx: 0
   property int hoverIdx: -1
   property int hoverTab: -1
+  property int tabRepeatInterval: 200
+  property int tabRepeatDir: 1
+  property int swipeDuration: Theme.animSwipe
+  property real lastTabSwitch: 0
   readonly property string fontFamily: Theme.fontFamily
   readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
   function snap(v) { return Math.round(v * root.dpr) / root.dpr }
@@ -165,6 +169,45 @@ Item {
     if (root.selIdx >= items.length) root.selIdx = items.length - 1
   }
 
+  function switchTab(dir) {
+    const now = Date.now()
+    if (now - root.lastTabSwitch > 350)
+      root.tabRepeatInterval = 200
+    root.lastTabSwitch = now
+    root.swipeDuration = root.tabRepeatInterval < 200 ? Math.max(80, root.tabRepeatInterval) : Theme.animSwipe
+    root.activeTab = (root.activeTab + dir + root.tabs.length) % root.tabs.length
+  }
+
+  function beginTabRepeat(dir) {
+    root.tabRepeatDir = dir
+    root.tabRepeatInterval = 200
+    root.switchTab(dir)
+    tabRepeat.restart()
+  }
+
+  function endTabRepeat() {
+    tabRepeat.stop()
+    root.tabRepeatInterval = 200
+    swipeReset.restart()
+  }
+
+  Timer {
+    id: tabRepeat
+    repeat: true
+    interval: root.tabRepeatInterval
+    onTriggered: {
+      root.tabRepeatInterval = Math.max(80, Math.round(root.tabRepeatInterval * 0.82))
+      root.switchTab(root.tabRepeatDir)
+    }
+  }
+
+  Timer {
+    id: swipeReset
+    interval: 350
+    repeat: false
+    onTriggered: root.swipeDuration = Theme.animSwipe
+  }
+
   function prepareOpen() {
     root.activeTab = SettingsState.startTab
     root.selIdx = 0
@@ -179,6 +222,8 @@ Item {
   onShownChanged: {
     if (shown)
       focusTimer.restart()
+    else
+      root.endTabRepeat()
   }
   Timer {
     id: focusTimer
@@ -240,22 +285,27 @@ Item {
           Flickable {
             id: pageFlick
             anchors.fill: parent
-            anchors.margins: 16
-            contentWidth: swipeRow.width
-            contentHeight: swipeRow.height
+            contentWidth: swipeContent.width
+            contentHeight: swipeContent.height
             contentX: root.activeTab * pageFlick.width
-            Behavior on contentX { NumberAnimation { duration: Theme.animSwipe; easing.type: Theme.easingSwipe } }
+            Behavior on contentX { NumberAnimation { duration: root.swipeDuration; easing.type: Theme.easingSwipe } }
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick
 
-            Row {
-              id: swipeRow
-              spacing: 0
+            Item {
+              id: swipeContent
+              width: swipeRow.width + 32
+              height: swipeRow.height
+
+              Row {
+                id: swipeRow
+                x: 16
+                spacing: 32
 
               ColumnLayout {
                 id: tab0col
-                width: pageFlick.width
+                width: pageFlick.width - 32
                 spacing: 8
 
                 Rectangle {
@@ -386,7 +436,7 @@ Item {
 
               ColumnLayout {
                 id: tab1col
-                width: pageFlick.width
+                width: pageFlick.width - 32
                 spacing: 6
                 Repeater {
                   model: root.audioModel
@@ -396,7 +446,7 @@ Item {
 
               ColumnLayout {
                 id: tab2col
-                width: pageFlick.width
+                width: pageFlick.width - 32
                 spacing: 8
 
                 Text {
@@ -543,7 +593,7 @@ Item {
               }
               ColumnLayout {
                 id: tab3col
-                width: pageFlick.width
+                width: pageFlick.width - 32
                 spacing: 8
 
                 Item {
@@ -915,7 +965,7 @@ Item {
 
               ColumnLayout {
                 id: tab4col
-                width: pageFlick.width
+                width: pageFlick.width - 32
                 spacing: 8
 
                 Text {
@@ -1023,7 +1073,7 @@ Item {
 
               ColumnLayout {
                 id: tab5col
-                width: pageFlick.width
+                width: pageFlick.width - 32
                 spacing: 8
                 Repeater {
                   model: root.appsItems
@@ -1153,7 +1203,7 @@ Item {
 
               ColumnLayout {
                 id: tab6col
-                width: pageFlick.width
+                width: pageFlick.width - 32
                 spacing: 10
 
                 Rectangle {
@@ -1269,6 +1319,7 @@ Item {
                 }
               }
             }
+            }
           }
         }
       }
@@ -1278,20 +1329,12 @@ Item {
         anchors.fill: parent
         focus: true
         Keys.onPressed: event => {
-          if (event.key === Qt.Key_Tab && !(event.modifiers & Qt.ShiftModifier)) {
-            root.activeTab = (root.activeTab + 1) % root.tabs.length
-            root.selIdx = 0
-            root.hoverIdx = -1
-            root.skipHeader(1)
+          if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
             event.accepted = true
-            return
-          }
-          if ((event.key === Qt.Key_Backtab) || (event.key === Qt.Key_Tab && (event.modifiers & Qt.ShiftModifier))) {
-            root.activeTab = (root.activeTab - 1 + root.tabs.length) % root.tabs.length
-            root.selIdx = 0
-            root.hoverIdx = -1
-            root.skipHeader(1)
-            event.accepted = true
+            if (event.isAutoRepeat)
+              return
+            const dir = (event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier)) ? -1 : 1
+            root.beginTabRepeat(dir)
             return
           }
           if (event.key === Qt.Key_Escape) { SettingsState.close(); event.accepted = true; return }
@@ -1308,6 +1351,17 @@ Item {
           if (event.key === Qt.Key_Up) { root.selIdx = Math.max(0, root.selIdx - 1); root.skipHeader(-1); event.accepted = true }
           else if (event.key === Qt.Key_Down) { root.selIdx = Math.min(root.currentItems.length - 1, root.selIdx + 1); root.skipHeader(1); event.accepted = true }
           else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { root.activate(root.selIdx); event.accepted = true }
+        }
+        Keys.onReleased: event => {
+          if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+            event.accepted = true
+            if (!event.isAutoRepeat)
+              root.endTabRepeat()
+          }
+        }
+        onActiveFocusChanged: {
+          if (!activeFocus)
+            root.endTabRepeat()
         }
       }
     }
