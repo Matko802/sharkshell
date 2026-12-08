@@ -16,6 +16,18 @@ Item {
   property int activeTab: ClockState.tab
   onActiveTabChanged: ClockState.tab = activeTab
   property date calDate: new Date()
+  property bool numericMonth: false
+  readonly property var weekdayLabels: {
+    const loc = Qt.locale()
+    const first = loc.firstDayOfWeek
+    const labels = []
+    for (let i = 0; i < 7; i++) {
+      const day = (first + i) % 7
+      const name = loc.dayName(day === 0 ? 7 : day, Locale.ShortFormat)
+      labels.push(name.charAt(0).toUpperCase() + name.slice(1))
+    }
+    return labels
+  }
   property int mediaIdx: 0
   onMediaIdxChanged: {
     if (mediaIdx < 0) mediaIdx = 0
@@ -246,15 +258,23 @@ Item {
                   Item { Layout.fillWidth: true; Layout.preferredHeight: 28
                     Text {
                       anchors.centerIn: parent
-                      text: root.calDate.toLocaleDateString(Qt.locale(), "MMMM yyyy")
+                      text: root.numericMonth
+                        ? root.calDate.toLocaleDateString(Qt.locale(), "MM yyyy")
+                        : root.calDate.toLocaleDateString(Qt.locale(), "MMMM yyyy")
                       color: Theme.fg
                       font.family: Theme.fontFamily
                       font.pixelSize: 12
                     }
                     MouseArea {
                       anchors.fill: parent
+                      acceptedButtons: Qt.LeftButton | Qt.RightButton
                       cursorShape: Qt.PointingHandCursor
-                      onClicked: root.calDate = new Date()
+                      onClicked: mouse => {
+                        if (mouse.button === Qt.RightButton)
+                          root.calDate = new Date()
+                        else
+                          root.numericMonth = !root.numericMonth
+                      }
                     }
                   }
                   IconBtn {
@@ -273,7 +293,7 @@ Item {
                   Layout.fillWidth: true
                   spacing: 0
                   Repeater {
-                    model: ["Su","Mo","Tu","We","Th","Fr","Sa"]
+                    model: root.weekdayLabels
                     delegate: Text {
                       text: modelData
                       color: Theme.muted2

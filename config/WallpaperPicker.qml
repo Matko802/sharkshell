@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import QtMultimedia
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -21,6 +22,8 @@ Scope {
   property int browseSel: 0
   property int activeTab: 0
   readonly property bool isLockTab: activeTab === 1
+  readonly property string previewPath: root.isLockTab ? WallpaperState.effectiveLockPath : WallpaperState.path
+  readonly property string previewKind: Util.mediaKind(root.previewPath)
   property bool panning: false
   property bool panDragging: false
   property bool panMoved: false
@@ -322,8 +325,18 @@ Scope {
     const s = pickWindow.screen
     const mw = (s && s.width) || 1920
     const mh = (s && s.height) || 1080
-    const iw = panProbe.implicitWidth
-    const ih = panProbe.implicitHeight
+    var iw = 0
+    var ih = 0
+    if (root.previewKind === "video") {
+      iw = panVideoProbe.implicitWidth
+      ih = panVideoProbe.implicitHeight
+    } else if (root.previewKind === "animated") {
+      iw = panAnimProbe.implicitWidth
+      ih = panAnimProbe.implicitHeight
+    } else {
+      iw = panProbe.implicitWidth
+      ih = panProbe.implicitHeight
+    }
     if (iw <= 0 || ih <= 0)
       return null
     const scale = Math.max(mw / iw, mh / ih)
@@ -398,12 +411,31 @@ Scope {
       "cache_dir=\"$HOME/.cache/quickshell/image-selector\"; mkdir -p \"$cache_dir\";"
       + " dir=" + Util.shellQuote(root.navDir) + "; [[ -d \"$dir\" ]] || exit 0;"
       + " find -L \"$dir\" -maxdepth 1 -type f"
-      + " \\( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.gif' -o -iname '*.bmp' -o -iname '*.webp' \\) -print0"
+      + " \\( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.bmp' -o -iname '*.webp'"
+      + " -o -iname '*.gif' -o -iname '*.apng'"
+      + " -o -iname '*.mp4' -o -iname '*.m4v' -o -iname '*.mkv' -o -iname '*.webm' -o -iname '*.mov' -o -iname '*.avi'"
+      + " -o -iname '*.ogv' -o -iname '*.mpg' -o -iname '*.mpeg' -o -iname '*.m2ts' -o -iname '*.mts' -o -iname '*.ts'"
+      + " -o -iname '*.3gp' -o -iname '*.3g2' -o -iname '*.flv' -o -iname '*.wmv' -o -iname '*.asf' -o -iname '*.vob' -o -iname '*.divx'"
+      + " -o -iname '*.f4v' -o -iname '*.rm' -o -iname '*.rmvb' -o -iname '*.mxf' -o -iname '*.m2v' -o -iname '*.m1v' \\) -print0"
       + " | sort -z | while IFS= read -r -d '' image; do"
+      + " lower=${image,,};"
+      + " case \"$lower\" in"
+      + " *.mp4|*.m4v|*.mkv|*.webm|*.mov|*.avi|*.ogv|*.mpg|*.mpeg|*.m2ts|*.mts|*.ts|*.3gp|*.3g2|*.flv|*.wmv|*.asf|*.vob|*.divx|*.f4v|*.rm|*.rmvb|*.mxf|*.m2v|*.m1v|*.apng) kind=video ;;"
+      + " *.gif|*.webp) kind=animated ;;"
+      + " *) kind=image ;;"
+      + " esac;"
       + " hash=$(md5sum \"$image\" | cut -d ' ' -f 1); thumb=\"$cache_dir/$hash.jpg\";"
       + " if [[ ! -f $thumb ]]; then"
+      + " if [[ \"$kind\" == \"video\" ]]; then"
+      + " tmp=\"$cache_dir/.$hash.tmp.$$.jpg\"; rm -f \"$tmp\";"
+      + " ffmpeg -v error -y -ss 1 -i \"$image\" -frames:v 1 -vf \"scale=768:475:force_original_aspect_ratio=increase,crop=768:475\" \"$tmp\" 2>/dev/null"
+      + " || ffmpeg -v error -y -i \"$image\" -frames:v 1 -vf \"scale=768:475:force_original_aspect_ratio=increase,crop=768:475\" \"$tmp\" 2>/dev/null"
+      + " || true;"
+      + " if [[ -s \"$tmp\" ]]; then mv -f \"$tmp\" \"$thumb\"; else rm -f \"$tmp\"; thumb=$image; fi;"
+      + " else"
       + " magick \"$image\"[0] -auto-orient -thumbnail '768x475^' -gravity center -extent 768x475 \"$thumb\" 2>/dev/null || thumb=$image;"
-      + " fi; printf '%s\\t%s\\n' \"$image\" \"$thumb\"; done"]
+      + " fi;"
+      + " fi; printf '%s\\t%s\\t%s\\n' \"$image\" \"$thumb\" \"$kind\"; done"]
     stdout: SplitParser {
       onRead: function(data) {
         thumbProc.output += data + "\n"
@@ -426,7 +458,7 @@ Scope {
         if (seen[fileName])
           continue
         seen[fileName] = true
-        newImages.push({ filePath: path, fileName: fileName, thumbnailPath: columns[1] || path })
+        newImages.push({ filePath: path, fileName: fileName, thumbnailPath: columns[1] || path, kind: columns[2] || "image" })
       }
       root.imageArray = newImages
     }
@@ -849,7 +881,29 @@ Scope {
         visible: false
         width: 0
         height: 0
-        source: root.opened ? Util.fileUrl(root.isLockTab ? WallpaperState.effectiveLockPath : WallpaperState.path) : ""
+        source: root.opened && root.previewKind === "image" ? Util.fileUrl(root.previewPath) : ""
+      }
+
+      AnimatedImage {
+        id: panAnimProbe
+        asynchronous: true
+        cache: false
+        playing: false
+        visible: false
+        width: 0
+        height: 0
+        source: root.opened && root.previewKind === "animated" ? Util.fileUrl(root.previewPath) : ""
+      }
+
+      Video {
+        id: panVideoProbe
+        autoPlay: true
+        muted: true
+        loops: MediaPlayer.Infinite
+        visible: false
+        width: 0
+        height: 0
+        source: root.opened && root.previewKind === "video" ? Util.fileUrl(root.previewPath) : ""
       }
 
       MouseArea {
@@ -935,6 +989,24 @@ Scope {
           border.color: Theme.outline
         }
 
+        Rectangle {
+          visible: modelData.kind !== undefined && modelData.kind !== "image"
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: 8
+          width: 24
+          height: 18
+          radius: 3
+          color: Theme.bg
+          opacity: 0.85
+          QIcon {
+            anchors.centerIn: parent
+            name: "file-video"
+            size: 12
+            color: Theme.fg
+          }
+        }
+
         MouseArea {
           id: gridMa
           anchors.fill: parent
@@ -985,7 +1057,7 @@ Scope {
       Text {
         visible: page.picker.imageArray.length === 0
         anchors.centerIn: parent
-        text: page.picker.loadingDirs ? "loading..." : "no images in this folder"
+        text: page.picker.loadingDirs ? "loading..." : "no wallpapers in this folder"
         color: Theme.muted
         font.family: page.fontFamily
         font.pointSize: 11

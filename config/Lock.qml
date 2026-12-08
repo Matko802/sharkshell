@@ -43,56 +43,6 @@ Scope {
         property bool menuOpen: false
         readonly property bool contentShown: surf.uiVisible && !surf.graceActive
 
-        function layoutLockImage(img) {
-          if (lockBg.width <= 0 || lockBg.height <= 0)
-            return
-          if (!img || img.status !== Image.Ready) {
-            if (img) {
-              img.x = 0
-              img.y = 0
-              img.width = lockBg.width
-              img.height = lockBg.height
-            }
-            return
-          }
-          var iw = img.implicitWidth
-          var ih = img.implicitHeight
-          if (iw <= 0 || ih <= 0)
-            return
-          var scale = Math.max(lockBg.width / iw, lockBg.height / ih)
-          var dw = iw * scale
-          var dh = ih * scale
-          var px = Util.clamp01(WallpaperState.lockPositionX)
-          var py = Util.clamp01(WallpaperState.lockPositionY)
-          img.width = dw
-          img.height = dh
-          img.x = (lockBg.width - dw) * px
-          img.y = (lockBg.height - dh) * py
-        }
-
-        function layoutAllLock() {
-          surf.layoutLockImage(lockImgA)
-          surf.layoutLockImage(lockImgB)
-        }
-
-        function showLock(path) {
-          if (!path || path === "")
-            return
-          const back = lockBg.frontIsA ? lockImgB : lockImgA
-          const front = lockBg.frontIsA ? lockImgA : lockImgB
-          if (String(front.source) === Util.fileUrl(path))
-            return
-          back.source = Util.fileUrl(path)
-          lockBg.pending = back
-          if (back.status === Image.Ready) {
-            surf.layoutLockImage(back)
-            lockBg.pending = null
-            lockBg.frontIsA = back === lockImgA
-            lockImgA.opacity = back === lockImgA ? 1 : 0
-            lockImgB.opacity = back === lockImgB ? 1 : 0
-          }
-        }
-
         function wake() {
           if (surf.graceActive)
             return
@@ -123,26 +73,10 @@ Scope {
           }
         }
 
-        Connections {
-          target: WallpaperState
-          function onEffectiveLockPathChanged() {
-            surf.showLock(WallpaperState.effectiveLockPath)
-          }
-          function onLockPositionXChanged() { surf.layoutAllLock() }
-          function onLockPositionYChanged() { surf.layoutAllLock() }
-          function onPathChanged() {
-            if (WallpaperState.lockPath === "")
-              surf.showLock(WallpaperState.path)
-          }
-        }
-
         Item {
           id: lockBg
           anchors.fill: parent
           clip: true
-
-          property bool frontIsA: true
-          property var pending: null
 
           layer.enabled: root.blurEnabled && surf.contentShown
           layer.smooth: true
@@ -154,54 +88,11 @@ Scope {
             Behavior on radius { NumberAnimation { duration: 400; easing.type: Easing.OutCubic } }
           }
 
-          onWidthChanged: surf.layoutAllLock()
-          onHeightChanged: surf.layoutAllLock()
-          Component.onCompleted: surf.showLock(WallpaperState.effectiveLockPath)
-
-          Image {
-            id: lockImgA
-            fillMode: Image.Stretch
-            asynchronous: true
-            cache: false
-            sourceSize: Qt.size(Math.max(1, Math.round(lockBg.width || 1920)), Math.max(1, Math.round(lockBg.height || 1080)))
-            opacity: 0
-            Behavior on opacity { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
-            onStatusChanged: {
-              if (status === Image.Ready) {
-                surf.layoutLockImage(lockImgA)
-                if (lockBg.pending === lockImgA) {
-                  lockBg.pending = null
-                  lockBg.frontIsA = true
-                  lockImgA.opacity = 1
-                  lockImgB.opacity = 0
-                }
-              } else if (status === Image.Error && lockBg.pending === lockImgA) {
-                lockBg.pending = null
-              }
-            }
-          }
-
-          Image {
-            id: lockImgB
-            fillMode: Image.Stretch
-            asynchronous: true
-            cache: false
-            sourceSize: Qt.size(Math.max(1, Math.round(lockBg.width || 1920)), Math.max(1, Math.round(lockBg.height || 1080)))
-            opacity: 0
-            Behavior on opacity { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
-            onStatusChanged: {
-              if (status === Image.Ready) {
-                surf.layoutLockImage(lockImgB)
-                if (lockBg.pending === lockImgB) {
-                  lockBg.pending = null
-                  lockBg.frontIsA = false
-                  lockImgB.opacity = 1
-                  lockImgA.opacity = 0
-                }
-              } else if (status === Image.Error && lockBg.pending === lockImgB) {
-                lockBg.pending = null
-              }
-            }
+          WallpaperBackground {
+            anchors.fill: parent
+            filePath: WallpaperState.effectiveLockPath
+            positionX: WallpaperState.lockPositionX
+            positionY: WallpaperState.lockPositionY
           }
         }
 
