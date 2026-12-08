@@ -17,6 +17,10 @@ Item {
   onActiveTabChanged: ClockState.tab = activeTab
   property date calDate: new Date()
   property bool numericMonth: false
+  property int tabRepeatInterval: 200
+  property int tabRepeatDir: 1
+  property int swipeDuration: Theme.animSwipe
+  property real lastTabSwitch: 0
   readonly property var weekdayLabels: {
     const loc = Qt.locale()
     const first = loc.firstDayOfWeek
@@ -125,12 +129,53 @@ Item {
     }
   }
 
+  function switchTab(dir) {
+    const now = Date.now()
+    if (now - root.lastTabSwitch > 350)
+      root.tabRepeatInterval = 200
+    root.lastTabSwitch = now
+    root.swipeDuration = root.tabRepeatInterval < 200 ? Math.max(80, root.tabRepeatInterval) : Theme.animSwipe
+    root.activeTab = (root.activeTab + dir + 3) % 3
+  }
+
+  function beginTabRepeat(dir) {
+    root.tabRepeatDir = dir
+    root.tabRepeatInterval = 200
+    root.switchTab(dir)
+    tabRepeat.restart()
+  }
+
+  function endTabRepeat() {
+    tabRepeat.stop()
+    root.tabRepeatInterval = 200
+    swipeReset.restart()
+  }
+
+  Timer {
+    id: tabRepeat
+    repeat: true
+    interval: root.tabRepeatInterval
+    onTriggered: {
+      root.tabRepeatInterval = Math.max(80, Math.round(root.tabRepeatInterval * 0.82))
+      root.switchTab(root.tabRepeatDir)
+    }
+  }
+
+  Timer {
+    id: swipeReset
+    interval: 350
+    repeat: false
+    onTriggered: root.swipeDuration = Theme.animSwipe
+  }
+
   function grabFocus() {
     focusTimer.restart()
   }
   onShownChanged: {
     if (shown)
       focusTimer.restart()
+    else
+      root.endTabRepeat()
   }
   Timer {
     id: focusTimer
@@ -147,9 +192,27 @@ Item {
     anchors.fill: parent
     clip: true
     focus: true
-    Keys.onTabPressed: root.activeTab = (root.activeTab + 1) % 3
-    Keys.onBacktabPressed: root.activeTab = (root.activeTab + 2) % 3
+    Keys.onPressed: event => {
+      if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+        event.accepted = true
+        if (event.isAutoRepeat)
+          return
+        const dir = (event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier)) ? -1 : 1
+        root.beginTabRepeat(dir)
+      }
+    }
+    Keys.onReleased: event => {
+      if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+        event.accepted = true
+        if (!event.isAutoRepeat)
+          root.endTabRepeat()
+      }
+    }
     Keys.onEscapePressed: ClockState.close()
+    onActiveFocusChanged: {
+      if (!activeFocus)
+        root.endTabRepeat()
+    }
 
     MouseArea { anchors.fill: parent }
 
@@ -226,7 +289,7 @@ Item {
           id: swipeRow
           x: root.activeTab * -(swipeContainer.width)
           Behavior on x {
-            NumberAnimation { duration: Theme.animSwipe; easing.type: Theme.easingSwipe }
+            NumberAnimation { duration: root.swipeDuration; easing.type: Theme.easingSwipe }
           }
 
           Item {
