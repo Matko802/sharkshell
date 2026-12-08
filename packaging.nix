@@ -64,7 +64,8 @@ let
         --prefix QML_IMPORT_PATH : "${pkgs.qt6.qtmultimedia}/${pkgs.qt6.qtbase.qtQmlPrefix}" \
         --suffix QML2_IMPORT_PATH : "''${SHARKSHELL_EXTRA_QML_PATH-}" \
         --suffix QML_IMPORT_PATH : "''${SHARKSHELL_EXTRA_QML_PATH-}" \
-        --run 'mkdir -p "''${XDG_CACHE_HOME:-$HOME/.cache}/sharkshell/qmlcache"; export QML_DISK_CACHE_PATH="''${XDG_CACHE_HOME:-$HOME/.cache}/sharkshell/qmlcache"'
+        --run 'mkdir -p "''${XDG_CACHE_HOME:-$HOME/.cache}/sharkshell/qmlcache"; export QML_DISK_CACHE_PATH="''${XDG_CACHE_HOME:-$HOME/.cache}/sharkshell/qmlcache"' \
+        --run 'if [ ! -e /proc/driver/nvidia/version ]; then export VDPAU_DRIVER=va_gl VDPAU_DRIVER_PATH="${pkgs.libvdpau-va-gl}/lib/vdpau"; fi'
       rm -f "$out/bin/sharkshell"
       makeWrapper ${sharkshelld}/bin/sharkshelld "$out/bin/sharkshell" \
         --argv0 sharkshell \
