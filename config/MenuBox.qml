@@ -148,10 +148,18 @@ Item {
     y: -height - 8
     anchors.horizontalCenter: parent.horizontalCenter
     color: Theme.bg
-    border.color: Theme.outline
-    border.width: 1
+    border.width: 0
     clip: true
     visible: root.shown
+
+    Rectangle {
+      anchors.fill: parent
+      anchors.topMargin: -1
+      color: "transparent"
+      border.color: Theme.outline
+      border.width: 1
+      z: 1000
+    }
 
     Item {
       id: clockContent

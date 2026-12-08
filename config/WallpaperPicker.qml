@@ -421,7 +421,7 @@ Scope {
       + " lower=${image,,};"
       + " case \"$lower\" in"
       + " *.mp4|*.m4v|*.mkv|*.webm|*.mov|*.avi|*.ogv|*.mpg|*.mpeg|*.m2ts|*.mts|*.ts|*.3gp|*.3g2|*.flv|*.wmv|*.asf|*.vob|*.divx|*.f4v|*.rm|*.rmvb|*.mxf|*.m2v|*.m1v|*.apng) kind=video ;;"
-      + " *.gif|*.webp) kind=animated ;;"
+      + " *.gif) kind=animated ;;"
       + " *) kind=image ;;"
       + " esac;"
       + " hash=$(md5sum \"$image\" | cut -d ' ' -f 1); thumb=\"$cache_dir/$hash.jpg\";"
@@ -989,22 +989,14 @@ Scope {
           border.color: Theme.outline
         }
 
-        Rectangle {
+        QIcon {
           visible: modelData.kind !== undefined && modelData.kind !== "image"
           anchors.right: parent.right
           anchors.top: parent.top
           anchors.margins: 8
-          width: 24
-          height: 18
-          radius: 3
-          color: Theme.bg
-          opacity: 0.85
-          QIcon {
-            anchors.centerIn: parent
-            name: "file-video"
-            size: 12
-            color: Theme.fg
-          }
+          name: "file-video"
+          size: 12
+          color: "white"
         }
 
         MouseArea {

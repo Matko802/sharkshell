@@ -313,6 +313,7 @@ ShellRoot {
         height: parent.height
         active: ccCard.shown
         swallowClicks: true
+        hideTopBorder: true
         open: ControlState.open && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
       }
     }

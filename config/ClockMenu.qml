@@ -158,14 +158,14 @@ Item {
       anchors.left: parent.left
       anchors.right: parent.right
       anchors.top: parent.top
-      anchors.leftMargin: 12
-      anchors.rightMargin: 12
       anchors.topMargin: 12
       height: 400
       spacing: 0
 
       RowLayout {
         Layout.fillWidth: true
+        Layout.leftMargin: 12
+        Layout.rightMargin: 12
         spacing: 0
         Repeater {
           model: [
@@ -235,6 +235,7 @@ Item {
 
             ColumnLayout {
               anchors.left: parent.left
+              anchors.leftMargin: 12
               anchors.right: parent.horizontalCenter
               anchors.rightMargin: 8
               anchors.top: parent.top
@@ -339,6 +340,7 @@ Item {
                 anchors.left: parent.horizontalCenter
                 anchors.leftMargin: 8
                 anchors.right: parent.right
+                anchors.rightMargin: 12
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
 
@@ -535,6 +537,8 @@ Item {
             GridLayout {
               anchors.fill: parent
               anchors.margins: 8
+              anchors.leftMargin: 20
+              anchors.rightMargin: 20
               columns: 2
               rowSpacing: 8
               columnSpacing: 8
@@ -662,7 +666,7 @@ Item {
                           id: msLeft
                           Layout.fillWidth: true
                           Layout.fillHeight: true
-                          Layout.leftMargin: 12
+                          Layout.leftMargin: 24
                           Layout.rightMargin: 12
                           Layout.bottomMargin: 6
                           spacing: 6
@@ -1013,6 +1017,7 @@ Item {
                           Layout.fillHeight: true
                           Layout.preferredWidth: msRight.height
                           Layout.fillWidth: false
+                          Layout.rightMargin: 12
                           clip: true
                         Image {
                           id: artImg

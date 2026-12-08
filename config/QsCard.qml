@@ -10,6 +10,7 @@ Rectangle {
   property bool active: true
   property bool swallowClicks: false
   property bool open: false
+  property bool hideTopBorder: false
   readonly property real contentHeight: qs.implicitHeight
   property real slideProg: 0
   Behavior on slideProg { NumberAnimation { duration: 250; easing.type: root.open ? Easing.OutCubic : Easing.InCubic } }
@@ -20,8 +21,16 @@ Rectangle {
   signal activity()
 
   color: Theme.bg
-  border.color: Theme.outline
-  border.width: 1
+  border.width: 0
+
+  Rectangle {
+    anchors.fill: parent
+    anchors.topMargin: root.hideTopBorder ? -1 : 0
+    color: "transparent"
+    border.color: Theme.outline
+    border.width: 1
+    z: 1000
+  }
 
   y: -(1 - root.slideProg) * (root.height + 8)
 
