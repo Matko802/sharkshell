@@ -95,7 +95,7 @@ Item {
     id: infoProc
     running: true
     command: ["sh", "-c",
-      "qs=$(quickshell --version 2>/dev/null | head -n1); "
+      "qs=$(sharkshell --version 2>/dev/null | head -n1); "
       + "kr=$(uname -r 2>/dev/null); "
       + "up=$(awk '{s=$1; d=int(s/86400); h=int(s%86400/3600); m=int(s%3600/60); r=\"\"; if(d>0) r=r d \"d \"; if(d>0||h>0) r=r h \"h \"; print r m \"m\"}' /proc/uptime); "
       + "us=${USER:-$(id -un)}; hn=$(hostname 2>/dev/null); "

@@ -627,7 +627,7 @@ Rectangle {
           cursorShape: Qt.PointingHandCursor
           onClicked: {
             ControlState.close()
-            Quickshell.execDetached(["quickshell", "ipc", "call", "power", "toggle"])
+            Quickshell.execDetached(["sharkshell", "ipc", "call", "power", "toggle"])
           }
         }
       }

@@ -485,7 +485,7 @@ Item {
       return
     }
     if (action === "wallpaper") {
-      Quickshell.execDetached(["quickshell", "ipc", "call", "wallpaper", "openDesktop"])
+      Quickshell.execDetached(["sharkshell", "ipc", "call", "wallpaper", "openDesktop"])
       return
     }
     if (action === "toggleicons") {

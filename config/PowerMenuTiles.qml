@@ -13,12 +13,12 @@ Rectangle {
   property int hoverIdx: -1
 
   readonly property var allEntries: [
-    { name: "Lock", icon: "lock", cmd: ["quickshell", "ipc", "call", "lock", "lock"] },
+    { name: "Lock", icon: "lock", cmd: ["sharkshell", "ipc", "call", "lock", "lock"] },
     { name: "Hibernate", icon: "hibernate", cmd: ["sh", "-c", "systemctl hibernate"] },
     { name: "Log out", icon: "logout", cmd: ["sh", "-c", Env.logoutScript] },
     { name: "Reboot", icon: "reboot", cmd: ["sh", "-c", "systemctl reboot"] },
     { name: "Shutdown", icon: "shutdown", cmd: ["sh", "-c", "systemctl poweroff"] },
-    { name: "Suspend", icon: "suspend", cmd: ["sh", "-c", "quickshell ipc call lock lock; systemctl suspend -i"] }
+    { name: "Suspend", icon: "suspend", cmd: ["sh", "-c", "sharkshell ipc call lock lock; systemctl suspend -i"] }
   ]
   readonly property var entries: root.canHibernate ? root.allEntries : root.allEntries.filter(e => e.name !== "Hibernate")
 

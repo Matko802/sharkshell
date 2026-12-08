@@ -18,16 +18,16 @@ fn spec(name: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn quickshell() -> PathBuf {
+fn sharkshell() -> PathBuf {
     if let Ok(exe) = env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let sibling = dir.join("quickshell");
+            let sibling = dir.join("sharkshell");
             if sibling.exists() {
                 return sibling;
             }
         }
     }
-    PathBuf::from("quickshell")
+    PathBuf::from("sharkshell")
 }
 
 fn main() {
@@ -50,7 +50,7 @@ fn main() {
         std::process::exit(2);
     };
 
-    let error = Command::new(quickshell())
+    let error = Command::new(sharkshell())
         .arg("ipc")
         .arg("call")
         .arg(&target)
@@ -58,6 +58,6 @@ fn main() {
         .args(&extra)
         .exec();
 
-    eprintln!("sharkshellctl: failed to exec quickshell: {error}");
+    eprintln!("sharkshellctl: failed to exec sharkshell: {error}");
     std::process::exit(127);
 }

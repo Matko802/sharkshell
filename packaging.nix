@@ -40,11 +40,12 @@ let
     buildInputs = [ pkgs.makeWrapper ];
     postBuild = ''
       mkdir -p "$out/libexec"
-      ln -sfn ${pkgs.quickshell}/bin/.quickshell-wrapped "$out/libexec/sharkshell"
-      rm -f "$out/bin/quickshell"
-      makeWrapper "$out/libexec/sharkshell" "$out/bin/quickshell" \
+      ln -sfn ${pkgs.quickshell}/bin/.quickshell-wrapped "$out/libexec/sharkshell-qs"
+      rm -f "$out/bin/quickshell" "$out/bin/qs" "$out/bin/.quickshell-wrapped"
+      makeWrapper "$out/libexec/sharkshell-qs" "$out/libexec/sharkshell-ui" \
         --argv0 sharkshell \
         --set SHARKSHELL_DAEMON 1 \
+        --set LIBVA_MESSAGING_LEVEL 1 \
         --prefix PATH : "${lib.makeBinPath [ pkgs.imagemagick pkgs.ffmpeg-headless pkgs.networkmanager pkgs.cliphist pkgs.coreutils pkgs.xdg-utils sharkshelld ]}" \
         --prefix XDG_DATA_DIRS : "$out/share" \
         --prefix QT_PLUGIN_PATH : "${pkgs.qt6.qtbase}/${pkgs.qt6.qtbase.qtPluginPrefix}" \
@@ -65,11 +66,12 @@ let
         --suffix QML2_IMPORT_PATH : "''${SHARKSHELL_EXTRA_QML_PATH-}" \
         --suffix QML_IMPORT_PATH : "''${SHARKSHELL_EXTRA_QML_PATH-}" \
         --run 'mkdir -p "''${XDG_CACHE_HOME:-$HOME/.cache}/sharkshell/qmlcache"; export QML_DISK_CACHE_PATH="''${XDG_CACHE_HOME:-$HOME/.cache}/sharkshell/qmlcache"' \
-        --run 'if [ ! -e /proc/driver/nvidia/version ]; then export VDPAU_DRIVER=va_gl VDPAU_DRIVER_PATH="${pkgs.libvdpau-va-gl}/lib/vdpau"; fi'
+        --run 'if [ ! -e /proc/driver/nvidia/version ]; then export VDPAU_DRIVER=va_gl VDPAU_DRIVER_PATH="${pkgs.libvdpau-va-gl}/lib/vdpau"; fi' \
+        --run 'export QT_LOGGING_RULES="''${QT_LOGGING_RULES:+$QT_LOGGING_RULES;}default.info=false;qt.multimedia.ffmpeg.info=false;qt.multimedia.ffmpeg.mediadataholder.info=false"'
       rm -f "$out/bin/sharkshell"
       makeWrapper ${sharkshelld}/bin/sharkshelld "$out/bin/sharkshell" \
         --argv0 sharkshell \
-        --prefix PATH : "$out/bin:${lib.makeBinPath [ pkgs.networkmanager pkgs.imagemagick pkgs.ffmpeg-headless ]}"
+        --prefix PATH : "$out/libexec:$out/bin:${lib.makeBinPath [ pkgs.networkmanager pkgs.imagemagick pkgs.ffmpeg-headless ]}"
       rm -f "$out/bin/sharkshellctl"
       cp ${sharkshelld}/bin/sharkshellctl "$out/bin/sharkshellctl"
       for n in ${pkgs.lib.concatStringsSep " " ipcNames}; do

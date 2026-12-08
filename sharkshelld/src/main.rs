@@ -178,23 +178,23 @@ fn process_alive(pid: u32) -> bool {
 fn shell_executable(argv0: &str) -> PathBuf {
     let path = Path::new(argv0);
     if path.components().count() > 1 {
-        path.parent()
-            .map(|dir| dir.join("quickshell"))
-            .unwrap_or_else(|| PathBuf::from("quickshell"))
+        if let Some(dir) = path.parent() {
+            for candidate in [dir.join("sharkshell-ui"), dir.join("../libexec/sharkshell-ui")] {
+                if candidate.exists() {
+                    return candidate;
+                }
+            }
+            return dir.join("sharkshell-ui");
+        }
+        PathBuf::from("sharkshell-ui")
     } else {
         env::var_os("PATH")
             .and_then(|value| {
                 env::split_paths(&value)
-                    .map(|dir| dir.join("quickshell"))
-                    .find(|candidate| {
-                        candidate.exists()
-                            && candidate
-                                .parent()
-                                .map(|dir| dir.join("sharkshell").exists())
-                                .unwrap_or(false)
-                    })
+                    .map(|dir| dir.join("sharkshell-ui"))
+                    .find(|candidate| candidate.exists())
             })
-            .unwrap_or_else(|| PathBuf::from("quickshell"))
+            .unwrap_or_else(|| PathBuf::from("sharkshell-ui"))
     }
 }
 
