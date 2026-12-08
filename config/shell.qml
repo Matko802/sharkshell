@@ -91,7 +91,7 @@ ShellRoot {
         Item {
           id: cardArea
           anchors.top: parent.top
-          anchors.topMargin: Theme.barHeight + 10
+          anchors.topMargin: Theme.barHeight
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.bottom: parent.bottom
@@ -313,6 +313,7 @@ ShellRoot {
         height: parent.height
         active: ccCard.shown
         swallowClicks: true
+        restY: 10
         open: ControlState.open && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
       }
     }

@@ -100,7 +100,7 @@ Item {
     }
   }
 
-  NumberAnimation { id: slideIn; target: card; property: "y"; to: 0; duration: 250; easing.type: Easing.OutCubic }
+  NumberAnimation { id: slideIn; target: card; property: "y"; to: 10; duration: 250; easing.type: Easing.OutCubic }
   NumberAnimation {
     id: slideOut
     target: card
@@ -145,7 +145,7 @@ Item {
     id: card
     width: 700
     height: 424
-    y: -height - 8
+    y: 10
     anchors.horizontalCenter: parent.horizontalCenter
     color: Theme.bg
     border.color: Theme.outline

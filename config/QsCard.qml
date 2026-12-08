@@ -10,6 +10,7 @@ Rectangle {
   property bool active: true
   property bool swallowClicks: false
   property bool open: false
+  property real restY: 0
   readonly property real contentHeight: qs.implicitHeight
   property real slideProg: 0
   Behavior on slideProg { NumberAnimation { duration: 250; easing.type: root.open ? Easing.OutCubic : Easing.InCubic } }
@@ -23,7 +24,7 @@ Rectangle {
   border.color: Theme.outline
   border.width: 1
 
-  y: -(1 - root.slideProg) * (root.height + 8)
+  y: root.restY - (1 - root.slideProg) * (root.height + root.restY + 8)
 
   MouseArea {
     anchors.fill: parent
