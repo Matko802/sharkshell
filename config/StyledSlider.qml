@@ -150,7 +150,7 @@ Slider {
         ControlState.sliderDrags--
     }
     onWheel: wheel => {
-      const delta = wheel.angleDelta.y > 0 ? 0.04 : -0.04
+      const delta = wheel.angleDelta.y > 0 ? 0.05 : -0.05
       root.interaction(Math.max(0, Math.min(1, root.pos + delta)))
     }
   }

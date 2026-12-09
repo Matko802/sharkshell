@@ -124,6 +124,7 @@ Rectangle {
       CSlider {
         id: volSlider
         Layout.fillWidth: true
+        wheelStep: 0.05
         value: Audio.vol < 0 ? 0 : Audio.vol / 100
         onUserSet: v => Audio.setVol(v * 100)
       }
@@ -161,6 +162,7 @@ Rectangle {
       CSlider {
         id: micSlider
         Layout.fillWidth: true
+        wheelStep: 0.05
         value: Audio.micVol < 0 ? 0 : Audio.micVol / 100
         onUserSet: v => Audio.setMicVol(v * 100)
       }
@@ -271,6 +273,7 @@ Rectangle {
             }
             CSlider {
               Layout.fillWidth: true
+              wheelStep: 0.05
               value: modelData.audio ? modelData.audio.volume : 0
               onUserSet: v => { if (modelData.audio) modelData.audio.volume = Math.max(0, Math.min(1.5, v)) }
             }

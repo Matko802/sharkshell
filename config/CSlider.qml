@@ -4,6 +4,7 @@ Item {
   id: root
 
   property real value: 0
+  property real wheelStep: 0.04
   signal userSet(real v)
 
   implicitWidth: 120
@@ -165,7 +166,8 @@ Item {
         ControlState.sliderDrags--
     }
     onWheel: wheel => {
-      root.userSet(root.clamp01(root.shown + (wheel.angleDelta.y > 0 ? 0.04 : -0.04)))
+      const delta = wheel.angleDelta.y > 0 ? root.wheelStep : -root.wheelStep
+      root.userSet(root.clamp01(root.shown + delta))
     }
   }
 }
