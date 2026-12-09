@@ -162,6 +162,15 @@ ShellRoot {
   Variants {
     model: Quickshell.screens
     delegate: Component {
+      DesktopSurface {
+        required property var modelData
+        screen: modelData
+      }
+    }
+  }
+  Variants {
+    model: Quickshell.screens
+    delegate: Component {
       PanelWindow {
         id: popupBackdrop
         required property var modelData
@@ -450,6 +459,20 @@ ShellRoot {
         positionY: WallpaperState.positionY
       }
     }
+  }
+
+  component DesktopSurface: PanelWindow {
+    id: window
+
+    anchors.top: true
+    anchors.bottom: true
+    anchors.left: true
+    anchors.right: true
+    exclusionMode: ExclusionMode.Ignore
+    color: "transparent"
+    WlrLayershell.namespace: "quickshell-desktop"
+    WlrLayershell.layer: WlrLayer.Bottom
+    WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
     Desktop {}
   }
