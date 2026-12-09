@@ -138,7 +138,7 @@ Item {
     width: 700
     height: 424
     y: 10 - (height + 22) * root.offsetScale
-    opacity: 1 - root.offsetScale
+    opacity: TransparencyState.transparent ? 1 : 1 - root.offsetScale
     anchors.horizontalCenter: parent.horizontalCenter
     color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
     border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)

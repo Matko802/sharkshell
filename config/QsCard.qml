@@ -27,7 +27,7 @@ Rectangle {
   clip: true
 
   y: root.restY - (root.height + root.restY + 8) * root.offsetScale
-  opacity: 1 - root.offsetScale
+  opacity: TransparencyState.transparent ? 1 : 1 - root.offsetScale
 
   MouseArea {
     anchors.fill: parent

@@ -572,6 +572,7 @@ Scope {
     Rectangle {
       id: blurTracker
       anchors.centerIn: parent
+      anchors.verticalCenterOffset: 40 * card.offsetScale
       width: Math.ceil(root.boxWidth * card.cardProg)
       height: Math.ceil(card.height * card.cardProg)
       radius: card.radius
@@ -592,7 +593,7 @@ Scope {
       Behavior on offsetScale {
         Anim {}
       }
-      opacity: 1 - offsetScale
+      opacity: TransparencyState.transparent ? 1 : 1 - offsetScale
       transform: Translate { y: 40 * card.offsetScale }
 
       ColumnLayout {
