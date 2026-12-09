@@ -10,7 +10,7 @@ Rectangle {
   readonly property bool muted: Audio.muted || Audio.vol <= 0
 
   width: 380
-  height: 64
+  height: 56
   radius: height / 2
   color: M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
   border.width: 1
@@ -60,22 +60,20 @@ Rectangle {
       }
     }
 
-    M3Slider {
+    StyledSlider {
       id: osdSlider
       Layout.fillWidth: true
+      Layout.preferredHeight: 36
+      Layout.alignment: Qt.AlignVCenter
       value: Audio.vol < 0 ? 0 : Audio.vol / 100
-      activeColor: M3.primary
-      inactiveColor: M3.secondaryContainer
-      handleColor: M3.primary
-      stateLayerColor: M3.primary
-      onUserSet: v => {
+      onInteraction: v => {
         Audio.setVol(v * 100)
         hideTimer.restart()
       }
     }
 
     Text {
-      text: Math.max(0, Math.round(osdSlider.shown * 100))
+      text: Math.max(0, Math.round(osdSlider.pos * 100))
       color: root.muted ? M3.surfaceVariantOn : M3.primary
       font.family: Theme.fontFamily
       font.pixelSize: M3.labelLarge

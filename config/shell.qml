@@ -242,12 +242,15 @@ ShellRoot {
     exclusionMode: ExclusionMode.Ignore
     color: "transparent"
     WlrLayershell.namespace: "quickshell-modal"
-    BackgroundEffect.blurRegion: Region { item: TransparencyState.transparent && bar.shown ? bar : null }
+    BackgroundEffect.blurRegion: Region {
+      item: TransparencyState.transparent && bar.shown ? bar : null
+      radius: bar.radius
+    }
     WlrLayershell.layer: WlrLayer.Overlay
     implicitWidth: 380
     implicitHeight: 200
     visible: bar.shown || bar.anchors.bottomMargin > -(bar.height + 20)
-    mask: Region { item: bar }
+    mask: Region { item: bar; radius: bar.radius }
 
     Timer {
       id: armTimer

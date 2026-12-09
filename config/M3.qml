@@ -65,6 +65,10 @@ Singleton {
 
   readonly property int elevationMargin: 10
   readonly property int stateLayerOpacity: 12
+  readonly property int spacingExtraSmall: 4
+  readonly property int spacingSmall: 8
+  readonly property int spacingMedium: 12
+  readonly property int spacingLarge: 16
 
   readonly property int motionShort1: 100
   readonly property int motionShort2: 150
@@ -72,7 +76,11 @@ Singleton {
   readonly property int motionMedium2: 250
   readonly property int motionLong1: 400
   readonly property int motionLong2: 500
+  readonly property int motionExpressiveFastSpatial: 350
+  readonly property int motionExpressiveDefaultSpatial: 500
 
+  readonly property var expressiveFastSpatial: [0.42, 1.67, 0.21, 0.9, 1, 1]
+  readonly property var expressiveDefaultSpatial: [0.38, 1.21, 0.22, 1, 1, 1]
   readonly property var emphasizedDecel: [0.05, 0.7, 0.1, 1, 1, 1]
   readonly property var emphasizedAccel: [0.3, 0, 0.8, 0.15, 1, 1]
   readonly property var standardCurve: [0.2, 0, 0, 1, 1, 1]
