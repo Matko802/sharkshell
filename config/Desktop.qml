@@ -665,6 +665,7 @@ Item {
       Rectangle {
         anchors.fill: parent
         anchors.margins: 2
+        radius: M3.shapeSmall
         color: cell.isSelected ? root.withAlpha(M3.primary, 0.18) : (cell.hovered ? root.withAlpha(M3.surfaceOn, 0.08) : "transparent")
         border.width: cell.isSelected ? 1 : 0
         border.color: M3.primary
@@ -842,6 +843,7 @@ Item {
     x: Math.max(8, Math.min(root.menuX, root.width - width - 8))
     y: Math.max(8, Math.min(root.menuY, root.height - height - 8))
     color: root.withAlpha(M3.surfaceContainer, Math.min(Theme.surfaceAlpha, 0.95))
+    radius: M3.shapeMedium
     border.width: 1
     border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
     z: 100
@@ -864,6 +866,7 @@ Item {
 
           width: menuCol.width
           height: 30
+          radius: M3.shapeSmall
           color: rowMa.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
           Behavior on color {
             ColorAnimation { duration: Theme.animFast }
