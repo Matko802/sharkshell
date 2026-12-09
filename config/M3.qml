@@ -56,11 +56,11 @@ Singleton {
   readonly property color errorContainerOn: role("on_error_container", "#ffdad6")
 
   readonly property int shapeNone: 0
-  readonly property int shapeExtraSmall: 4
-  readonly property int shapeSmall: 8
-  readonly property int shapeMedium: 12
-  readonly property int shapeLarge: 16
-  readonly property int shapeExtraLarge: 28
+  readonly property int shapeExtraSmall: Math.round(CornerState.radius / 4)
+  readonly property int shapeSmall: Math.round(CornerState.radius / 2)
+  readonly property int shapeMedium: Math.round(CornerState.radius * 0.75)
+  readonly property int shapeLarge: Math.round(CornerState.radius)
+  readonly property int shapeExtraLarge: Math.round(CornerState.radius * 1.75)
   readonly property int shapeFull: 9999
 
   readonly property int elevationMargin: 10

@@ -92,6 +92,7 @@ Singleton {
     "error": 0xE000,
     "logout": 0xE9BA,
     "opacity": 0xE91C,
+    "rounded-corner": 0xE920,
     "reboot": 0xF053,
     "equalizer": 0xE01D,
     "waves": 0xE176,

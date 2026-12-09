@@ -430,6 +430,15 @@ Item {
                 }
 
                 SettingSlider {
+                  label: "Corners"
+                  icon: "rounded-corner"
+                  value: CornerState.radius / CornerState.max
+                  text: String(Math.round(CornerState.radius))
+                  onUserSet: v => CornerState.setRadius(v * CornerState.max)
+                  onReset: CornerState.reset()
+                }
+
+                SettingSlider {
                   label: "Transparency"
                   icon: "layers"
                   value: TransparencyState.amount / TransparencyState.amountMax
