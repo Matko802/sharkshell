@@ -233,7 +233,7 @@ Scope {
 
   Timer {
     id: closeTimer
-    interval: 520
+    interval: 560
     onTriggered: {
       root.closePending = false
     }
@@ -546,7 +546,10 @@ Scope {
     exclusionMode: ExclusionMode.Ignore
     color: "transparent"
     WlrLayershell.namespace: "quickshell-modal"
-    BackgroundEffect.blurRegion: Region { item: TransparencyState.transparent && card.cardProg > 0 ? blurTracker : null }
+    BackgroundEffect.blurRegion: Region {
+      item: TransparencyState.transparent && (root.open || root.closePending) ? card : null
+      radius: card.radius
+    }
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
     visible: root.open || root.closePending
@@ -570,18 +573,9 @@ Scope {
     }
 
     Rectangle {
-      id: blurTracker
-      anchors.centerIn: parent
-      anchors.verticalCenterOffset: 40 * card.offsetScale
-      width: Math.ceil(root.boxWidth * card.cardProg)
-      height: Math.ceil(card.height * card.cardProg)
-      radius: card.radius
-      color: "transparent"
-    }
-
-    Rectangle {
       id: card
-      anchors.centerIn: parent
+      anchors.horizontalCenter: parent.horizontalCenter
+      y: (parent.height - height) / 2 + (parent.height / 2 + height / 2 + 8) * offsetScale
       width: root.boxWidth
       height: col.implicitHeight + 16
       color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
@@ -589,12 +583,10 @@ Scope {
       radius: M3.shapeExtraLarge
       border.width: 1
       property real offsetScale: root.open ? 0 : 1
-      readonly property real cardProg: 1 - offsetScale
       Behavior on offsetScale {
         Anim {}
       }
       opacity: TransparencyState.transparent ? 1 : 1 - offsetScale
-      transform: Translate { y: 40 * card.offsetScale }
 
       ColumnLayout {
         id: col
