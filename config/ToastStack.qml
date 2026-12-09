@@ -219,9 +219,9 @@ Scope {
       return Quickshell.iconPath("dialog-information", "dialog-information")
     }
 
-    color: Theme.bg
-    radius: Theme.rounding
-    border.color: root.urgency === 2 ? Theme.error : Theme.outline
+    color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
+    radius: M3.shapeLarge
+    border.color: root.urgency === 2 ? M3.error : M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
     border.width: root.urgency === 2 ? 2 : 1
     implicitWidth: 340
     implicitHeight: col.implicitHeight + Theme.paddingS * 2 + 4
@@ -279,7 +279,7 @@ Scope {
       anchors.top: parent.top
       anchors.bottom: parent.bottom
       width: root.urgency === 2 ? 3 : 0
-      color: Theme.error
+      color: M3.error
       visible: root.urgency === 2
     }
 
@@ -345,7 +345,7 @@ Scope {
             Text {
               Layout.fillWidth: true
               text: root.app.toUpperCase()
-              color: Theme.muted
+              color: M3.surfaceVariantOn
               font.pixelSize: 9
               font.letterSpacing: 1.5
               elide: Text.ElideRight
@@ -353,18 +353,19 @@ Scope {
             Text {
               visible: root.urgency === 2
               text: "!"
-              color: Theme.error
+              color: M3.error
               font.pixelSize: 10
               font.bold: true
             }
             Rectangle {
               implicitWidth: 20
               implicitHeight: 20
-              color: closeMa.containsMouse || closeMa.pressed ? Theme.fg : "transparent"
+              radius: M3.shapeFull
+              color: closeMa.containsMouse || closeMa.pressed ? M3.overlay(M3.surfaceOn, 0.12) : "transparent"
               Text {
                 anchors.centerIn: parent
                 text: "✕"
-                color: closeMa.pressed || closeMa.containsMouse ? Theme.bg : Theme.muted
+                color: M3.surfaceOn
                 font.pixelSize: 10
               }
               MouseArea {
@@ -380,7 +381,7 @@ Scope {
           Text {
             Layout.fillWidth: true
             text: root.summary
-            color: Theme.fg
+            color: M3.surfaceOn
             font.pixelSize: 12
             font.bold: true
             wrapMode: Text.WordWrap
@@ -390,7 +391,7 @@ Scope {
           Text {
             Layout.fillWidth: true
             text: root.body
-            color: Theme.muted
+            color: M3.surfaceVariantOn
             font.pixelSize: 10
             wrapMode: Text.WordWrap
             maximumLineCount: 5
@@ -412,7 +413,8 @@ Scope {
             required property var modelData
             implicitWidth: Math.min(150, actMetrics.implicitWidth + 20)
             implicitHeight: 22
-            color: actMa.containsMouse ? Theme.fg : Theme.bgAlt
+            radius: M3.shapeFull
+            color: actMa.containsMouse ? M3.secondary : M3.secondaryContainer
 
             TextMetrics {
               id: actMetrics
@@ -425,7 +427,7 @@ Scope {
               anchors.centerIn: parent
               width: Math.min(130, actMetrics.implicitWidth)
               text: modelData.text
-              color: actMa.containsMouse ? Theme.bg : Theme.fg
+              color: actMa.containsMouse ? M3.secondaryOn : M3.secondaryContainerOn
               font.pixelSize: 9
               elide: Text.ElideRight
             }

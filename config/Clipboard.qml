@@ -18,7 +18,7 @@ Scope {
   property var thumbs: ({})
   readonly property string thumbDir: Quickshell.env("HOME") + "/.cache/quickshell/clipboard"
   readonly property string fontFamily: Theme.fontFamily
-  readonly property color matchColor: Theme.match
+  readonly property color matchColor: M3.primary
 
   property bool closePending: false
 
@@ -342,9 +342,10 @@ Scope {
       anchors.bottomMargin: 8
       width: 240
       height: 28
-      color: Theme.bg
-      border.color: Theme.outline
+      color: M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
+      border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
       border.width: 1
+      radius: M3.shapeFull
       opacity: root.open ? Math.min(1, card.cardProg * 1.6) : 1
       scale: card.cardProg
 
@@ -361,10 +362,16 @@ Scope {
             Layout.fillWidth: true
             Layout.fillHeight: true
             property bool active: root.tab === (modelData.idx === 0 ? "text" : "images")
+            Rectangle {
+              anchors.fill: parent
+              anchors.margins: 2
+              radius: height / 2
+              color: parent.active ? M3.secondaryContainer : "transparent"
+            }
             Text {
               anchors.centerIn: parent
               text: modelData.label
-              color: parent.active ? Theme.fg : Theme.muted2
+              color: parent.active ? M3.secondaryContainerOn : M3.surfaceVariantOn
               font.family: root.fontFamily
               font.pixelSize: 11
             }
@@ -403,9 +410,11 @@ Scope {
       scale: cardProg
       width: root.boxWidth
       height: col.implicitHeight + 16
-      color: Theme.bg
-      border.color: Theme.outline
+      color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
+      border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
       border.width: 1
+      radius: M3.shapeExtraLarge
+      clip: true
       opacity: root.open ? Math.min(1, cardProg * 1.6) : 1
       Behavior on cardProg { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
 
@@ -423,9 +432,10 @@ Scope {
         Rectangle {
           Layout.fillWidth: true
           Layout.preferredHeight: 28
-          color: "transparent"
-          border.color: Theme.outline
+          color: M3.surfaceContainerHighest
+          border.color: search.activeFocus ? M3.primary : M3.outline
           border.width: 1
+          radius: height / 2
           RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 6
@@ -439,7 +449,7 @@ Scope {
                 anchors.centerIn: parent
                 name: "search"
                 size: 16
-                color: Theme.fg
+                color: M3.surfaceVariantOn
               }
             }
             Item {
@@ -449,7 +459,7 @@ Scope {
                 anchors.fill: parent
                 verticalAlignment: Text.AlignVCenter
                 text: "Search"
-                color: Theme.muted2
+                color: M3.surfaceVariantOn
                 font.family: root.fontFamily
                 font.pixelSize: 12
                 visible: search.text === ""
@@ -461,7 +471,7 @@ Scope {
                 verticalAlignment: TextInput.AlignVCenter
                 font.family: root.fontFamily
                 font.pixelSize: 12
-                color: Theme.fg
+                color: M3.surfaceOn
                 clip: true
                 focus: true
                 onTextChanged: root.query = text
@@ -541,7 +551,7 @@ Scope {
                 spacing: 0
                 model: root.textEntries
                 currentIndex: root.selIdx
-                highlight: Rectangle { color: Theme.fg }
+                highlight: Rectangle { color: M3.primary; radius: M3.shapeSmall }
                 highlightMoveDuration: 120
 
                 delegate: Rectangle {
@@ -551,7 +561,8 @@ Scope {
                   height: 28
                   readonly property bool isKeyboardSelected: root.selIdx === index
                   readonly property bool isHovered: root.hoverIdx === index
-                  color: isHovered ? Theme.hover : "transparent"
+                  radius: M3.shapeSmall
+                  color: isHovered ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
 
                   Text {
                     anchors.fill: parent
@@ -560,7 +571,7 @@ Scope {
                     verticalAlignment: Text.AlignVCenter
                     textFormat: Text.RichText
                     text: root.hl(modelData)
-                    color: isKeyboardSelected ? Theme.bg : Theme.fg
+                    color: isKeyboardSelected ? M3.primaryOn : M3.surfaceOn
                     font.family: root.fontFamily
                     font.pointSize: 12
                     elide: Text.ElideRight
@@ -593,7 +604,7 @@ Scope {
                 cellHeight: root.imgCellH
                 model: root.imageEntries
                 currentIndex: root.selIdx
-                highlight: Rectangle { color: "transparent"; border.color: Theme.outline; border.width: 2 }
+                highlight: Rectangle { color: "transparent"; border.color: M3.primary; border.width: 2; radius: M3.shapeMedium }
                 highlightMoveDuration: 120
 
                 delegate: Rectangle {
@@ -621,9 +632,10 @@ Scope {
                   Rectangle {
                     anchors.fill: parent
                     anchors.margins: 4
-                    color: isHover ? Theme.hover : "transparent"
+                    radius: M3.shapeMedium
+                    color: isHover ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
                     border.width: 0
-                    border.color: Theme.outline
+                    border.color: M3.outline
                   }
 
                   MouseArea {

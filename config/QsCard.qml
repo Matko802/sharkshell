@@ -20,9 +20,11 @@ Rectangle {
 
   signal activity()
 
-  color: Theme.bg
-  border.color: Theme.outline
+  color: M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
+  border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
   border.width: 1
+  radius: M3.shapeExtraLarge
+  clip: true
 
   y: root.restY - (1 - root.slideProg) * (root.height + root.restY + 8)
 
@@ -89,7 +91,7 @@ Rectangle {
       Layout.fillWidth: true
       Text {
         text: "Quick Settings"
-        color: Theme.fg
+        color: M3.surfaceOn
         font.pixelSize: 12
         font.letterSpacing: 1
       }
@@ -110,7 +112,7 @@ Rectangle {
           anchors.centerIn: parent
           name: Audio.icon
           size: 20
-          color: Theme.fg
+          color: M3.surfaceOn
         }
         MouseArea {
           anchors.fill: parent
@@ -126,7 +128,7 @@ Rectangle {
       }
       Text {
         text: Math.round(volSlider.shown * 100) + "%"
-        color: Theme.fg
+        color: M3.surfaceOn
         font.pixelSize: 11
         Layout.preferredWidth: 40
         Layout.minimumWidth: 40
@@ -147,7 +149,7 @@ Rectangle {
           anchors.centerIn: parent
           name: Audio.micIcon
           size: 20
-          color: Theme.fg
+          color: M3.surfaceOn
         }
         MouseArea {
           anchors.fill: parent
@@ -163,7 +165,7 @@ Rectangle {
       }
       Text {
         text: Math.round(micSlider.shown * 100) + "%"
-        color: Theme.fg
+        color: M3.surfaceOn
         font.pixelSize: 11
         Layout.preferredWidth: 40
         Layout.minimumWidth: 40
@@ -185,7 +187,7 @@ Rectangle {
           anchors.centerIn: parent
           name: BrightnessState.bright < 0.25 ? "brightness-low" : "brightness"
           size: 20
-          color: Theme.fg
+          color: M3.surfaceOn
         }
       }
       CSlider {
@@ -196,7 +198,7 @@ Rectangle {
       }
       Text {
         text: BrightnessState.bright < 0 ? "" : Math.round(brightSlider.shown * 100) + "%"
-        color: Theme.fg
+        color: M3.surfaceOn
         font.pixelSize: 11
         Layout.preferredWidth: 40
         Layout.minimumWidth: 40
@@ -247,7 +249,7 @@ Rectangle {
                 const p = modelData.properties || {}
                 return (p["application.name"] || modelData.description || modelData.name || "app").toString().slice(0, 22)
               }
-              color: Theme.fg
+              color: M3.surfaceOn
               font.pixelSize: 10
               elide: Text.ElideRight
             }
@@ -258,7 +260,7 @@ Rectangle {
                 anchors.centerIn: parent
                 name: modelData.audio && modelData.audio.muted ? "audio-volume-muted" : "audio-volume-high"
                 size: 16
-                color: Theme.fg
+                color: M3.surfaceOn
               }
               MouseArea {
                 anchors.fill: parent
@@ -273,7 +275,7 @@ Rectangle {
             }
             Text {
               text: modelData.audio ? Math.round(modelData.audio.volume * 100) + "%" : ""
-              color: Theme.fg
+              color: M3.surfaceOn
               font.pixelSize: 10
               Layout.preferredWidth: 32
               horizontalAlignment: Text.AlignRight
@@ -302,12 +304,12 @@ Rectangle {
               anchors.centerIn: parent
               name: "network-wired"
               size: 20
-              color: Network.ethChecked(modelData.name) ? Theme.fg : Theme.muted2
+              color: Network.ethChecked(modelData.name) ? M3.surfaceOn : M3.surfaceVariantOn
             }
           }
           Text {
             text: modelData.name
-            color: Network.ethChecked(modelData.name) ? Theme.fg : Theme.muted2
+            color: Network.ethChecked(modelData.name) ? M3.surfaceOn : M3.surfaceVariantOn
             font.pixelSize: 12
             elide: Text.ElideRight
             Layout.maximumWidth: 220
@@ -350,12 +352,12 @@ Rectangle {
               anchors.centerIn: parent
               name: Network.wifiToggleChecked ? Network.sigIcon(Network.sig) : "wifi-off"
               size: 20
-              color: Network.wifiToggleChecked ? Theme.fg : Theme.muted2
+              color: Network.wifiToggleChecked ? M3.surfaceOn : M3.surfaceVariantOn
             }
           }
           Text {
             text: Network.kind === "wifi" ? Network.ssid : (Network.wifiToggleChecked ? "Wi-Fi on" : "Wi-Fi off")
-            color: Network.wifiToggleChecked ? Theme.fg : Theme.muted2
+            color: Network.wifiToggleChecked ? M3.surfaceOn : M3.surfaceVariantOn
             font.pixelSize: 12
             elide: Text.ElideRight
             Layout.maximumWidth: 220
@@ -399,13 +401,13 @@ Rectangle {
             Layout.fillWidth: true
             Text {
               text: "Networks"
-              color: Theme.muted2
+              color: M3.surfaceVariantOn
               font.pixelSize: 10
               font.letterSpacing: 1
             }
             Text {
               text: Network.connecting !== "" ? "connecting to " + Network.connecting : (Network.scanning ? "scanning" : "")
-              color: Theme.muted2
+              color: M3.surfaceVariantOn
               font.pixelSize: 10
               Layout.leftMargin: 6
               Layout.fillWidth: text !== ""
@@ -417,7 +419,7 @@ Rectangle {
             }
             Text {
               text: Network.lastError
-              color: Theme.error
+              color: M3.error
               font.pixelSize: 10
               visible: Network.lastError !== ""
               Layout.maximumWidth: 120
@@ -438,21 +440,24 @@ Rectangle {
             spacing: 4
             Text {
               text: "password for " + root.pwFor
-              color: Theme.fg
+              color: M3.surfaceVariantOn
               font.pixelSize: 10
             }
             Rectangle {
               Layout.fillWidth: true
               implicitHeight: 22
-              color: Theme.bgAlt
-              border.color: Theme.outline
+              radius: M3.shapeSmall
+              color: M3.surfaceContainerHighest
+              border.color: pwInput.activeFocus ? M3.primary : M3.outline
               border.width: 1
               TextInput {
                 id: pwInput
                 anchors.fill: parent
                 anchors.margins: 4
                 echoMode: TextInput.Password
-                color: Theme.fg
+                color: M3.surfaceOn
+                selectionColor: M3.alpha(M3.primary, 0.4)
+                selectedTextColor: M3.primaryOn
                 font.pixelSize: 11
                 clip: true
                 onVisibleChanged: {
@@ -475,13 +480,14 @@ Rectangle {
               Rectangle {
                 implicitWidth: 54
                 implicitHeight: 20
-                color: pwOkMa.pressed ? Theme.fg : Theme.bg
-                border.color: Theme.outline
+                radius: M3.shapeFull
+                color: pwOkMa.pressed ? M3.primary : M3.secondaryContainer
+                border.color: M3.outlineVariant
                 border.width: 1
                 Text {
                   anchors.centerIn: parent
                   text: "connect"
-                  color: pwOkMa.pressed ? Theme.bg : Theme.fg
+                  color: pwOkMa.pressed ? M3.primaryOn : M3.secondaryContainerOn
                   font.pixelSize: 9
                 }
                 MouseArea {
@@ -494,13 +500,14 @@ Rectangle {
               Rectangle {
                 implicitWidth: 48
                 implicitHeight: 20
-                color: pwNoMa.pressed ? Theme.fg : Theme.bg
-                border.color: Theme.outline
+                radius: M3.shapeFull
+                color: pwNoMa.pressed ? M3.surfaceContainerHighest : "transparent"
+                border.color: M3.outlineVariant
                 border.width: 1
                 Text {
                   anchors.centerIn: parent
                   text: "cancel"
-                  color: pwNoMa.pressed ? Theme.bg : Theme.fg
+                  color: M3.primary
                   font.pixelSize: 9
                 }
                 MouseArea {
@@ -562,12 +569,12 @@ Rectangle {
                         anchors.centerIn: parent
                         name: isConnecting ? Network.sigIcon(connAnim.step * 25) : Network.sigIcon(modelData.sig)
                         size: 13
-                        color: (isActive || isConnecting) ? Theme.fg : Theme.muted2
+                        color: (isActive || isConnecting) ? M3.surfaceOn : M3.surfaceVariantOn
                       }
                     }
                     Text {
                       text: modelData.ssid
-                      color: (isActive || isConnecting) ? Theme.fg : Theme.muted2
+                      color: (isActive || isConnecting) ? M3.surfaceOn : M3.surfaceVariantOn
                       font.pixelSize: 11
                       elide: Text.ElideRight
                       Layout.fillWidth: true
@@ -580,7 +587,7 @@ Rectangle {
                         anchors.centerIn: parent
                         name: isActive ? "check" : (needsPw ? "wifi-lock" : "")
                         size: 12
-                        color: isActive ? Theme.fg : Theme.muted2
+                        color: isActive ? M3.surfaceOn : M3.surfaceVariantOn
                       }
                     }
                     IconBtn {
@@ -619,7 +626,7 @@ Rectangle {
           anchors.centerIn: parent
           name: "shutdown"
           size: 20
-          color: Theme.fg
+          color: M3.surfaceOn
         }
         MouseArea {
           id: powerMa

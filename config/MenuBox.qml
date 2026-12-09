@@ -147,9 +147,10 @@ Item {
     height: 424
     y: 10
     anchors.horizontalCenter: parent.horizontalCenter
-    color: Theme.bg
-    border.color: Theme.outline
+    color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
+    border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
     border.width: 1
+    radius: M3.shapeExtraLarge
     clip: true
     visible: root.shown
 

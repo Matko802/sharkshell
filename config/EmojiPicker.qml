@@ -227,6 +227,7 @@ Scope {
       anchors.centerIn: parent
       width: Math.ceil((root.cols * root.cellSize + 20) * card.cardProg)
       height: Math.ceil(card.height * card.cardProg)
+      radius: card.radius
       color: "transparent"
     }
 
@@ -235,9 +236,11 @@ Scope {
       anchors.centerIn: parent
       width: root.cols * root.cellSize + 20
       height: col.implicitHeight + 16
-      color: Theme.bg
-      border.color: Theme.outline
+      color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
+      border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
       border.width: 1
+      radius: M3.shapeExtraLarge
+      clip: true
       property real cardProg: root.open ? 1 : 0
       scale: cardProg
       opacity: root.open ? Math.min(1, cardProg * 1.6) : 1
@@ -257,9 +260,10 @@ Scope {
         Rectangle {
           Layout.fillWidth: true
           Layout.preferredHeight: 28
-          color: "transparent"
-          border.color: Theme.outline
+          color: M3.surfaceContainerHighest
+          border.color: search.activeFocus ? M3.primary : M3.outline
           border.width: 1
+          radius: height / 2
           RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 6
@@ -273,7 +277,7 @@ Scope {
                 anchors.centerIn: parent
                 name: "search"
                 size: 16
-                color: Theme.fg
+                color: M3.surfaceOn
               }
             }
             Item {
@@ -283,7 +287,7 @@ Scope {
                 anchors.fill: parent
                 verticalAlignment: Text.AlignVCenter
                 text: "Search"
-                color: Theme.muted2
+                color: M3.surfaceVariantOn
                 font.family: root.fontFamily
                 font.pixelSize: 12
                 visible: search.text === ""
@@ -295,7 +299,7 @@ Scope {
                 verticalAlignment: TextInput.AlignVCenter
                 font.family: root.fontFamily
                 font.pixelSize: 12
-                color: Theme.fg
+                color: M3.surfaceOn
                 clip: true
                 focus: true
                 onTextChanged: root.query = text
@@ -330,7 +334,7 @@ Scope {
           cellHeight: root.cellSize
           model: root.results
           currentIndex: root.selIdx
-          highlight: Rectangle { color: Theme.fg }
+          highlight: Rectangle { color: M3.surfaceOn }
           highlightMoveDuration: 120
 
           delegate: Rectangle {
@@ -340,7 +344,7 @@ Scope {
             height: grid.cellHeight
             readonly property bool isKeyboardSelected: root.selIdx === index
             readonly property bool isHovered: root.hoverIdx === index
-            color: isHovered ? Theme.hover : "transparent"
+            color: isHovered ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
 
             Text {
               anchors.centerIn: parent
@@ -366,7 +370,7 @@ Scope {
           elide: Text.ElideRight
           font.family: root.fontFamily
           font.pointSize: 10
-          color: Theme.fg
+          color: M3.surfaceOn
           text: {
             const i = root.results[root.selIdx]
             return i !== undefined ? root.nameOf(i) : ""

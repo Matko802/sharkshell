@@ -665,9 +665,9 @@ Item {
       Rectangle {
         anchors.fill: parent
         anchors.margins: 2
-        color: cell.isSelected ? root.withAlpha(Theme.outline, 0.18) : (cell.hovered ? root.withAlpha(Theme.fg, 0.08) : "transparent")
+        color: cell.isSelected ? root.withAlpha(M3.primary, 0.18) : (cell.hovered ? root.withAlpha(M3.surfaceOn, 0.08) : "transparent")
         border.width: cell.isSelected ? 1 : 0
-        border.color: Theme.outline
+        border.color: M3.primary
         Behavior on color {
           ColorAnimation { duration: Theme.animFast }
         }
@@ -706,7 +706,7 @@ Item {
           anchors.fill: parent
           color: "transparent"
           border.width: cell.modelData.thumb !== "" && thumb.status === Image.Ready ? 1 : 0
-          border.color: cell.hovered || cell.isSelected ? root.withAlpha(Theme.outline, 0.9) : root.withAlpha(Theme.fg, 0.35)
+          border.color: cell.hovered || cell.isSelected ? root.withAlpha(M3.primary, 0.9) : root.withAlpha(M3.surfaceOn, 0.35)
           Behavior on border.color {
             ColorAnimation { duration: Theme.animFast }
           }
@@ -719,15 +719,15 @@ Item {
           anchors.right: parent.right
           anchors.bottom: parent.bottom
           anchors.margins: 3
-          color: root.withAlpha(Theme.bgBase, 0.85)
+          color: root.withAlpha(M3.surfaceContainer, 0.85)
           border.width: 1
-          border.color: root.withAlpha(Theme.fg, 0.5)
+          border.color: root.withAlpha(M3.surfaceOn, 0.5)
 
           QIcon {
             anchors.centerIn: parent
             name: "player-play"
             size: 11
-            color: Theme.fg
+            color: M3.surfaceOn
           }
         }
       }
@@ -738,9 +738,9 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         width: parent.width
         text: cell.modelData.display
-        color: Theme.fg
+        color: M3.surfaceOn
         style: Text.Outline
-        styleColor: Theme.bgBase
+        styleColor: M3.surfaceContainer
         font.family: Theme.fontFamily
         font.pixelSize: 11
         horizontalAlignment: Text.AlignHCenter
@@ -827,9 +827,9 @@ Item {
     y: Math.min(root.bandStartY, root.bandEndY)
     width: Math.abs(root.bandEndX - root.bandStartX)
     height: Math.abs(root.bandEndY - root.bandStartY)
-    color: root.withAlpha(Theme.outline, 0.12)
+    color: root.withAlpha(M3.primary, 0.12)
     border.width: 1
-    border.color: root.withAlpha(Theme.outline, 0.85)
+    border.color: root.withAlpha(M3.primary, 0.85)
     z: 50
   }
 
@@ -841,9 +841,9 @@ Item {
     height: menuCol.implicitHeight + 8
     x: Math.max(8, Math.min(root.menuX, root.width - width - 8))
     y: Math.max(8, Math.min(root.menuY, root.height - height - 8))
-    color: root.withAlpha(Theme.bgBase, Math.min(Theme.bg.a, 0.8))
+    color: root.withAlpha(M3.surfaceContainer, Math.min(Theme.surfaceAlpha, 0.95))
     border.width: 1
-    border.color: Theme.outline
+    border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
     z: 100
 
     MouseArea {
@@ -864,7 +864,7 @@ Item {
 
           width: menuCol.width
           height: 30
-          color: rowMa.containsMouse ? Theme.outline : "transparent"
+          color: rowMa.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
           Behavior on color {
             ColorAnimation { duration: Theme.animFast }
           }
@@ -879,13 +879,13 @@ Item {
               anchors.verticalCenter: parent.verticalCenter
               name: modelData.icon
               size: 14
-              color: rowMa.containsMouse ? Theme.bgBase : Theme.fg
+              color: M3.surfaceOn
             }
 
             Text {
               anchors.verticalCenter: parent.verticalCenter
               text: modelData.label
-              color: rowMa.containsMouse ? Theme.bgBase : Theme.fg
+              color: M3.surfaceOn
               font.family: Theme.fontFamily
               font.pixelSize: 11
             }

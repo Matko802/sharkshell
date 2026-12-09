@@ -477,7 +477,11 @@ Scope {
     WlrLayershell.namespace: "quickshell-modal"
     BackgroundEffect.blurRegion: Region {
       item: TransparencyState.transparent ? panel : null
-      Region { item: tabsPill }
+      radius: panel.radius
+      Region {
+        item: tabsPill
+        radius: tabsPill.radius
+      }
     }
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
@@ -500,9 +504,10 @@ Scope {
       anchors.bottomMargin: 8
       width: panel.width
       height: 28
-      color: Theme.bg
-      border.color: Theme.outline
+      color: M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
+      border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
       border.width: 1
+      radius: M3.shapeFull
       opacity: panel.opacity
       scale: panel.slideProg
 
@@ -519,10 +524,16 @@ Scope {
             Layout.fillWidth: true
             Layout.fillHeight: true
             property bool active: root.activeTab === modelData.idx
+            Rectangle {
+              anchors.fill: parent
+              anchors.margins: 2
+              radius: height / 2
+              color: parent.active ? M3.secondaryContainer : "transparent"
+            }
             Text {
               anchors.centerIn: parent
               text: modelData.label
-              color: parent.active ? Theme.fg : Theme.muted2
+              color: parent.active ? M3.secondaryContainerOn : M3.surfaceVariantOn
               font.family: root.fontFamily
               font.pixelSize: 11
             }
@@ -546,15 +557,17 @@ Scope {
       anchors.bottomMargin: 10
       width: 176
       readonly property real slideProg: (panel.anchors.leftMargin + panel.width) / (20 + panel.width)
-      color: Theme.bg
+      color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
       opacity: (panel.anchors.leftMargin + panel.width) / (20 + panel.width)
-      border.color: Theme.outline
+      border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
+      radius: M3.shapeExtraLarge
 
       MouseArea {
         anchors.fill: parent
         hoverEnabled: false
       }
       border.width: 1
+      clip: true
       Behavior on anchors.leftMargin { NumberAnimation { duration: 170; easing.type: Easing.OutExpo } }
       Behavior on scale { NumberAnimation { duration: 170; easing.type: Easing.OutExpo } }
 
@@ -657,15 +670,15 @@ Scope {
         Rectangle {
           width: 30
           height: 26
-          radius: Theme.rounding
+          radius: M3.shapeMedium
           readonly property bool backEnabled: root.navPos > 0
-          color: backMa.containsMouse ? Theme.fg : "transparent"
-          border.color: backEnabled ? Theme.outline : Theme.border
+          color: backMa.containsMouse ? M3.primary : "transparent"
+          border.color: M3.outlineVariant
           border.width: 1
           Text {
             anchors.centerIn: parent
             text: "<"
-            color: backMa.containsMouse ? Theme.bg : (parent.backEnabled ? Theme.fg : Theme.muted3)
+            color: backMa.containsMouse ? M3.primaryOn : (parent.backEnabled ? M3.surfaceOn : M3.surfaceVariantOn)
             font.family: root.fontFamily
             font.pixelSize: 13
             font.bold: true
@@ -682,15 +695,15 @@ Scope {
         Rectangle {
           width: 30
           height: 26
-          radius: Theme.rounding
+          radius: M3.shapeMedium
           readonly property bool fwdEnabled: root.navPos < root.navHistory.length - 1
-          color: fwdMa.containsMouse ? Theme.fg : "transparent"
-          border.color: fwdEnabled ? Theme.outline : Theme.border
+          color: fwdMa.containsMouse ? M3.primary : "transparent"
+          border.color: M3.outlineVariant
           border.width: 1
           Text {
             anchors.centerIn: parent
             text: ">"
-            color: fwdMa.containsMouse ? Theme.bg : (parent.fwdEnabled ? Theme.fg : Theme.muted3)
+            color: fwdMa.containsMouse ? M3.primaryOn : (parent.fwdEnabled ? M3.surfaceOn : M3.surfaceVariantOn)
             font.family: root.fontFamily
             font.pixelSize: 13
             font.bold: true
@@ -707,11 +720,11 @@ Scope {
         Rectangle {
           width: 30
           height: 26
-          radius: Theme.rounding
-          color: homeMa.containsMouse ? Theme.fg : "transparent"
-          border.color: Theme.outline
+          radius: M3.shapeMedium
+          color: homeMa.containsMouse ? M3.primary : "transparent"
+          border.color: M3.outlineVariant
           border.width: 1
-          QIcon { anchors.centerIn: parent; name: "home"; size: 16; color: homeMa.containsMouse ? Theme.bg : Theme.fg }
+          QIcon { anchors.centerIn: parent; name: "home"; size: 16; color: homeMa.containsMouse ? M3.primaryOn : M3.surfaceOn }
           MouseArea { id: homeMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.goHome() }
         }
       }
@@ -719,8 +732,8 @@ Scope {
       Rectangle {
         width: parent.width
         height: 22
-        color: root.editingDir ? Theme.fg : "transparent"
-        border.color: Theme.outline
+        color: root.editingDir ? M3.primary : "transparent"
+        border.color: M3.outlineVariant
         border.width: 1
 
         TextInput {
@@ -731,7 +744,7 @@ Scope {
           verticalAlignment: TextInput.AlignVCenter
           font.family: root.fontFamily
           font.pixelSize: 9
-          color: root.editingDir ? Theme.bg : Theme.fg
+          color: root.editingDir ? M3.primaryOn : M3.surfaceOn
           text: root.navDir
           readOnly: !root.editingDir
 
@@ -786,7 +799,7 @@ Scope {
           required property int index
           width: folderView.width
           height: root.browseRowH
-          color: root.browseSel === index ? Theme.fg : (folderMa.containsMouse ? Theme.hover : "transparent")
+          color: root.browseSel === index ? M3.primary : (folderMa.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
 
           RowLayout {
             anchors.fill: parent
@@ -800,13 +813,13 @@ Scope {
                 anchors.centerIn: parent
                 name: "folder"
                 size: 20
-                color: root.browseSel === index ? Theme.bg : Theme.fg
+                color: root.browseSel === index ? M3.primaryOn : M3.surfaceOn
               }
             }
             Text {
               Layout.fillWidth: true
               text: modelData.name
-              color: root.browseSel === index ? Theme.bg : Theme.fg
+              color: root.browseSel === index ? M3.primaryOn : M3.surfaceOn
               font.family: root.fontFamily
               font.pixelSize: 11
               elide: Text.ElideRight
@@ -827,7 +840,7 @@ Scope {
         visible: root.filterText !== "" && !root.editingDir
         width: parent.width
         text: "filter: " + root.filterText
-        color: Theme.fg
+        color: M3.surfaceOn
         opacity: 0.6
         font.family: root.fontFamily
         font.pixelSize: 10
@@ -984,9 +997,10 @@ Scope {
         Rectangle {
           anchors.fill: parent
           anchors.margins: 3
-          color: modelData.filePath === page.picker.selectedImage ? Theme.hover : "transparent"
-          border.width: gridMa.containsMouse ? 2 : (modelData.filePath === page.picker.selectedImage ? 2 : 0)
-          border.color: Theme.outline
+          radius: M3.shapeMedium
+          color: modelData.filePath === page.picker.selectedImage ? M3.overlay(M3.primary, 0.16) : (gridMa.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
+          border.width: gridMa.containsMouse || modelData.filePath === page.picker.selectedImage ? 2 : 0
+          border.color: modelData.filePath === page.picker.selectedImage ? M3.primary : M3.outline
         }
 
         QIcon {
@@ -1037,10 +1051,10 @@ Scope {
           gradient: Gradient {
             orientation: Gradient.Horizontal
             stops: [
-              GradientStop { position: 0.0; color: Qt.rgba(Theme.border.r, Theme.border.g, Theme.border.b, 0) },
-              GradientStop { position: 0.12; color: Theme.border },
-              GradientStop { position: 0.88; color: Theme.border },
-              GradientStop { position: 1.0; color: Qt.rgba(Theme.border.r, Theme.border.g, Theme.border.b, 0) }
+              GradientStop { position: 0.0; color: Qt.rgba(M3.outlineVariant.r, M3.outlineVariant.g, M3.outlineVariant.b, 0) },
+              GradientStop { position: 0.12; color: M3.outlineVariant },
+              GradientStop { position: 0.88; color: M3.outlineVariant },
+              GradientStop { position: 1.0; color: Qt.rgba(M3.outlineVariant.r, M3.outlineVariant.g, M3.outlineVariant.b, 0) }
             ]
           }
         }
@@ -1050,7 +1064,7 @@ Scope {
         visible: page.picker.imageArray.length === 0
         anchors.centerIn: parent
         text: page.picker.loadingDirs ? "loading..." : "no wallpapers in this folder"
-        color: Theme.muted
+        color: M3.surfaceVariantOn
         font.family: page.fontFamily
         font.pointSize: 11
       }

@@ -4,7 +4,7 @@ Item {
   id: root
 
   property string name: ""
-  property color color: Theme.fg
+  property color color: M3.surfaceOn
   property int size: 16
 
   implicitWidth: size

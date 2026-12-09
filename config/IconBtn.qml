@@ -1,30 +1,23 @@
 import QtQuick
 
-Rectangle {
+IconButton {
   id: root
 
-  property string icon: ""
-  property int iconSize: 16
   property bool bordered: false
 
-  signal clicked()
+  type: IconButton.Text
+  isRound: !bordered
+  radiusMorph: false
+  padding: 0
+  iconSize: Math.max(8, Math.min(width, height) - (bordered ? 6 : 4))
+  radius: bordered ? M3.shapeSmall : M3.shapeFull
+  defaultRadius: radius
+  inactiveOnColour: M3.surfaceOn
+  activeOnColour: M3.primaryOn
 
-  color: ma.containsMouse || ma.pressed ? Theme.fg : "transparent"
-  border.color: Theme.outline
   border.width: bordered ? 1 : 0
+  border.color: M3.outline
 
-  QIcon {
-    anchors.centerIn: parent
-    name: root.icon
-    size: root.iconSize
-    color: ma.containsMouse || ma.pressed ? Theme.bg : Theme.fg
-  }
-
-  MouseArea {
-    id: ma
-    anchors.fill: parent
-    hoverEnabled: true
-    cursorShape: Qt.PointingHandCursor
-    onClicked: root.clicked()
-  }
+  implicitWidth: 18
+  implicitHeight: 18
 }

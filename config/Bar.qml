@@ -41,14 +41,15 @@ Item {
     anchors.centerIn: parent
     implicitWidth: clockCenterRow.implicitWidth + 14
     implicitHeight: 22
-    color: clockCenterMa.containsMouse ? Theme.fg : "transparent"
+    radius: height / 2
+    color: clockCenterMa.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
     RowLayout {
       id: clockCenterRow
       anchors.centerIn: parent
       spacing: Theme.spacingS
       Text {
         id: clockCenterLabel
-        color: clockCenterMa.containsMouse ? Theme.bg : Theme.fg
+        color: M3.surfaceOn
         font.family: Theme.fontFamily
         font.pixelSize: 12
         property int notifCount: NotificationServer.meaningfulCount
@@ -71,7 +72,7 @@ Item {
         Layout.alignment: Qt.AlignVCenter
         radius: 3
         visible: clockCenterLabel.notifCount > 0
-        color: clockCenterMa.containsMouse ? Theme.bg : Theme.fg
+        color: M3.surfaceOn
       }
     }
     MouseArea {
@@ -120,8 +121,8 @@ Item {
       Layout.bottomMargin: 4
       implicitWidth: quickSettingsRow.implicitWidth + 14
       Behavior on implicitWidth { NumberAnimation { duration: Theme.animFast; easing.type: Theme.easingOut } }
-      radius: Theme.rounding
-      color: (root.qsHover && !root.menuOpen) ? Theme.fg : "transparent"
+      radius: height / 2
+      color: (root.qsHover && !root.menuOpen) ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
 
       Battery { id: bat }
 
@@ -130,12 +131,12 @@ Item {
         anchors.centerIn: parent
         spacing: Theme.spacingS
 
-        Item { Layout.preferredWidth: 18; Layout.preferredHeight: 18; QIcon { anchors.centerIn: parent; name: Audio.icon; size: 18; color: (root.qsHover && !root.menuOpen) ? Theme.bg : Theme.fg } }
-        Item { Layout.preferredWidth: 18; Layout.preferredHeight: 18; QIcon { anchors.centerIn: parent; name: Network.online ? Network.icon : "wifi-off"; size: 18; color: (root.qsHover && !root.menuOpen) ? Theme.bg : (Network.online ? Theme.fg : Theme.muted2) } }
+        Item { Layout.preferredWidth: 18; Layout.preferredHeight: 18; QIcon { anchors.centerIn: parent; name: Audio.icon; size: 18; color: M3.surfaceOn } }
+        Item { Layout.preferredWidth: 18; Layout.preferredHeight: 18; QIcon { anchors.centerIn: parent; name: Network.online ? Network.icon : "wifi-off"; size: 18; color: Network.online ? M3.surfaceOn : M3.surfaceVariantOn } }
         Item {
           Layout.preferredWidth: 18; Layout.preferredHeight: 18
           visible: bat.batName !== ""
-          QIcon { anchors.centerIn: parent; name: bat.batName; size: 18; color: (root.qsHover && !root.menuOpen) ? Theme.bg : Theme.fg }
+          QIcon { anchors.centerIn: parent; name: bat.batName; size: 18; color: M3.surfaceOn }
         }
       }
 
@@ -192,12 +193,13 @@ Item {
         property bool hovered: workspaceMa.containsMouse
         width: 20
         height: 20
-        color: modelData.urgent ? Theme.error : (modelData.active ? Theme.outline : (hovered ? Theme.borderStrong : "transparent"))
+        radius: M3.shapeSmall
+        color: modelData.urgent ? M3.errorContainer : (modelData.active ? M3.primary : (hovered ? M3.surfaceContainerHighest : "transparent"))
 
         Text {
           anchors.centerIn: parent
           text: modelData.index
-          color: modelData.urgent || modelData.active ? Theme.bg : (hovered ? Theme.fg : Theme.muted2)
+          color: modelData.urgent ? M3.errorContainerOn : (modelData.active ? M3.primaryOn : (hovered ? M3.surfaceOn : M3.surfaceVariantOn))
           font.pixelSize: 11
         }
 
@@ -220,7 +222,7 @@ Item {
   component MangoLayout: Text {
     id: layoutLabel
     text: "?"
-    color: Theme.fg
+    color: M3.surfaceOn
     font.pixelSize: 12
     visible: text !== "" && text !== "niri"
 
@@ -290,7 +292,7 @@ Item {
     Text {
       id: windowLabel
       text: root.appTitle
-      color: Theme.fg
+      color: M3.surfaceOn
       font.pixelSize: 12
       font.family: Theme.fontFamily
       elide: Text.ElideRight
@@ -300,7 +302,7 @@ Item {
 
   component Language: Text {
     id: langLabel
-    color: Theme.fg
+    color: M3.surfaceOn
     font.pixelSize: 12
 
     readonly property var layouts: NiriState.keyboardLayouts
@@ -533,7 +535,7 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             height: Math.min(parent.height, Math.max(2, Math.round(parent.height * ((root.levels[index] || 0) / 100))))
-            color: Theme.fg
+            color: M3.surfaceOn
           }
         }
       }
@@ -570,7 +572,7 @@ Item {
       onHeightChanged: rebuild()
       Component.onCompleted: rebuild()
       ShapePath {
-        strokeColor: Theme.fg
+        strokeColor: M3.surfaceOn
         strokeWidth: VisualizerState.thickness
         fillColor: "transparent"
         capStyle: ShapePath.RoundCap

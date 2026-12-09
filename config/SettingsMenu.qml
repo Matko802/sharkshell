@@ -260,15 +260,24 @@ Item {
               Layout.preferredWidth: 80
               Layout.preferredHeight: 28
               property bool active: root.activeTab === index
+              Rectangle {
+                anchors.fill: parent
+                anchors.margins: 2
+                radius: height / 2
+                color: parent.active ? M3.secondaryContainer : (tabArea.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
+                Behavior on color { CAnim {} }
+              }
               Text {
                 anchors.centerIn: parent
                 text: modelData.name
-                color: parent.active ? Theme.fg : Theme.muted2
+                color: parent.active ? M3.secondaryContainerOn : M3.surfaceVariantOn
                 font.family: root.fontFamily
                 font.pixelSize: 12
               }
               MouseArea {
+                id: tabArea
                 anchors.fill: parent
+                hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: root.activeTab = index
               }
@@ -311,8 +320,9 @@ Item {
                 Rectangle {
                   Layout.fillWidth: true
                   Layout.preferredHeight: 32
-                  color: root.hoverIdx === 0 ? Theme.bgAlt : "transparent"
-                  border.color: root.hoverIdx === 0 ? Theme.borderStrong : Theme.border
+                  color: root.hoverIdx === 0 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
+                  border.color: root.hoverIdx === 0 ? M3.outline : M3.outlineVariant
+                  radius: M3.shapeMedium
                   border.width: 1
                   MouseArea {
                     anchors.fill: parent
@@ -334,7 +344,7 @@ Item {
                         anchors.centerIn: parent
                         name: "wallpaper"
                         size: 18
-                        color: Theme.fg
+                        color: M3.surfaceOn
                       }
                     }
                     ColumnLayout {
@@ -345,7 +355,7 @@ Item {
                       spacing: 2
                       Text {
                         text: "Wallpaper"
-                        color: Theme.fg
+                        color: M3.surfaceOn
                         font.family: root.fontFamily
                         font.pixelSize: 12
                         font.weight: Font.DemiBold
@@ -357,8 +367,9 @@ Item {
                 Rectangle {
                   Layout.fillWidth: true
                   Layout.preferredHeight: 32
-                  color: root.hoverIdx === -9 ? Theme.bgAlt : "transparent"
-                  border.color: root.hoverIdx === -9 ? Theme.borderStrong : Theme.border
+                  color: root.hoverIdx === -9 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
+                  border.color: root.hoverIdx === -9 ? M3.outline : M3.outlineVariant
+                  radius: M3.shapeMedium
                   border.width: 1
                   MouseArea {
                     anchors.fill: parent
@@ -380,7 +391,7 @@ Item {
                         anchors.centerIn: parent
                         name: "wallpaper"
                         size: 18
-                        color: Theme.fg
+                        color: M3.surfaceOn
                       }
                     }
                     ColumnLayout {
@@ -391,7 +402,7 @@ Item {
                       spacing: 2
                       Text {
                         text: DynamicTheme.darkMode ? "Dark mode" : "Light mode"
-                        color: Theme.fg
+                        color: M3.surfaceOn
                         font.family: root.fontFamily
                         font.pixelSize: 12
                         font.weight: Font.DemiBold
@@ -451,7 +462,7 @@ Item {
 
                 Text {
                   text: "PROFILE"
-                  color: Theme.muted2
+                  color: M3.surfaceVariantOn
                   font.family: root.fontFamily
                   font.pixelSize: 9
                   font.letterSpacing: 2
@@ -461,7 +472,8 @@ Item {
                   Layout.fillWidth: true
                   Layout.preferredHeight: 48
                   color: "transparent"
-                  border.color: Theme.border
+                  border.color: M3.outlineVariant
+                  radius: M3.shapeMedium
                   border.width: 1
                   RowLayout {
                     anchors.fill: parent
@@ -473,8 +485,8 @@ Item {
                       Layout.preferredHeight: 36
                       radius: 18
                       clip: true
-    color: Theme.bg
-                      border.color: Theme.outline
+    color: M3.surfaceContainerHighest
+                      border.color: M3.outlineVariant
                       border.width: 1
                       Image {
                         anchors.fill: parent
@@ -488,7 +500,7 @@ Item {
                         anchors.centerIn: parent
                         visible: AvatarState.path === ""
                         text: "?"
-                        color: Theme.muted3
+                        color: M3.surfaceVariantOn
                         font.family: root.fontFamily
                         font.pixelSize: 16
                       }
@@ -502,7 +514,7 @@ Item {
                       Text {
                         Layout.fillWidth: true
                         text: AvatarState.path !== "" ? AvatarState.path.split("/").pop() : "No profile picture"
-                        color: Theme.fg
+                        color: M3.surfaceOn
                         font.family: root.fontFamily
                         font.pixelSize: 11
                         elide: Text.ElideMiddle
@@ -511,13 +523,13 @@ Item {
                     Rectangle {
                       Layout.preferredWidth: 60
                       Layout.preferredHeight: 26
-                      color: root.hoverIdx === -6 ? Theme.fg : "transparent"
-                      border.color: Theme.outline
+                      color: root.hoverIdx === -6 ? M3.primary : "transparent"
+                      border.color: M3.outlineVariant
                       border.width: 1
                       Text {
                         anchors.centerIn: parent
                         text: "Choose"
-                        color: root.hoverIdx === -6 ? Theme.bg : Theme.fg
+                        color: root.hoverIdx === -6 ? M3.primaryOn : M3.surfaceOn
                         font.family: root.fontFamily
                         font.pixelSize: 10
                       }
@@ -534,13 +546,13 @@ Item {
                       Layout.preferredWidth: 52
                       Layout.preferredHeight: 26
                       visible: AvatarState.path !== ""
-                      color: root.hoverIdx === -7 ? Theme.fg : "transparent"
-                      border.color: Theme.outline
+                      color: root.hoverIdx === -7 ? M3.primary : "transparent"
+                      border.color: M3.outlineVariant
                       border.width: 1
                       Text {
                         anchors.centerIn: parent
                         text: "Clear"
-                        color: root.hoverIdx === -7 ? Theme.bg : Theme.fg
+                        color: root.hoverIdx === -7 ? M3.primaryOn : M3.surfaceOn
                         font.family: root.fontFamily
                         font.pixelSize: 10
                       }
@@ -560,14 +572,15 @@ Item {
                   Layout.fillWidth: true
                   Layout.preferredHeight: 44
                   color: "transparent"
-                  border.color: Theme.border
+                  border.color: M3.outlineVariant
+                  radius: M3.shapeMedium
                   border.width: 1
                   RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: 12
                     anchors.rightMargin: 12
                     spacing: 10
-                    QIcon { name: "camera-photo"; size: 18; color: Theme.muted }
+                    QIcon { name: "camera-photo"; size: 18; color: M3.surfaceVariantOn }
                     ColumnLayout {
                       Layout.fillWidth: true
                       Layout.fillHeight: true
@@ -576,13 +589,13 @@ Item {
                       spacing: 2
                       Text {
                         text: "Avatar file"
-                        color: Theme.fg
+                        color: M3.surfaceOn
                         font.family: root.fontFamily
                         font.pixelSize: 11
                       }
                       Text {
                         text: AvatarState.path !== "" ? AvatarState.path : "No file selected"
-                        color: Theme.muted2
+                        color: M3.surfaceVariantOn
                         font.family: root.fontFamily
                         font.pixelSize: 9
                         elide: Text.ElideMiddle
@@ -607,12 +620,12 @@ Item {
                       Layout.alignment: Qt.AlignHCenter
                       name: "error"
                       size: 28
-                      color: Theme.muted2
+                      color: M3.surfaceVariantOn
                     }
                     Text {
                       Layout.alignment: Qt.AlignHCenter
                       text: "Install sharkvis or cava to use this feature"
-                      color: Theme.muted2
+                      color: M3.surfaceVariantOn
                       font.family: root.fontFamily
                       font.pixelSize: 12
                     }
@@ -623,10 +636,11 @@ Item {
                   Layout.fillWidth: true
                   Layout.preferredHeight: 32
                   visible: VisualizerState.visualizerAvailable
-                  color: root.selIdx === 0 ? Theme.fg
-                       : (root.hoverIdx === -10 ? Theme.bgAlt : "transparent")
-                  border.color: root.selIdx === 0 ? Theme.outline
-                       : (root.hoverIdx === -10 ? Theme.borderStrong : Theme.border)
+                  color: root.selIdx === 0 ? M3.primary
+                       : (root.hoverIdx === -10 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
+                  border.color: root.selIdx === 0 ? M3.primary
+                       : (root.hoverIdx === -10 ? M3.outline : M3.outlineVariant)
+                  radius: M3.shapeMedium
                   border.width: 1
                   MouseArea {
                     anchors.fill: parent
@@ -648,20 +662,20 @@ Item {
                         anchors.centerIn: parent
                         name: "equalizer"
                         size: 18
-                        color: root.selIdx === 0 ? Theme.bg : Theme.fg
+                        color: root.selIdx === 0 ? M3.primaryOn : M3.surfaceOn
                       }
                     }
                     Text {
                       Layout.fillWidth: true
                       text: "Mode"
-                      color: root.selIdx === 0 ? Theme.bg : Theme.fg
+                      color: root.selIdx === 0 ? M3.primaryOn : M3.surfaceOn
                       font.family: root.fontFamily
                       font.pixelSize: 12
                       font.weight: Font.DemiBold
                     }
                     Text {
                       text: VisualizerState.modeLabel()
-                      color: root.selIdx === 0 ? Theme.bg : Theme.muted
+                      color: root.selIdx === 0 ? M3.primaryOn : M3.surfaceVariantOn
                       font.family: root.fontFamily
                       font.pixelSize: 11
                     }
@@ -672,10 +686,11 @@ Item {
                   Layout.fillWidth: true
                   Layout.preferredHeight: 32
                   visible: VisualizerState.visualizerAvailable
-                  color: root.selIdx === 1 ? Theme.fg
-                       : (root.hoverIdx === -11 ? Theme.bgAlt : "transparent")
-                  border.color: root.selIdx === 1 ? Theme.outline
-                       : (root.hoverIdx === -11 ? Theme.borderStrong : Theme.border)
+                  color: root.selIdx === 1 ? M3.primary
+                       : (root.hoverIdx === -11 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
+                  border.color: root.selIdx === 1 ? M3.primary
+                       : (root.hoverIdx === -11 ? M3.outline : M3.outlineVariant)
+                  radius: M3.shapeMedium
                   border.width: 1
                   MouseArea {
                     anchors.fill: parent
@@ -697,20 +712,20 @@ Item {
                         anchors.centerIn: parent
                         name: "tune"
                         size: 18
-                        color: root.selIdx === 1 ? Theme.bg : Theme.fg
+                        color: root.selIdx === 1 ? M3.primaryOn : M3.surfaceOn
                       }
                     }
                     Text {
                       Layout.fillWidth: true
                       text: "Bars"
-                      color: root.selIdx === 1 ? Theme.bg : Theme.fg
+                      color: root.selIdx === 1 ? M3.primaryOn : M3.surfaceOn
                       font.family: root.fontFamily
                       font.pixelSize: 12
                       font.weight: Font.DemiBold
                     }
                     Text {
                       text: String(VisualizerState.bars)
-                      color: root.selIdx === 1 ? Theme.bg : Theme.muted
+                      color: root.selIdx === 1 ? M3.primaryOn : M3.surfaceVariantOn
                       font.family: root.fontFamily
                       font.pixelSize: 11
                     }
@@ -721,10 +736,11 @@ Item {
                   Layout.fillWidth: true
                   Layout.preferredHeight: 32
                   visible: VisualizerState.visualizerAvailable
-                  color: root.selIdx === 2 ? Theme.fg
-                       : (root.hoverIdx === -13 ? Theme.bgAlt : "transparent")
-                  border.color: root.selIdx === 2 ? Theme.outline
-                       : (root.hoverIdx === -13 ? Theme.borderStrong : Theme.border)
+                  color: root.selIdx === 2 ? M3.primary
+                       : (root.hoverIdx === -13 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
+                  border.color: root.selIdx === 2 ? M3.primary
+                       : (root.hoverIdx === -13 ? M3.outline : M3.outlineVariant)
+                  radius: M3.shapeMedium
                   border.width: 1
                   MouseArea {
                     anchors.fill: parent
@@ -746,13 +762,13 @@ Item {
                         anchors.centerIn: parent
                         name: "music"
                         size: 18
-                        color: root.selIdx === 2 ? Theme.bg : Theme.fg
+                        color: root.selIdx === 2 ? M3.primaryOn : M3.surfaceOn
                       }
                     }
                     Text {
                       Layout.fillWidth: true
                       text: "Show in top bar"
-                      color: root.selIdx === 2 ? Theme.bg : Theme.fg
+                      color: root.selIdx === 2 ? M3.primaryOn : M3.surfaceOn
                       font.family: root.fontFamily
                       font.pixelSize: 12
                       font.weight: Font.DemiBold
@@ -771,10 +787,11 @@ Item {
                   Layout.fillWidth: true
                   Layout.preferredHeight: 32
                   visible: VisualizerState.visualizerAvailable
-                  color: root.selIdx === 3 ? Theme.fg
-                       : (root.hoverIdx === -14 ? Theme.bgAlt : "transparent")
-                  border.color: root.selIdx === 3 ? Theme.outline
-                       : (root.hoverIdx === -14 ? Theme.borderStrong : Theme.border)
+                  color: root.selIdx === 3 ? M3.primary
+                       : (root.hoverIdx === -14 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
+                  border.color: root.selIdx === 3 ? M3.primary
+                       : (root.hoverIdx === -14 ? M3.outline : M3.outlineVariant)
+                  radius: M3.shapeMedium
                   border.width: 1
                   MouseArea {
                     anchors.fill: parent
@@ -796,20 +813,20 @@ Item {
                         anchors.centerIn: parent
                         name: "chart-bar"
                         size: 18
-                        color: root.selIdx === 3 ? Theme.bg : Theme.fg
+                        color: root.selIdx === 3 ? M3.primaryOn : M3.surfaceOn
                       }
                     }
                     Text {
                       Layout.fillWidth: true
                       text: "Bar thickness"
-                      color: root.selIdx === 3 ? Theme.bg : Theme.fg
+                      color: root.selIdx === 3 ? M3.primaryOn : M3.surfaceOn
                       font.family: root.fontFamily
                       font.pixelSize: 12
                       font.weight: Font.DemiBold
                     }
                     Text {
                       text: VisualizerState.thickness + "px"
-                      color: root.selIdx === 3 ? Theme.bg : Theme.muted
+                      color: root.selIdx === 3 ? M3.primaryOn : M3.surfaceVariantOn
                       font.family: root.fontFamily
                       font.pixelSize: 11
                     }
@@ -820,10 +837,11 @@ Item {
                   Layout.fillWidth: true
                   Layout.preferredHeight: 32
                   visible: VisualizerState.visualizerAvailable
-                  color: root.selIdx === 4 ? Theme.fg
-                       : (root.hoverIdx === -15 ? Theme.bgAlt : "transparent")
-                  border.color: root.selIdx === 4 ? Theme.outline
-                       : (root.hoverIdx === -15 ? Theme.borderStrong : Theme.border)
+                  color: root.selIdx === 4 ? M3.primary
+                       : (root.hoverIdx === -15 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
+                  border.color: root.selIdx === 4 ? M3.primary
+                       : (root.hoverIdx === -15 ? M3.outline : M3.outlineVariant)
+                  radius: M3.shapeMedium
                   border.width: 1
                   MouseArea {
                     anchors.fill: parent
@@ -845,20 +863,20 @@ Item {
                         anchors.centerIn: parent
                         name: "tune"
                         size: 18
-                        color: root.selIdx === 4 ? Theme.bg : Theme.fg
+                        color: root.selIdx === 4 ? M3.primaryOn : M3.surfaceOn
                       }
                     }
                     Text {
                       Layout.fillWidth: true
                       text: "Frame rate"
-                      color: root.selIdx === 4 ? Theme.bg : Theme.fg
+                      color: root.selIdx === 4 ? M3.primaryOn : M3.surfaceOn
                       font.family: root.fontFamily
                       font.pixelSize: 12
                       font.weight: Font.DemiBold
                     }
                     Text {
                       text: VisualizerState.fpsLabel()
-                      color: root.selIdx === 4 ? Theme.bg : Theme.muted
+                      color: root.selIdx === 4 ? M3.primaryOn : M3.surfaceVariantOn
                       font.family: root.fontFamily
                       font.pixelSize: 11
                     }
@@ -869,10 +887,11 @@ Item {
                   Layout.fillWidth: true
                   Layout.preferredHeight: 32
                   visible: VisualizerState.visualizerAvailable
-                  color: root.selIdx === 5 ? Theme.fg
-                       : (root.hoverIdx === -16 ? Theme.bgAlt : "transparent")
-                  border.color: root.selIdx === 5 ? Theme.outline
-                       : (root.hoverIdx === -16 ? Theme.borderStrong : Theme.border)
+                  color: root.selIdx === 5 ? M3.primary
+                       : (root.hoverIdx === -16 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
+                  border.color: root.selIdx === 5 ? M3.primary
+                       : (root.hoverIdx === -16 ? M3.outline : M3.outlineVariant)
+                  radius: M3.shapeMedium
                   border.width: 1
                   MouseArea {
                     anchors.fill: parent
@@ -894,20 +913,20 @@ Item {
                         anchors.centerIn: parent
                         name: "waves"
                         size: 18
-                        color: root.selIdx === 5 ? Theme.bg : Theme.fg
+                        color: root.selIdx === 5 ? M3.primaryOn : M3.surfaceOn
                       }
                     }
                     Text {
                       Layout.fillWidth: true
                       text: "Wave stabilizer"
-                      color: root.selIdx === 5 ? Theme.bg : Theme.fg
+                      color: root.selIdx === 5 ? M3.primaryOn : M3.surfaceOn
                       font.family: root.fontFamily
                       font.pixelSize: 12
                       font.weight: Font.DemiBold
                     }
                     Text {
                       text: VisualizerState.waveSmoothLabel()
-                      color: root.selIdx === 5 ? Theme.bg : Theme.muted
+                      color: root.selIdx === 5 ? M3.primaryOn : M3.surfaceVariantOn
                       font.family: root.fontFamily
                       font.pixelSize: 11
                     }
@@ -917,10 +936,11 @@ Item {
                   Layout.fillWidth: true
                   Layout.preferredHeight: 32
                   visible: VisualizerState.visualizerAvailable
-                  color: root.selIdx === 6 ? Theme.fg
-                       : (root.hoverIdx === -17 ? Theme.bgAlt : "transparent")
-                  border.color: root.selIdx === 6 ? Theme.outline
-                       : (root.hoverIdx === -17 ? Theme.borderStrong : Theme.border)
+                  color: root.selIdx === 6 ? M3.primary
+                       : (root.hoverIdx === -17 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
+                  border.color: root.selIdx === 6 ? M3.primary
+                       : (root.hoverIdx === -17 ? M3.outline : M3.outlineVariant)
+                  radius: M3.shapeMedium
                   border.width: 1
                   MouseArea {
                     anchors.fill: parent
@@ -942,20 +962,20 @@ Item {
                         anchors.centerIn: parent
                         name: "tune"
                         size: 18
-                        color: root.selIdx === 6 ? Theme.bg : Theme.fg
+                        color: root.selIdx === 6 ? M3.primaryOn : M3.surfaceOn
                       }
                     }
                     Text {
                       Layout.fillWidth: true
                       text: "Width"
-                      color: root.selIdx === 6 ? Theme.bg : Theme.fg
+                      color: root.selIdx === 6 ? M3.primaryOn : M3.surfaceOn
                       font.family: root.fontFamily
                       font.pixelSize: 12
                       font.weight: Font.DemiBold
                     }
                     Text {
                       text: VisualizerState.widthLabel()
-                      color: root.selIdx === 6 ? Theme.bg : Theme.muted
+                      color: root.selIdx === 6 ? M3.primaryOn : M3.surfaceVariantOn
                       font.family: root.fontFamily
                       font.pixelSize: 11
                     }
@@ -970,7 +990,7 @@ Item {
 
                 Text {
                   text: "POWER PROFILE"
-                  color: Theme.muted2
+                  color: M3.surfaceVariantOn
                   font.family: root.fontFamily
                   font.pixelSize: 9
                   font.letterSpacing: 2
@@ -985,8 +1005,8 @@ Item {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 44
                     opacity: available ? 1 : 0.4
-                    color: PerfMode.mode === modelData ? Theme.fg : (perfMa.containsMouse && available ? Theme.bgAlt : "transparent")
-                    border.color: PerfMode.mode === modelData ? Theme.outline : (perfMa.containsMouse && available ? Theme.borderStrong : Theme.border)
+                    color: PerfMode.mode === modelData ? M3.primary : (perfMa.containsMouse && available ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
+                    border.color: PerfMode.mode === modelData ? M3.primary : (perfMa.containsMouse && available ? M3.outline : M3.outlineVariant)
                     border.width: 1
                     RowLayout {
                       anchors.fill: parent
@@ -996,13 +1016,13 @@ Item {
                       QIcon {
                         name: PerfMode.modeIcons[index]
                         size: 18
-                        color: PerfMode.mode === modelData ? Theme.bg : Theme.fg
+                        color: PerfMode.mode === modelData ? M3.primaryOn : M3.surfaceOn
                       }
                       Text {
                         Layout.fillWidth: true
                         Layout.alignment: Qt.AlignVCenter
                         text: PerfMode.modeNames[index]
-                        color: PerfMode.mode === modelData ? Theme.bg : Theme.fg
+                        color: PerfMode.mode === modelData ? M3.primaryOn : M3.surfaceOn
                         font.family: root.fontFamily
                         font.pixelSize: 12
                         font.weight: Font.DemiBold
@@ -1022,13 +1042,14 @@ Item {
                   visible: PerfMode.degraded
                   Layout.fillWidth: true
                   Layout.preferredHeight: 32
-                  color: Theme.error
-                  border.color: Theme.error
+                  color: M3.error
+                  border.color: M3.error
+                  radius: M3.shapeMedium
                   border.width: 1
                   Text {
                     anchors.centerIn: parent
                     text: "System reports degraded performance"
-                    color: Theme.bg
+                    color: M3.errorOn
                     font.family: root.fontFamily
                     font.pixelSize: 11
                   }
@@ -1087,28 +1108,28 @@ Item {
                     Rectangle {
                       Layout.fillWidth: true
                       Layout.preferredHeight: 44
-                      color: root.hoverIdx === -30 - rowIdx ? Theme.hover : "transparent"
-                      border.color: root.hoverIdx === -30 - rowIdx ? Theme.borderStrong : Theme.border
+                      color: root.hoverIdx === -30 - rowIdx ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
+                      border.color: root.hoverIdx === -30 - rowIdx ? M3.outline : M3.outlineVariant
                       border.width: 1
                       RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 12
                         anchors.rightMargin: 64
                         spacing: 10
-                        QIcon { name: modelData.icon; size: 18; color: Theme.muted }
+                        QIcon { name: modelData.icon; size: 18; color: M3.surfaceVariantOn }
                         ColumnLayout {
                           Layout.fillWidth: true
                           Layout.alignment: Qt.AlignVCenter
                           spacing: 2
                           Text {
                             text: modelData.label
-                            color: Theme.fg
+                            color: M3.surfaceOn
                             font.family: root.fontFamily
                             font.pixelSize: 11
                           }
                           Text {
                             text: modelData.current
-                            color: Theme.muted2
+                            color: M3.surfaceVariantOn
                             font.family: root.fontFamily
                             font.pixelSize: 9
                             elide: Text.ElideRight
@@ -1122,13 +1143,13 @@ Item {
                         height: 22
                         Rectangle {
                           anchors.fill: parent
-                          color: root.hoverIdx === -30 - rowIdx ? Theme.fg : "transparent"
-                          border.color: Theme.outline
+                          color: root.hoverIdx === -30 - rowIdx ? M3.primary : "transparent"
+                          border.color: M3.outlineVariant
                           border.width: 1
                           Text {
                             anchors.centerIn: parent
                             text: root.expandedApp === rowIdx ? "Hide" : "Change"
-                            color: root.hoverIdx === -30 - rowIdx ? Theme.bg : Theme.fg
+                            color: root.hoverIdx === -30 - rowIdx ? M3.primaryOn : M3.surfaceOn
                             font.family: root.fontFamily
                             font.pixelSize: 10
                           }
@@ -1155,8 +1176,8 @@ Item {
                           required property int index
                           Layout.fillWidth: true
                           Layout.preferredHeight: 30
-                          color: root.hoverIdx === -40 - index ? Theme.hover : (DefaultApps.currentIdOf(rowCat) === modelData.id ? Theme.bgAlt : "transparent")
-                          border.color: root.hoverIdx === -40 - index ? Theme.borderStrong : Theme.border
+                          color: root.hoverIdx === -40 - index ? M3.overlay(M3.surfaceOn, 0.08) : (DefaultApps.currentIdOf(rowCat) === modelData.id ? M3.surfaceContainerHighest : "transparent")
+                          border.color: root.hoverIdx === -40 - index ? M3.outline : M3.outlineVariant
                           border.width: 1
                           RowLayout {
                             anchors.fill: parent
@@ -1166,13 +1187,13 @@ Item {
                             QIcon {
                               name: "check"
                               size: 14
-                              color: Theme.fg
+                              color: M3.surfaceOn
                               visible: DefaultApps.currentIdOf(rowCat) === modelData.id
                             }
                             Text {
                               Layout.fillWidth: true
                               text: modelData.name
-                              color: Theme.fg
+                              color: M3.surfaceOn
                               font.family: root.fontFamily
                               font.pixelSize: 11
                               elide: Text.ElideRight
@@ -1192,7 +1213,7 @@ Item {
                         visible: DefaultApps.optsFor(rowCat).length === 0
                         Layout.fillWidth: true
                         text: "None installed"
-                        color: Theme.muted2
+                        color: M3.surfaceVariantOn
                         font.family: root.fontFamily
                         font.pixelSize: 10
                       }
@@ -1210,7 +1231,8 @@ Item {
                   Layout.fillWidth: true
                   Layout.preferredHeight: infoCol.implicitHeight
                   color: "transparent"
-                  border.color: Theme.border
+                  border.color: M3.outlineVariant
+                  radius: M3.shapeMedium
                   border.width: 1
 
                   ColumnLayout {
@@ -1246,14 +1268,14 @@ Item {
 
                         Text {
                           text: "SharkShell"
-                          color: Theme.fg
+                          color: M3.surfaceOn
                           font.family: root.fontFamily
                           font.pixelSize: 20
                           font.bold: true
                         }
                         Text {
                           text: "v" + shellVersion
-                          color: Theme.muted
+                          color: M3.surfaceVariantOn
                           font.family: root.fontFamily
                           font.pixelSize: 11
                         }
@@ -1265,7 +1287,7 @@ Item {
                       Layout.leftMargin: 12
                       Layout.rightMargin: 12
                       Layout.preferredHeight: root.snap(1)
-                      color: Theme.border
+                      color: M3.outlineVariant
                     }
 
                     Repeater {
@@ -1287,7 +1309,7 @@ Item {
                             spacing: 10
                             Text {
                               text: modelData.label
-                              color: Theme.fg
+                              color: M3.surfaceOn
                               font.family: root.fontFamily
                               font.pixelSize: 9
                               font.letterSpacing: 2
@@ -1296,7 +1318,7 @@ Item {
                             Text {
                               Layout.fillWidth: true
                               text: modelData.value
-                              color: Theme.fg
+                              color: M3.surfaceOn
                               font.family: root.fontFamily
                               font.pixelSize: 11
                               elide: Text.ElideRight
@@ -1311,7 +1333,7 @@ Item {
                           Layout.leftMargin: 12
                           Layout.rightMargin: 12
                           Layout.preferredHeight: index < root.infoRows.length - 1 ? root.snap(1) : 0
-                          color: Theme.border
+                          color: M3.outlineVariant
                         }
                       }
                     }
@@ -1374,10 +1396,10 @@ Item {
       Rectangle {
         anchors.fill: parent
         visible: !modelData.header
-        color: root.selIdx === index ? Theme.fg
-             : (root.hoverIdx === index ? Theme.bgAlt : "transparent")
-        border.color: root.selIdx === index ? Theme.outline
-             : (modelData.def ? Theme.fg : (root.hoverIdx === index ? Theme.borderStrong : Theme.border))
+        color: root.selIdx === index ? M3.primary
+             : (root.hoverIdx === index ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
+        border.color: root.selIdx === index ? M3.primary
+             : (modelData.def ? M3.outline : (root.hoverIdx === index ? M3.outline : M3.outlineVariant))
         border.width: 1
         opacity: modelData.header ? 0 : 1
       }
@@ -1403,7 +1425,7 @@ Item {
             anchors.centerIn: parent
             name: modelData.type === "source" ? "mic" : "audio-volume-high"
             size: 18
-            color: root.selIdx === index ? Theme.bg : Theme.fg
+            color: root.selIdx === index ? M3.primaryOn : M3.surfaceOn
           }
         }
         ColumnLayout {
@@ -1415,7 +1437,7 @@ Item {
           Text {
             Layout.fillWidth: true
             text: modelData.desc || ""
-            color: root.selIdx === index ? Theme.bg : Theme.fg
+            color: root.selIdx === index ? M3.primaryOn : M3.surfaceOn
             font.family: root.fontFamily
             font.pixelSize: 12
             elide: Text.ElideRight
@@ -1428,7 +1450,7 @@ Item {
         anchors.leftMargin: 2
         anchors.verticalCenter: parent.verticalCenter
         text: modelData.label || ""
-        color: Theme.muted2
+        color: M3.surfaceVariantOn
         font.family: root.fontFamily
         font.pixelSize: 9
         font.letterSpacing: 2
@@ -1450,7 +1472,7 @@ Item {
     Layout.fillWidth: true
     Layout.preferredHeight: 32
     color: "transparent"
-    border.color: Theme.border
+    border.color: M3.outlineVariant
     border.width: 1
 
     RowLayout {
@@ -1466,13 +1488,13 @@ Item {
           anchors.centerIn: parent
           name: root.icon
           size: 18
-          color: Theme.fg
+          color: M3.surfaceOn
         }
       }
 
       Text {
         text: root.label
-        color: Theme.fg
+        color: M3.surfaceOn
         font.family: Theme.fontFamily
         font.pixelSize: 12
         font.weight: Font.DemiBold
@@ -1486,7 +1508,7 @@ Item {
 
       Text {
         text: root.text
-        color: Theme.muted
+        color: M3.surfaceVariantOn
         font.family: Theme.fontFamily
         font.pixelSize: 11
         Layout.preferredWidth: 40
@@ -1498,12 +1520,13 @@ Item {
         Layout.preferredHeight: 24
         Rectangle {
           anchors.fill: parent
-          color: resetMa.containsPress ? Theme.muted : "transparent"
+          radius: M3.shapeFull
+          color: resetMa.containsPress ? M3.primary : (resetMa.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
         }
         Text {
           anchors.centerIn: parent
           text: "reset"
-          color: resetMa.containsPress ? Theme.bg : (resetMa.containsMouse ? Theme.fg : Theme.muted)
+          color: resetMa.containsPress ? M3.primaryOn : (resetMa.containsMouse ? M3.surfaceOn : M3.surfaceVariantOn)
           font.family: Theme.fontFamily
           font.pixelSize: 10
         }

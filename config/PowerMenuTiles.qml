@@ -24,8 +24,9 @@ Rectangle {
 
   width: root.entries.length * root.tile + Math.max(0, root.entries.length - 1) * root.tileSpacing + 32
   height: root.tile + 32
-  color: Theme.bg
-  border.color: Theme.outline
+  radius: M3.shapeExtraLarge
+  color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
+  border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
   border.width: 1
 
   onOpenChanged: {
@@ -94,9 +95,10 @@ Rectangle {
         readonly property bool isSel: root.selIdx === index
         readonly property bool isHover: root.hoverIdx === index
         readonly property bool active: isSel || isHover
-        color: active ? Theme.outline : Theme.bg
-        border.color: Theme.outline
+        color: active ? M3.secondaryContainer : M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
+        border.color: active ? M3.primary : M3.overlay(M3.outlineVariant, 0.4 * Theme.surfaceAlpha)
         border.width: 1
+        radius: M3.shapeLarge
 
         Column {
           anchors.centerIn: parent
@@ -106,13 +108,13 @@ Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter
             name: modelData.icon
             size: 34
-            color: parent.parent.active ? Theme.bg : Theme.fg
+            color: parent.parent.active ? M3.secondaryContainerOn : M3.surfaceOn
           }
 
           Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text: modelData.name
-            color: parent.parent.active ? Theme.bg : Theme.fg
+            color: parent.parent.active ? M3.secondaryContainerOn : M3.surfaceOn
             font.family: root.fontFamily
             font.pixelSize: 10
             font.letterSpacing: 2

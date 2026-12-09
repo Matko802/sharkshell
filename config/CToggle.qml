@@ -1,47 +1,180 @@
 import QtQuick
-import QtQuick.Window
+import QtQuick.Shapes
 
-Rectangle {
+Item {
   id: root
 
   property bool checked: false
   signal toggled(bool checked)
 
-  readonly property real dpr: {
-    const w = Window.window
-    if (w && w.devicePixelRatio > 0) return w.devicePixelRatio
-    return Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1
-  }
-  readonly property int insetPx: Math.max(1, Math.round(2 * dpr))
-  readonly property int knobPx: Math.max(2, Math.round(root.height * dpr) - 2 * insetPx)
-
-  implicitWidth: 32
-  implicitHeight: 16
-  color: checked ? Theme.fg : Theme.bg
-
-  Behavior on color {
-    ColorAnimation {
-      duration: 120
-    }
-  }
+  implicitWidth: track.implicitWidth
+  implicitHeight: track.implicitHeight
 
   Rectangle {
-    width: root.knobPx / root.dpr
-    height: root.knobPx / root.dpr
-    x: (root.checked ? Math.round(root.width * root.dpr) - root.knobPx - root.insetPx : root.insetPx) / root.dpr
-    y: root.insetPx / root.dpr
-    color: root.checked ? Theme.bg : Theme.fg
+    id: track
 
-    Behavior on x {
-      NumberAnimation {
-        duration: 120
+    implicitWidth: implicitHeight * 1.7
+    implicitHeight: M3.bodyMedium + M3.paddingSmall * 2
+    radius: M3.shapeFull
+    color: {
+      if (!root.enabled)
+        return root.checked ? M3.alpha(M3.surfaceOn, 0.12) : M3.alpha(M3.surfaceContainerHighest, 0.38)
+      return root.checked ? M3.primary : M3.surfaceContainerHighest
+    }
+
+    Behavior on color {
+      CAnim {}
+    }
+
+    Rectangle {
+      id: handle
+
+      readonly property real nonAnimWidth: mouse.pressed ? implicitHeight * 1.2 : implicitHeight
+
+      radius: M3.shapeFull
+      color: {
+        if (!root.enabled)
+          return root.checked ? M3.surface : M3.alpha(M3.surfaceOn, 0.12)
+        return root.checked ? M3.primaryOn : M3.outline
+      }
+
+      x: root.checked ? parent.implicitWidth - nonAnimWidth - M3.paddingExtraSmall / 2 : M3.paddingExtraSmall / 2
+      implicitWidth: nonAnimWidth
+      implicitHeight: parent.implicitHeight - M3.paddingExtraSmall
+      anchors.verticalCenter: parent.verticalCenter
+
+      Behavior on color {
+        CAnim {}
+      }
+
+      Rectangle {
+        anchors.fill: parent
+        radius: parent.radius
+        color: root.checked ? M3.primary : M3.surfaceOn
+        opacity: mouse.pressed ? 0.1 : mouse.containsMouse ? 0.08 : 0
+
+        Behavior on opacity {
+          Anim {
+            type: Anim.DefaultEffects
+          }
+        }
+      }
+
+      Shape {
+        id: icon
+
+        property point start1: {
+          if (mouse.pressed)
+            return Qt.point(width * 0.2, height / 2)
+          if (root.checked)
+            return Qt.point(width * 0.15, height / 2)
+          return Qt.point(width * 0.15, height * 0.15)
+        }
+        property point end1: {
+          if (mouse.pressed) {
+            if (root.checked)
+              return Qt.point(width * 0.4, height / 2)
+            return Qt.point(width * 0.8, height / 2)
+          }
+          if (root.checked)
+            return Qt.point(width * 0.4, height * 0.7)
+          return Qt.point(width * 0.85, height * 0.85)
+        }
+        property point start2: {
+          if (mouse.pressed) {
+            if (root.checked)
+              return Qt.point(width * 0.4, height / 2)
+            return Qt.point(width * 0.2, height / 2)
+          }
+          if (root.checked)
+            return Qt.point(width * 0.4, height * 0.7)
+          return Qt.point(width * 0.15, height * 0.85)
+        }
+        property point end2: {
+          if (mouse.pressed)
+            return Qt.point(width * 0.8, height / 2)
+          if (root.checked)
+            return Qt.point(width * 0.85, height * 0.2)
+          return Qt.point(width * 0.85, height * 0.15)
+        }
+
+        anchors.centerIn: parent
+        width: height
+        height: parent.implicitHeight - M3.paddingMedium
+        preferredRendererType: Shape.CurveRenderer
+        asynchronous: true
+
+        ShapePath {
+          strokeWidth: M3.bodyLarge * 0.15
+          strokeColor: {
+            if (!root.enabled)
+              return root.checked ? M3.outline : M3.surfaceContainer
+            return root.checked ? M3.primary : M3.surfaceContainerHighest
+          }
+          fillColor: "transparent"
+          capStyle: ShapePath.RoundCap
+
+          startX: icon.start1.x
+          startY: icon.start1.y
+
+          PathLine {
+            x: icon.end1.x
+            y: icon.end1.y
+          }
+          PathMove {
+            x: icon.start2.x
+            y: icon.start2.y
+          }
+          PathLine {
+            x: icon.end2.x
+            y: icon.end2.y
+          }
+
+          Behavior on strokeColor {
+            CAnim {}
+          }
+        }
+
+        Behavior on start1 {
+          PropAnim {}
+        }
+        Behavior on end1 {
+          PropAnim {}
+        }
+        Behavior on start2 {
+          PropAnim {}
+        }
+        Behavior on end2 {
+          PropAnim {}
+        }
+      }
+
+      Behavior on x {
+        Anim {
+          type: Anim.FastSpatial
+        }
+      }
+
+      Behavior on implicitWidth {
+        Anim {
+          type: Anim.FastSpatial
+        }
       }
     }
   }
 
   MouseArea {
+    id: mouse
+
     anchors.fill: parent
+    hoverEnabled: true
     cursorShape: Qt.PointingHandCursor
     onClicked: root.toggled(!root.checked)
+  }
+
+  component PropAnim: PropertyAnimation {
+    duration: M3.motionExpressiveFastSpatial
+    easing.type: Easing.BezierSpline
+    easing.bezierCurve: M3.expressiveFastSpatial
   }
 }

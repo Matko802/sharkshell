@@ -81,8 +81,14 @@ ShellRoot {
         mask: Region { item: barWindow.menuOpen ? inputFull : (root.barShown ? barBg : null) }
         BackgroundEffect.blurRegion: Region {
           Region { item: blurTracker }
-          Region { item: TransparencyState.transparent && controlCard.shown ? controlCard.blurItem : null }
-          Region { item: TransparencyState.transparent && menuBox.shown ? menuBox.blurItem : null }
+          Region {
+            item: TransparencyState.transparent && controlCard.shown ? controlCard.blurItem : null
+            radius: controlCard.blurItem ? controlCard.blurItem.radius : 0
+          }
+          Region {
+            item: TransparencyState.transparent && menuBox.shown ? menuBox.blurItem : null
+            radius: menuBox.blurItem ? menuBox.blurItem.radius : 0
+          }
         }
         Item {
           id: inputFull
@@ -117,7 +123,7 @@ ShellRoot {
           anchors.left: parent.left
           anchors.right: parent.right
           height: Theme.barHeight
-          color: Theme.bg
+          color: M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
           opacity: root.barShown ? 1 : 0
           visible: opacity > 0.01
           Bar { anchors.fill: parent }
@@ -344,7 +350,10 @@ ShellRoot {
       exclusionMode: ExclusionMode.Ignore
       color: "transparent"
       WlrLayershell.namespace: "quickshell-modal"
-      BackgroundEffect.blurRegion: Region { item: TransparencyState.transparent ? panel : null }
+      BackgroundEffect.blurRegion: Region {
+        item: TransparencyState.transparent ? panel : null
+        radius: tiles.radius
+      }
       WlrLayershell.layer: WlrLayer.Overlay
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
       visible: (PowerState.open || PowerState.closePending) && !LockState.locked
@@ -412,7 +421,7 @@ ShellRoot {
     anchors.left: true
     anchors.right: true
     exclusionMode: ExclusionMode.Ignore
-    color: Theme.bg
+    color: M3.surface
     WlrLayershell.namespace: "quickshell-wallpaper"
     WlrLayershell.layer: WlrLayer.Background
 
@@ -507,7 +516,10 @@ ShellRoot {
       exclusionMode: ExclusionMode.Ignore
       color: "transparent"
       WlrLayershell.namespace: "quickshell-polkit"
-      BackgroundEffect.blurRegion: Region { item: TransparencyState.transparent && dialogWindow.visible ? card : null }
+      BackgroundEffect.blurRegion: Region {
+        item: TransparencyState.transparent && dialogWindow.visible ? card : null
+        radius: card.radius
+      }
       WlrLayershell.layer: WlrLayer.Overlay
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
       visible: root.flow !== null && !LockState.locked
@@ -527,9 +539,10 @@ ShellRoot {
         anchors.centerIn: parent
         width: 380
         height: column.implicitHeight + 32
-        color: Theme.bg
-        border.color: Theme.outline
+        color: M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
+        border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
         border.width: 1
+        radius: M3.shapeExtraLarge
         focus: true
 
         Keys.onEscapePressed: root.cancel()
@@ -562,14 +575,14 @@ ShellRoot {
                 anchors.centerIn: parent
                 name: "lock"
                 size: 22
-                color: Theme.fg
+                color: M3.surfaceOn
               }
             }
 
             Text {
               Layout.fillWidth: true
               text: "Authentication Required"
-              color: Theme.fg
+              color: M3.surfaceOn
               font.family: Theme.fontFamily
               font.pixelSize: 13
               font.letterSpacing: 1
@@ -579,7 +592,7 @@ ShellRoot {
           Text {
             Layout.fillWidth: true
             text: root.flow?.message ?? ""
-            color: Theme.fg
+            color: M3.surfaceOn
             font.family: Theme.fontFamily
             font.pixelSize: 12
             wrapMode: Text.Wrap
@@ -589,7 +602,7 @@ ShellRoot {
             Layout.fillWidth: true
             visible: text.length > 0
             text: root.flow?.supplementaryMessage ?? ""
-            color: (root.flow?.supplementaryIsError ?? false) ? Theme.error : Theme.muted
+            color: (root.flow?.supplementaryIsError ?? false) ? M3.error : M3.surfaceVariantOn
             font.family: Theme.fontFamily
             font.pixelSize: 11
             wrapMode: Text.Wrap
@@ -603,33 +616,14 @@ ShellRoot {
             Repeater {
               model: root.flow ? root.flow.identities : []
 
-              delegate: Rectangle {
-                id: identityButton
-
+              delegate: TextButton {
                 required property var modelData
 
-                implicitWidth: identityLabel.implicitWidth + 16
-                implicitHeight: 24
-                color: root.flow && root.flow.selectedIdentity === identityButton.modelData ? Theme.outline : "transparent"
-                border.color: Theme.outline
-                border.width: 1
-
-                Text {
-                  id: identityLabel
-                  anchors.centerIn: parent
-                  text: identityButton.modelData.displayName
-                  color: root.flow && root.flow.selectedIdentity === identityButton.modelData ? Theme.bg : Theme.fg
-                  font.family: Theme.fontFamily
-                  font.pixelSize: 11
-                }
-
-                MouseArea {
-                  anchors.fill: parent
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: {
-                    if (root.flow)
-                      root.flow.selectedIdentity = identityButton.modelData
-                  }
+                text: modelData.displayName
+                type: root.flow && root.flow.selectedIdentity === modelData ? TextButton.Filled : TextButton.Text
+                onClicked: {
+                  if (root.flow)
+                    root.flow.selectedIdentity = modelData
                 }
               }
             }
@@ -641,9 +635,10 @@ ShellRoot {
             Layout.fillWidth: true
             Layout.preferredHeight: 32
             visible: root.flow?.isResponseRequired ?? false
-            color: "transparent"
-            border.color: password.activeFocus ? Theme.fg : Theme.outline
-            border.width: 1
+            color: M3.surfaceContainerHighest
+            border.color: password.activeFocus ? M3.primary : M3.outline
+            border.width: password.activeFocus ? 2 : 1
+            radius: M3.shapeSmall
 
             TextInput {
               id: password
@@ -652,12 +647,12 @@ ShellRoot {
               anchors.leftMargin: 8
               anchors.rightMargin: 8
               verticalAlignment: TextInput.AlignVCenter
-              color: Theme.fg
+              color: M3.surfaceOn
               font.family: Theme.fontFamily
               font.pixelSize: 13
               echoMode: (root.flow?.responseVisible ?? false) ? TextInput.Normal : TextInput.Password
-              selectionColor: Theme.outline
-              selectedTextColor: Theme.bg
+              selectionColor: M3.alpha(M3.primary, 0.4)
+              selectedTextColor: M3.primaryOn
               clip: true
 
               onAccepted: root.submit()
@@ -671,7 +666,7 @@ ShellRoot {
               anchors.verticalCenter: parent.verticalCenter
               visible: password.text.length === 0
               text: root.flow?.inputPrompt ?? ""
-              color: Theme.muted
+              color: M3.surfaceVariantOn
               font.family: Theme.fontFamily
               font.pixelSize: 12
             }
@@ -683,54 +678,17 @@ ShellRoot {
 
             Item { Layout.fillWidth: true }
 
-            Rectangle {
-              implicitWidth: 82
-              implicitHeight: 30
-              color: cancelArea.containsMouse ? Theme.fg : "transparent"
-              border.color: Theme.outline
-              border.width: 1
-
-              Text {
-                anchors.centerIn: parent
-                text: "Cancel"
-                color: cancelArea.containsMouse ? Theme.bg : Theme.fg
-                font.family: Theme.fontFamily
-                font.pixelSize: 11
-              }
-
-              MouseArea {
-                id: cancelArea
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.cancel()
-              }
+            TextButton {
+              text: "Cancel"
+              type: TextButton.Text
+              onClicked: root.cancel()
             }
 
-            Rectangle {
-              implicitWidth: 102
-              implicitHeight: 30
-              enabled: root.flow?.isResponseRequired ?? false
-              color: submitArea.containsMouse && enabled ? Theme.fg : "transparent"
-              border.color: Theme.outline
-              border.width: 1
-              opacity: enabled ? 1 : 0.4
-
-              Text {
-                anchors.centerIn: parent
-                text: "Authenticate"
-                color: submitArea.containsMouse && parent.enabled ? Theme.bg : Theme.fg
-                font.family: Theme.fontFamily
-                font.pixelSize: 11
-              }
-
-              MouseArea {
-                id: submitArea
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.submit()
-              }
+            TextButton {
+              text: "Authenticate"
+              type: TextButton.Filled
+              disabled: !(root.flow?.isResponseRequired ?? false)
+              onClicked: root.submit()
             }
           }
         }

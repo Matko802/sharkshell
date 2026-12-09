@@ -88,14 +88,15 @@ Row {
     readonly property bool checked: root.entry.checkState === Qt.Checked
 
     height: root.entry.isSeparator ? 9 : 28
-    color: rowMa.containsMouse && !root.entry.isSeparator && root.entry.enabled ? Theme.fg : "transparent"
+    radius: M3.shapeSmall
+    color: rowMa.containsMouse && !root.entry.isSeparator && root.entry.enabled ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
 
     Rectangle {
       visible: root.entry.isSeparator
       anchors.centerIn: parent
       width: parent.width - 16
       height: 1
-      color: Theme.muted
+      color: M3.surfaceVariantOn
       opacity: 0.4
     }
 
@@ -116,7 +117,7 @@ Row {
           visible: root.checkable && root.checked
           name: "check"
           size: 14
-          color: rowMa.containsMouse && root.entry.enabled ? Theme.bg : Theme.fg
+          color: M3.surfaceOn
         }
 
         Rectangle {
@@ -125,7 +126,7 @@ Row {
           width: 8
           height: 8
           color: "transparent"
-          border.color: rowMa.containsMouse && root.entry.enabled ? Theme.bg : Theme.muted
+          border.color: M3.outline
           border.width: 1
         }
 
@@ -146,8 +147,7 @@ Row {
         Layout.fillWidth: true
         Layout.alignment: Qt.AlignVCenter
         text: root.cleanLabel(root.entry.text)
-        color: !root.entry.enabled ? Theme.muted
-          : (rowMa.containsMouse ? Theme.bg : Theme.fg)
+        color: !root.entry.enabled ? M3.surfaceVariantOn : M3.surfaceOn
         font.family: Theme.fontFamily
         font.pixelSize: 12
         elide: Text.ElideRight
@@ -162,7 +162,7 @@ Row {
           anchors.centerIn: parent
           name: "chevron-right"
           size: 14
-          color: rowMa.containsMouse && root.entry.enabled ? Theme.bg : Theme.fg
+          color: M3.surfaceOn
         }
       }
     }
@@ -341,9 +341,11 @@ Row {
         opacity: root.showProg
         width: root.cardW
         height: Math.min(380, flick.contentHeight + 16)
-        color: Theme.bg
-        border.color: Theme.outline
+        color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
+        border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
         border.width: 1
+        radius: M3.shapeLarge
+        clip: true
 
         Flickable {
           id: flick
@@ -372,7 +374,7 @@ Row {
               visible: rootOpener.children.values.length === 0
               width: col.width
               text: "No actions"
-              color: Theme.muted
+              color: M3.surfaceVariantOn
               font.family: Theme.fontFamily
               font.pixelSize: 12
               horizontalAlignment: Text.AlignHCenter

@@ -241,15 +241,24 @@ Item {
             Layout.preferredWidth: 80
             Layout.preferredHeight: 28
             property bool active: root.activeTab === modelData.idx
+            Rectangle {
+              anchors.fill: parent
+              anchors.margins: 2
+              radius: height / 2
+              color: parent.active ? M3.secondaryContainer : (tabArea.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
+              Behavior on color { CAnim {} }
+            }
             Text {
               anchors.centerIn: parent
               text: modelData.label
-              color: parent.active ? Theme.fg : Theme.muted2
+              color: parent.active ? M3.secondaryContainerOn : M3.surfaceVariantOn
               font.family: Theme.fontFamily
               font.pixelSize: 12
             }
             MouseArea {
+              id: tabArea
               anchors.fill: parent
+              hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
               onClicked: root.activeTab = modelData.idx
             }
@@ -325,7 +334,7 @@ Item {
                       text: root.numericMonth
                         ? root.calDate.toLocaleDateString(Qt.locale(), "MM yyyy")
                         : root.calDate.toLocaleDateString(Qt.locale(), "MMMM yyyy")
-                      color: Theme.fg
+                      color: M3.surfaceOn
                       font.family: Theme.fontFamily
                       font.pixelSize: 12
                     }
@@ -360,7 +369,7 @@ Item {
                     model: root.weekdayLabels
                     delegate: Text {
                       text: modelData
-                      color: Theme.muted2
+                      color: M3.surfaceVariantOn
                       font.family: Theme.fontFamily
                       font.pixelSize: 9
                       Layout.fillWidth: true
@@ -386,12 +395,13 @@ Item {
                     Rectangle {
                       anchors.centerIn: parent
                       width: 24; height: 24
-                      color: model.today ? Theme.fg : "transparent"
+                      radius: M3.shapeFull
+                      color: model.today ? M3.primary : "transparent"
                     }
                     Text {
                       anchors.centerIn: parent
                       text: grid.locale.toString(model.date, "d")
-                      color: model.today ? Theme.bg : (model.month === grid.month ? Theme.fg : Theme.muted3)
+                      color: model.today ? M3.primaryOn : (model.month === grid.month ? M3.surfaceOn : M3.surfaceVariantOn)
                       font.family: Theme.fontFamily
                       font.pixelSize: 11
                     }
@@ -416,7 +426,7 @@ Item {
                   spacing: 8
                   Text {
                     text: "Notifications"
-                    color: Theme.fg
+                    color: M3.surfaceOn
                     font.family: Theme.fontFamily
                     font.pixelSize: 11
                   }
@@ -424,14 +434,14 @@ Item {
                   Text {
                     text: NotificationServer.meaningfulCount > 0
                           ? String(NotificationServer.meaningfulCount) : ""
-                    color: Theme.muted
+                    color: M3.surfaceVariantOn
                     font.family: Theme.fontFamily
                     font.pixelSize: 10
                   }
                   Text {
                     id: clearBtn
                     text: "Clear"
-                    color: clearBtnMa.containsMouse ? Theme.fg : Theme.muted
+                    color: clearBtnMa.containsMouse ? M3.surfaceOn : M3.surfaceVariantOn
                     font.family: Theme.fontFamily
                     font.pixelSize: 9
                     visible: NotificationServer.meaningfulCount > 0
@@ -475,8 +485,9 @@ Item {
                     width: notifList.width
                     height: nRow.implicitHeight + 20
                     property real dragOff: 0
-                    color: Theme.bgAlt
-                    border.color: Theme.border
+                    color: M3.surfaceContainerHighest
+                    border.color: M3.outlineVariant
+                    radius: M3.shapeMedium
                     border.width: 1
                     opacity: 1 - Math.min(0.8, Math.abs(dCard.dragOff) / dCard.width)
                     transform: Translate { x: dCard.dragOff }
@@ -518,22 +529,22 @@ Item {
                           spacing: 6
                           Text {
                             text: (model.appName || model.desktopEntry || "").toUpperCase()
-                            color: Theme.muted2; font.pixelSize: 8; font.letterSpacing: 1
+                            color: M3.surfaceVariantOn; font.pixelSize: 8; font.letterSpacing: 1
                             elide: Text.ElideRight; Layout.fillWidth: true; visible: text !== ""
                           }
                           Text {
                             text: model.time || ""
-                            color: Theme.muted3; font.pixelSize: 8
+                            color: M3.surfaceVariantOn; font.pixelSize: 8
                             visible: text !== ""
                           }
                         }
-                        Text { text: model.summary || ""; color: Theme.fg; font.pixelSize: 11; Layout.fillWidth: true; wrapMode: Text.WordWrap }
-                        Text { text: model.body || ""; color: Theme.muted; font.pixelSize: 9; Layout.fillWidth: true; wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight; visible: (model.body || "") !== "" }
+                        Text { text: model.summary || ""; color: M3.surfaceOn; font.pixelSize: 11; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+                        Text { text: model.body || ""; color: M3.surfaceVariantOn; font.pixelSize: 9; Layout.fillWidth: true; wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight; visible: (model.body || "") !== "" }
                       }
                       Rectangle {
                         Layout.preferredWidth: 16; Layout.preferredHeight: 16; Layout.alignment: Qt.AlignTop
-                        color: dMa.containsMouse || dMa.pressed ? Theme.fg : "transparent"
-                        Text { anchors.centerIn: parent; text: "x"; color: dMa.containsMouse || dMa.pressed ? Theme.bg : Theme.muted2; font.pixelSize: 9; font.bold: true }
+                        color: dMa.containsMouse || dMa.pressed ? M3.primary : "transparent"
+                        Text { anchors.centerIn: parent; text: "x"; color: dMa.containsMouse || dMa.pressed ? M3.primaryOn : M3.surfaceVariantOn; font.pixelSize: 9; font.bold: true }
                         MouseArea { id: dMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: NotificationServer.dismissById(model.notifId) }
                       }
                     }
@@ -585,7 +596,7 @@ Item {
                 Text {
                   anchors.centerIn: parent
                   text: "no notifications"
-                  color: Theme.muted2
+                  color: M3.surfaceVariantOn
                   font.family: Theme.fontFamily
                   font.pixelSize: 10
                    visible: NotificationServer.meaningfulCount === 0
@@ -618,7 +629,8 @@ Item {
                   Layout.fillWidth: true
                   Layout.fillHeight: true
                   color: "transparent"
-                  border.color: Theme.border
+                  border.color: M3.outlineVariant
+                  radius: M3.shapeMedium
                   border.width: 1
                   ColumnLayout {
                     anchors.fill: parent
@@ -628,12 +640,12 @@ Item {
                     RowLayout {
                       Layout.fillWidth: true
                       spacing: 0
-                      Item { Layout.preferredWidth: 14; Layout.preferredHeight: 14; QIcon { anchors.centerIn: parent; name: modelData.icon; size: 14; color: Theme.fg } }
-                      Text { text: "  " + modelData.label; color: Theme.fg; font.family: Theme.fontFamily; font.pixelSize: 10 }
+                      Item { Layout.preferredWidth: 14; Layout.preferredHeight: 14; QIcon { anchors.centerIn: parent; name: modelData.icon; size: 14; color: M3.surfaceOn } }
+                      Text { text: "  " + modelData.label; color: M3.surfaceOn; font.family: Theme.fontFamily; font.pixelSize: 10 }
                       Item { Layout.fillWidth: true; height: 1 }
                       Text {
                         text: { const v = root.sysVals[modelData.idx]; return v !== undefined && v !== "--" ? v + "%" : "--" }
-                        color: Theme.fg; font.family: Theme.fontFamily; font.pixelSize: 11
+                        color: M3.surfaceOn; font.family: Theme.fontFamily; font.pixelSize: 11
                       }
                     }
 
@@ -647,10 +659,10 @@ Item {
                           const ctx = getContext("2d"); ctx.clearRect(0, 0, width, height)
                           const cx = width/2, cy = height/2, r = 28, lw = 3
                           ctx.lineWidth = lw; ctx.lineCap = "round"
-                          ctx.beginPath(); ctx.strokeStyle = Theme.border; ctx.arc(cx, cy, r, 0, Math.PI*2); ctx.stroke()
-                          if (pct > 0) { ctx.beginPath(); ctx.strokeStyle = Theme.fg; ctx.arc(cx, cy, r, -Math.PI/2, -Math.PI/2 + Math.PI*2*pct); ctx.stroke() }
+                          ctx.beginPath(); ctx.strokeStyle = M3.outlineVariant; ctx.arc(cx, cy, r, 0, Math.PI*2); ctx.stroke()
+                          if (pct > 0) { ctx.beginPath(); ctx.strokeStyle = M3.surfaceOn; ctx.arc(cx, cy, r, -Math.PI/2, -Math.PI/2 + Math.PI*2*pct); ctx.stroke() }
                         }
-                        QIcon { anchors.centerIn: parent; name: modelData.icon; size: 16; color: Theme.fg }
+                        QIcon { anchors.centerIn: parent; name: modelData.icon; size: 16; color: M3.surfaceOn }
                       }
                     }
 
@@ -661,7 +673,7 @@ Item {
                       onPaint: {
                         const ctx = getContext("2d"); ctx.clearRect(0, 0, width, height)
                         if (!hist || hist.length < 2) return
-                        ctx.strokeStyle = Theme.fg; ctx.lineWidth = 1; ctx.beginPath()
+                        ctx.strokeStyle = M3.surfaceOn; ctx.lineWidth = 1; ctx.beginPath()
                         for (let i = 0; i < hist.length; i++) {
                           const x = i / Math.max(1, hist.length - 1) * width; const y = height - (hist[i] / 100 * height)
                           if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
@@ -742,7 +754,7 @@ Item {
                             maximumLineCount: 2
                             elide: Text.ElideRight
                             text: mediaSingle.cur ? (mediaSingle.cur.trackTitle || "Unknown") : "no songs playing"
-                            color: Theme.fg
+                            color: M3.surfaceOn
                             font.family: Theme.fontFamily
                             font.pixelSize: 15
                             font.bold: true
@@ -757,7 +769,7 @@ Item {
                               if (a && b) return a + " — " + b
                               return a || b || (mediaSingle.cur.identity || "")
                             }
-                            color: Theme.muted
+                            color: M3.surfaceVariantOn
                             font.family: Theme.fontFamily
                             font.pixelSize: 11
                             elide: Text.ElideRight
@@ -808,7 +820,7 @@ Item {
                                   anchors.left: parent.left
                                   anchors.right: parent.right
                                   height: Math.max(2, parent.height * ((mediaSingle.levels[index] || 0) / 100))
-                                  color: Theme.fg
+                                  color: M3.surfaceOn
                                   Behavior on height { NumberAnimation { duration: 90; easing.type: Easing.OutCubic } }
                                 }
                               }
@@ -827,7 +839,7 @@ Item {
                             onWidthChanged: if (visible) requestPaint()
                             onHeightChanged: if (visible) requestPaint()
                             function strokePath(ctx, w, a) {
-                              ctx.strokeStyle = Theme.fg
+                              ctx.strokeStyle = M3.surfaceOn
                               ctx.lineWidth = w
                               ctx.globalAlpha = a
                               ctx.beginPath()
@@ -845,7 +857,7 @@ Item {
                               ctx.globalAlpha = 1
                             }
                             function scopePath(ctx, w, a) {
-                              ctx.strokeStyle = Theme.fg
+                              ctx.strokeStyle = M3.surfaceOn
                               ctx.lineWidth = w
                               ctx.globalAlpha = a
                               ctx.beginPath()
@@ -888,8 +900,9 @@ Item {
                           Layout.topMargin: -4
                           implicitWidth: 148
                           implicitHeight: 36
-                          color: Theme.bgAlt
-                          border.color: Theme.border
+                          color: M3.surfaceContainerHighest
+                          border.color: M3.outlineVariant
+                          radius: M3.shapeMedium
                           border.width: 1
                           RowLayout {
                             anchors.fill: parent
@@ -899,13 +912,13 @@ Item {
                               Layout.fillHeight: true
                               Rectangle {
                                 anchors.fill: parent
-                                color: mPrevMa.pressed ? Theme.fg : "transparent"
+                                color: mPrevMa.pressed ? M3.primary : "transparent"
                               }
                               QIcon {
                                 anchors.centerIn: parent
                                 name: "player-skip-back"
                                 size: 18
-                                color: mPrevMa.pressed ? Theme.bg : Theme.fg
+                                color: mPrevMa.pressed ? M3.primaryOn : M3.surfaceOn
                               }
                               MouseArea {
                                 id: mPrevMa
@@ -915,19 +928,19 @@ Item {
                                 onPressed: if (mediaSingle.cur) mediaSingle.cur.previous()
                               }
                             }
-                            Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: Theme.border }
+                            Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: M3.outlineVariant }
                             Item {
                               Layout.preferredWidth: 56
                               Layout.fillHeight: true
                               Rectangle {
                                 anchors.fill: parent
-                                color: mPlayMa.pressed ? Theme.fg : "transparent"
+                                color: mPlayMa.pressed ? M3.primary : "transparent"
                               }
                               QIcon {
                                 anchors.centerIn: parent
                                 name: mediaSingle.cur && mediaSingle.cur.isPlaying ? "player-pause" : "player-play"
                                 size: 22
-                                color: mPlayMa.pressed ? Theme.bg : Theme.fg
+                                color: mPlayMa.pressed ? M3.primaryOn : M3.surfaceOn
                               }
                               MouseArea {
                                 id: mPlayMa
@@ -937,19 +950,19 @@ Item {
                                 onPressed: if (mediaSingle.cur) mediaSingle.cur.togglePlaying()
                               }
                             }
-                            Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: Theme.border }
+                            Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: M3.outlineVariant }
                             Item {
                               Layout.preferredWidth: 44
                               Layout.fillHeight: true
                               Rectangle {
                                 anchors.fill: parent
-                                color: mNextMa.pressed ? Theme.fg : "transparent"
+                                color: mNextMa.pressed ? M3.primary : "transparent"
                               }
                               QIcon {
                                 anchors.centerIn: parent
                                 name: "player-skip-forward"
                                 size: 18
-                                color: mNextMa.pressed ? Theme.bg : Theme.fg
+                                color: mNextMa.pressed ? M3.primaryOn : M3.surfaceOn
                               }
                               MouseArea {
                                 id: mNextMa
@@ -988,8 +1001,9 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             width: progressBar.hovered ? parent.width : 200
                             height: progressBar.hovered ? 14 : 8
-                            color: progressBar.hovered ? Theme.bgAlt : Theme.border
-                            border.color: Theme.border
+                            radius: M3.shapeFull
+                            color: progressBar.hovered ? M3.surfaceContainerHighest : M3.outlineVariant
+                            border.color: M3.outlineVariant
                             border.width: progressBar.hovered ? 1 : 0
                             clip: true
                             property real fillW: width * Math.max(0, Math.min(1, mediaSingle.cur ? mediaSingle.cur.position / Math.max(1, mediaSingle.cur.length) : 0))
@@ -1000,8 +1014,9 @@ Item {
                               anchors.left: parent.left
                               anchors.verticalCenter: parent.verticalCenter
                               height: progressBar.hovered ? 8 : 6
+                              radius: M3.shapeFull
                               width: parent.width * Math.max(0, Math.min(1, (mediaSingle.cur ? mediaSingle.cur.position / Math.max(1, mediaSingle.cur.length) : 0)))
-                              color: Theme.fg
+                              color: M3.primary
                             }
                           }
                           Text {
@@ -1010,7 +1025,7 @@ Item {
                             anchors.leftMargin: 6
                             anchors.verticalCenter: parent.verticalCenter
                             text: progressBar.fmtTime(mediaSingle.cur ? mediaSingle.cur.position : 0)
-                            color: Theme.fg
+                            color: M3.surfaceVariantOn
                             font.family: Theme.fontFamily
                             font.pixelSize: 9
                             visible: progressBar.hovered
@@ -1028,7 +1043,7 @@ Item {
                               anchors.leftMargin: 6
                               anchors.verticalCenter: parent.verticalCenter
                               text: progressBar.fmtTime(mediaSingle.cur ? mediaSingle.cur.position : 0)
-                              color: Theme.bg
+                              color: M3.primaryOn
                               font.family: Theme.fontFamily
                               font.pixelSize: 9
                             }
@@ -1039,7 +1054,7 @@ Item {
                             anchors.rightMargin: 6
                             anchors.verticalCenter: parent.verticalCenter
                             text: progressBar.fmtTime(mediaSingle.cur ? mediaSingle.cur.length : 0)
-                            color: Theme.fg
+                            color: M3.surfaceVariantOn
                             font.family: Theme.fontFamily
                             font.pixelSize: 9
                             visible: progressBar.hovered
@@ -1056,7 +1071,7 @@ Item {
                               x: progBox.width - 6 - width
                               anchors.verticalCenter: parent.verticalCenter
                               text: progressBar.fmtTime(mediaSingle.cur ? mediaSingle.cur.length : 0)
-                              color: Theme.bg
+                              color: M3.primaryOn
                               font.family: Theme.fontFamily
                               font.pixelSize: 9
                             }
@@ -1107,13 +1122,13 @@ Item {
                         }
                         Rectangle {
                           anchors.fill: parent
-                          color: Theme.bgAlt
+                          color: M3.surfaceContainerHighest
                           visible: !artImg.visible
                           QIcon {
                             anchors.centerIn: parent
                             name: "music"
                             size: 48
-                            color: Theme.muted2
+                            color: M3.surfaceVariantOn
                           }
                         }
                         Item {
@@ -1127,10 +1142,10 @@ Item {
                           Behavior on height { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                           Rectangle {
                             anchors.fill: parent
-                            color: (tabHover.containsMouse) ? Theme.bgAlt : "transparent"
-                            border.color: Theme.border
+                            color: (tabHover.containsMouse) ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
+                            border.color: M3.outlineVariant
                             border.width: (tabHover.containsMouse) ? 1 : 0
-                            radius: 0
+                            radius: M3.shapeFull
                           }
                           RowLayout {
                             id: tabRow
@@ -1142,8 +1157,8 @@ Item {
                                 required property int index
                                 implicitWidth: (tabHover.containsMouse) ? (index === root.mediaIdx ? 18 : 10) : 6
                                 implicitHeight: (tabHover.containsMouse) ? 8 : 6
-                                radius: 0
-                                color: index === root.mediaIdx ? Theme.fg : Theme.muted2
+                                radius: M3.shapeFull
+                                color: index === root.mediaIdx ? M3.primary : M3.surfaceVariantOn
                                 Behavior on implicitWidth { NumberAnimation { duration: 120 } }
                                 Behavior on implicitHeight { NumberAnimation { duration: 120 } }
                                 MouseArea {

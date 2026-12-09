@@ -69,6 +69,13 @@ Singleton {
   readonly property int spacingSmall: 8
   readonly property int spacingMedium: 12
   readonly property int spacingLarge: 16
+  readonly property int spacingExtraLarge: 28
+
+  readonly property int paddingExtraSmall: 4
+  readonly property int paddingSmall: 8
+  readonly property int paddingMedium: 12
+  readonly property int paddingLarge: 16
+  readonly property int paddingExtraLarge: 28
 
   readonly property int motionShort1: 100
   readonly property int motionShort2: 150
@@ -78,19 +85,68 @@ Singleton {
   readonly property int motionLong2: 500
   readonly property int motionExpressiveFastSpatial: 350
   readonly property int motionExpressiveDefaultSpatial: 500
+  readonly property int motionExpressiveSlowSpatial: 650
+  readonly property int motionExpressiveFastEffects: 150
+  readonly property int motionExpressiveDefaultEffects: 200
+  readonly property int motionExpressiveSlowEffects: 300
+  readonly property int motionStandardSmall: 200
+  readonly property int motionStandard: 400
+  readonly property int motionStandardLarge: 600
+  readonly property int motionStandardExtraLarge: 1000
 
   readonly property var expressiveFastSpatial: [0.42, 1.67, 0.21, 0.9, 1, 1]
   readonly property var expressiveDefaultSpatial: [0.38, 1.21, 0.22, 1, 1, 1]
+  readonly property var expressiveSlowSpatial: [0.39, 1.29, 0.35, 0.98, 1, 1]
+  readonly property var expressiveFastEffects: [0.31, 0.94, 0.34, 1, 1, 1]
+  readonly property var expressiveDefaultEffects: [0.34, 0.8, 0.34, 1, 1, 1]
+  readonly property var expressiveSlowEffects: [0.34, 0.88, 0.34, 1, 1, 1]
+  readonly property var emphasized: [0.05, 0, 0.133333, 0.06, 0.166667, 0.4, 0.208333, 0.82, 0.25, 1, 1, 1]
   readonly property var emphasizedDecel: [0.05, 0.7, 0.1, 1, 1, 1]
   readonly property var emphasizedAccel: [0.3, 0, 0.8, 0.15, 1, 1]
   readonly property var standardCurve: [0.2, 0, 0, 1, 1, 1]
 
+  readonly property int labelSmall: 11
   readonly property int labelLarge: 14
   readonly property int labelMedium: 12
+  readonly property int bodySmall: 13
   readonly property int bodyLarge: 16
   readonly property int bodyMedium: 14
-  readonly property int titleMedium: 16
+  readonly property int titleSmall: 16
+  readonly property int titleMedium: 18
+  readonly property int titleLarge: 22
   readonly property int headlineSmall: 24
+  readonly property int iconSmall: 16
+  readonly property int iconMedium: 20
+  readonly property int iconLarge: 24
+
+  readonly property font fontLabelSmall: Qt.font({ family: Theme.fontFamily, pixelSize: 11, weight: Font.Normal })
+  readonly property font fontLabelMedium: Qt.font({ family: Theme.fontFamily, pixelSize: 12, weight: Font.Medium })
+  readonly property font fontLabelLarge: Qt.font({ family: Theme.fontFamily, pixelSize: 14, weight: Font.Medium })
+  readonly property font fontBodySmall: Qt.font({ family: Theme.fontFamily, pixelSize: 13, weight: Font.Normal })
+  readonly property font fontBodyMedium: Qt.font({ family: Theme.fontFamily, pixelSize: 14, weight: Font.Normal })
+  readonly property font fontBodyLarge: Qt.font({ family: Theme.fontFamily, pixelSize: 16, weight: Font.Normal })
+  readonly property font fontTitleSmall: Qt.font({ family: Theme.fontFamily, pixelSize: 16, weight: Font.Medium })
+  readonly property font fontTitleMedium: Qt.font({ family: Theme.fontFamily, pixelSize: 18, weight: Font.Medium })
+  readonly property font fontTitleLarge: Qt.font({ family: Theme.fontFamily, pixelSize: 22, weight: Font.Normal })
+  readonly property font fontHeadlineSmall: Qt.font({ family: Theme.fontFamily, pixelSize: 24, weight: Font.Normal })
+
+  readonly property int elevationNone: 0
+  readonly property int elevationLow: 1
+  readonly property int elevationMedium: 2
+  readonly property int elevationHigh: 3
+
+  function layer(base, overlayColor, amount) {
+    const a = Math.max(0, Math.min(1, amount))
+    return Qt.rgba(base.r + (overlayColor.r - base.r) * a, base.g + (overlayColor.g - base.g) * a, base.b + (overlayColor.b - base.b) * a, base.a)
+  }
+
+  function alpha(c, amount) {
+    return Qt.rgba(c.r, c.g, c.b, amount)
+  }
+
+  function clamp(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v))
+  }
 
   readonly property real surfaceAlpha: Theme.surfaceAlpha
 }

@@ -127,7 +127,8 @@ Scope {
           anchors.centerIn: parent
           width: 340
           height: content.height + 48
-          color: root.blurEnabled ? "transparent" : Theme.bg
+          radius: M3.shapeExtraLarge
+          color: root.blurEnabled ? "transparent" : M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
           opacity: surf.contentShown ? 1 : 0
           visible: opacity > 0.01
           Behavior on opacity { NumberAnimation { duration: 250; easing.type: Easing.OutCubic } }
@@ -156,8 +157,8 @@ Scope {
               Layout.preferredHeight: 96
               radius: 48
               clip: true
-              color: Theme.bgAlt
-              border.color: Theme.outline
+              color: M3.surfaceContainerHighest
+              border.color: M3.outlineVariant
               border.width: 2
               Image {
                 anchors.fill: parent
@@ -176,7 +177,7 @@ Scope {
               horizontalAlignment: Text.AlignHCenter
               elide: Text.ElideRight
               text: root.displayUser
-              color: Theme.muted
+              color: M3.surfaceVariantOn
               font.pixelSize: 14
               font.family: Theme.fontFamily
             }
@@ -187,7 +188,7 @@ Scope {
             property var date: new Date()
             Layout.alignment: Qt.AlignHCenter
 
-            color: Theme.fg
+            color: M3.surfaceOn
             renderType: Text.NativeRendering
             font.pointSize: 72
             font.family: Theme.fontFamily
@@ -226,16 +227,17 @@ Scope {
               implicitWidth: 260
               padding: 10
 
-              color: Theme.fg
+              color: M3.surfaceOn
               font.pixelSize: 14
               font.family: Theme.fontFamily
-              selectedTextColor: Theme.bg
-              selectionColor: Theme.fg
+              selectedTextColor: M3.primaryOn
+              selectionColor: M3.alpha(M3.primary, 0.4)
 
               background: Rectangle {
-                color: Theme.bg
-                border.color: lockContext.showFailure ? Theme.error : Theme.outline
-                border.width: 1
+                color: M3.surfaceContainerHighest
+                border.color: lockContext.showFailure ? M3.error : (passwordBox.activeFocus ? M3.primary : M3.outline)
+                radius: M3.shapeSmall
+                border.width: passwordBox.activeFocus ? 2 : 1
               }
 
               focus: true
@@ -271,7 +273,7 @@ Scope {
               horizontalAlignment: Text.AlignHCenter
 
               text: "This Password is Incorrect"
-              color: Theme.error
+              color: M3.error
               font.pixelSize: 12
               font.family: Theme.fontFamily
             }
@@ -408,7 +410,7 @@ Scope {
           anchors.horizontalCenter: parent.horizontalCenter
           anchors.verticalCenter: parent.verticalCenter
           text: "Move your mouse or press any key to unlock"
-          color: Theme.muted
+          color: M3.surfaceVariantOn
           font.pixelSize: 13
           font.family: Theme.fontFamily
         }

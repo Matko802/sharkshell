@@ -261,7 +261,10 @@ Scope {
     exclusionMode: ExclusionMode.Ignore
     color: "transparent"
     WlrLayershell.namespace: "quickshell-modal"
-    BackgroundEffect.blurRegion: Region { item: TransparencyState.transparent ? panel : null }
+    BackgroundEffect.blurRegion: Region {
+      item: TransparencyState.transparent ? panel : null
+      radius: panel.radius
+    }
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
 
@@ -282,10 +285,12 @@ Scope {
       anchors.leftMargin: root.opened ? 20 : -width
       width: 400
       height: listViewCol.implicitHeight + 16
-      color: Theme.bg
+      color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
       opacity: (panel.anchors.leftMargin + panel.width) / (20 + panel.width)
-      border.color: Theme.outline
+      border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
       border.width: 1
+      radius: M3.shapeExtraLarge
+      clip: true
       Behavior on anchors.leftMargin { NumberAnimation { duration: 170; easing.type: Easing.OutExpo } }
 
       Column {
@@ -297,7 +302,7 @@ Scope {
         Text {
           width: parent.width
           text: "Profile picture — pick an image"
-          color: Theme.fg
+          color: M3.surfaceOn
           font.family: root.fontFamily
           font.pixelSize: 11
         }
@@ -308,7 +313,7 @@ Scope {
           IconBtn {
             Layout.preferredWidth: 30
             Layout.preferredHeight: 26
-            radius: 3
+            radius: M3.shapeSmall
             bordered: true
             icon: "arrow-up"
             iconSize: 16
@@ -317,7 +322,7 @@ Scope {
           IconBtn {
             Layout.preferredWidth: 30
             Layout.preferredHeight: 26
-            radius: 3
+            radius: M3.shapeSmall
             bordered: true
             icon: "home"
             iconSize: 16
@@ -326,7 +331,7 @@ Scope {
           Text {
             Layout.fillWidth: true
             text: root.currentDir
-            color: Theme.fg
+            color: M3.surfaceVariantOn
             opacity: 0.7
             font.family: root.fontFamily
             font.pixelSize: 10
@@ -335,14 +340,14 @@ Scope {
           Rectangle {
             Layout.preferredWidth: 60
             Layout.preferredHeight: 26
-            radius: 3
-            color: clearMa.containsMouse ? Theme.fg : "transparent"
-            border.color: Theme.outline
+            radius: M3.shapeFull
+            color: clearMa.containsMouse ? M3.overlay(M3.surfaceOn, 0.12) : "transparent"
+            border.color: M3.outline
             border.width: 1
             Text {
               anchors.centerIn: parent
               text: "Clear"
-              color: clearMa.containsMouse ? Theme.bg : Theme.fg
+              color: M3.surfaceOn
               font.family: root.fontFamily
               font.pixelSize: 11
             }
@@ -409,7 +414,8 @@ Scope {
             required property int index
             width: listView.width
             height: root.rowH
-            color: root.selIdx === index ? Theme.fg : (rowMa.containsMouse ? Theme.hover : "transparent")
+            radius: M3.shapeSmall
+            color: root.selIdx === index ? M3.primary : (rowMa.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
 
             RowLayout {
               anchors.fill: parent
@@ -424,7 +430,7 @@ Scope {
                   visible: modelData.isDir
                   name: "folder"
                   size: 20
-                  color: root.selIdx === index ? Theme.bg : Theme.fg
+                  color: root.selIdx === index ? M3.primaryOn : M3.surfaceOn
                 }
                 Rectangle {
                   anchors.centerIn: parent
@@ -432,7 +438,7 @@ Scope {
                   width: 26
                   height: 26
                   clip: true
-                  color: Theme.bgAlt
+                  color: M3.surfaceContainerHighest
                   Image {
                     anchors.fill: parent
                     source: !modelData.isDir ? Util.fileUrl(modelData.fullPath) : ""
@@ -447,7 +453,7 @@ Scope {
               Text {
                 Layout.fillWidth: true
                 text: modelData.name
-                color: root.selIdx === index ? Theme.bg : Theme.fg
+                color: root.selIdx === index ? M3.primaryOn : M3.surfaceOn
                 font.family: root.fontFamily
                 font.pixelSize: 11
                 elide: Text.ElideRight
@@ -467,7 +473,7 @@ Scope {
             visible: root.results.length === 0
             anchors.centerIn: parent
             text: "no images here"
-            color: Theme.muted
+            color: M3.surfaceVariantOn
             font.family: root.fontFamily
             font.pointSize: 11
           }
@@ -477,7 +483,7 @@ Scope {
           visible: root.filterText !== ""
           width: parent.width
           text: "filter: " + root.filterText
-          color: Theme.fg
+          color: M3.surfaceVariantOn
           opacity: 0.6
           font.family: root.fontFamily
           font.pixelSize: 10

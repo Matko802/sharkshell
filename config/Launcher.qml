@@ -15,7 +15,7 @@ Scope {
   property int hoverIdx: -1
   property bool mouseOverList: false
   readonly property string fontFamily: Theme.fontFamily
-  readonly property color matchColor: Theme.outline
+  readonly property color matchColor: M3.primary
 
   property var pinnedIds: []
   property int holdIdx: -1
@@ -442,7 +442,7 @@ Scope {
       else
         ranges.push([positions[i], positions[i]])
     }
-    const c = selected ? Theme.bg : root.matchColor
+    const c = selected ? M3.primary : root.matchColor
     let out = ""
     let last = 0
     for (let i = 0; i < ranges.length; i++) {
@@ -574,6 +574,7 @@ Scope {
       anchors.centerIn: parent
       width: Math.ceil(root.boxWidth * card.cardProg)
       height: Math.ceil(card.height * card.cardProg)
+      radius: card.radius
       color: "transparent"
     }
 
@@ -582,8 +583,9 @@ Scope {
       anchors.centerIn: parent
       width: root.boxWidth
       height: col.implicitHeight + 16
-      color: Theme.bg
-      border.color: Theme.outline
+      color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
+      border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
+      radius: M3.shapeExtraLarge
       border.width: 1
       property real cardProg: root.open ? 1 : 0
       scale: cardProg
@@ -604,8 +606,9 @@ Scope {
         Rectangle {
           Layout.fillWidth: true
           Layout.preferredHeight: 28
-          color: "transparent"
-          border.color: Theme.outline
+          color: M3.surfaceContainerHighest
+          border.color: search.activeFocus ? M3.primary : M3.outline
+          radius: height / 2
           border.width: 1
           RowLayout {
             anchors.fill: parent
@@ -620,7 +623,7 @@ Scope {
                 anchors.centerIn: parent
                 name: "search"
                 size: 16
-                color: Theme.fg
+                color: M3.surfaceVariantOn
               }
             }
             Item {
@@ -631,7 +634,7 @@ Scope {
                 anchors.leftMargin: 0
                 verticalAlignment: Text.AlignVCenter
                 text: "Search"
-                color: Theme.muted2
+                color: M3.surfaceVariantOn
                 font.family: root.fontFamily
                 font.pixelSize: 12
                 visible: search.text === ""
@@ -643,7 +646,9 @@ Scope {
                 verticalAlignment: TextInput.AlignVCenter
                 font.family: root.fontFamily
                 font.pixelSize: 12
-                color: Theme.fg
+                color: M3.surfaceOn
+                selectionColor: M3.alpha(M3.primary, 0.4)
+                selectedTextColor: M3.primaryOn
                 clip: true
                 focus: true
                 onTextChanged: root.query = text
@@ -725,7 +730,7 @@ Scope {
           spacing: 0
           model: root.results
           currentIndex: root.selIdx
-          highlight: Rectangle { color: Theme.fg }
+          highlight: Rectangle { color: M3.secondaryContainer; radius: M3.shapeSmall }
           highlightMoveDuration: 120
 
           delegate: Rectangle {
@@ -737,7 +742,8 @@ Scope {
             readonly property bool isHovered: root.hoverIdx === index
             readonly property bool pinned: root.isPinned(modelData)
             readonly property bool holding: root.holdIdx === index && (root.holdSource === "kbd" || root.holdSource === "mouse")
-            color: isHovered ? Theme.hover : "transparent"
+            radius: M3.shapeSmall
+            color: isHovered ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
 
             RowLayout {
               anchors.fill: parent
@@ -752,7 +758,7 @@ Scope {
               Text {
                 textFormat: Text.RichText
                 text: root.hl(modelData, isKeyboardSelected)
-                color: isKeyboardSelected ? Theme.bg : Theme.fg
+                color: isKeyboardSelected ? M3.secondaryContainerOn : M3.surfaceOn
                 font.family: root.fontFamily
                 font.pointSize: 12
                 clip: true
@@ -767,7 +773,7 @@ Scope {
                   anchors.centerIn: parent
                   name: "push_pin"
                   size: 14
-                  color: isKeyboardSelected ? Theme.bg : Theme.fg
+                  color: isKeyboardSelected ? M3.secondaryContainerOn : M3.surfaceOn
                 }
               }
             }
@@ -778,7 +784,7 @@ Scope {
               height: 2
               width: holding ? parent.width * root.holdProgress : 0
               visible: holding && (Date.now() - root.holdStartMs) > 150 && root.holdProgress > 0
-              color: isKeyboardSelected ? Theme.bg : Theme.fg
+              color: isKeyboardSelected ? M3.secondaryContainerOn : M3.primary
             }
 
             MouseArea {
@@ -815,7 +821,8 @@ Scope {
           Layout.preferredHeight: root.query.trim() !== "" && root.results.length === 0 ? 28 : 0
           visible: height > 0
           color: "transparent"
-          border.color: Theme.outline
+          border.color: M3.outlineVariant
+          radius: M3.shapeMedium
           border.width: 1
           RowLayout {
             anchors.fill: parent
@@ -832,7 +839,7 @@ Scope {
             Text {
               Layout.fillWidth: true
               text: root.fit(root.query)
-              color: Theme.fg
+              color: M3.surfaceOn
               font.family: root.fontFamily
               font.pointSize: 12
               elide: Text.ElideRight
