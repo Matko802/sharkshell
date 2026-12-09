@@ -309,7 +309,10 @@ Row {
       exclusionMode: ExclusionMode.Ignore
       color: "transparent"
       WlrLayershell.namespace: "quickshell-modal"
-      BackgroundEffect.blurRegion: Region { item: TransparencyState.transparent && root.open ? card : null }
+      BackgroundEffect.blurRegion: Region {
+        item: TransparencyState.transparent && root.open ? card : null
+        radius: card.radius
+      }
       WlrLayershell.layer: WlrLayer.Overlay
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
       visible: root.open && root.anchorWindow && root.anchorWindow.visible

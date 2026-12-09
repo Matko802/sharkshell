@@ -298,7 +298,7 @@ Item {
           id: swipeRow
           x: root.activeTab * -(swipeContainer.width)
           Behavior on x {
-            NumberAnimation { duration: root.swipeDuration; easing.type: Theme.easingSwipe }
+            Anim { type: Anim.DefaultSpatial }
           }
 
           Item {
@@ -466,19 +466,19 @@ Item {
                   model: NotificationServer.centerModel
 
                   add: Transition {
-                    NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 200; easing.type: Theme.easingOut }
-                    NumberAnimation { property: "x"; from: 60; to: 0; duration: 200; easing.type: Theme.easingOut }
+                    Anim { property: "opacity"; from: 0; to: 1; type: Anim.FastEffects }
+                    Anim { property: "x"; from: 40; to: 0; type: Anim.FastSpatial }
                   }
                   populate: Transition {
-                    NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 200; easing.type: Theme.easingOut }
-                    NumberAnimation { property: "x"; from: 60; to: 0; duration: 200; easing.type: Theme.easingOut }
+                    Anim { property: "opacity"; from: 0; to: 1; type: Anim.FastEffects }
+                    Anim { property: "x"; from: 40; to: 0; type: Anim.FastSpatial }
                   }
                   remove: Transition {
-                    NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 150; easing.type: Theme.easingIn }
-                    NumberAnimation { property: "x"; from: 0; to: 60; duration: 150; easing.type: Theme.easingIn }
+                    Anim { property: "opacity"; from: 1; to: 0; type: Anim.FastEffects }
+                    Anim { property: "x"; from: 0; to: 40; type: Anim.FastSpatial }
                   }
                   displaced: Transition {
-                    NumberAnimation { property: "y"; duration: 200; easing.type: Theme.easingOut }
+                    Anim { property: "y"; type: Anim.DefaultSpatial }
                   }
                   delegate: Rectangle {
                     id: dCard

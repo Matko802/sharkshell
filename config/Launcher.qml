@@ -233,7 +233,7 @@ Scope {
 
   Timer {
     id: closeTimer
-    interval: 240
+    interval: 520
     onTriggered: {
       root.closePending = false
     }
@@ -587,10 +587,13 @@ Scope {
       border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
       radius: M3.shapeExtraLarge
       border.width: 1
-      property real cardProg: root.open ? 1 : 0
-      scale: cardProg
-      opacity: root.open ? Math.min(1, cardProg * 1.6) : 1
-      Behavior on cardProg { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+      property real offsetScale: root.open ? 0 : 1
+      readonly property real cardProg: 1 - offsetScale
+      Behavior on offsetScale {
+        Anim {}
+      }
+      opacity: 1 - offsetScale
+      transform: Translate { y: 40 * card.offsetScale }
 
       ColumnLayout {
         id: col

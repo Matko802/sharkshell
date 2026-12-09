@@ -123,7 +123,7 @@ ShellRoot {
           anchors.left: parent.left
           anchors.right: parent.right
           height: Theme.barHeight
-          color: M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
+          color: Theme.bg
           opacity: root.barShown ? 1 : 0
           visible: opacity > 0.01
           Bar { anchors.fill: parent }
@@ -296,7 +296,7 @@ ShellRoot {
 
     property var targetScreen
     readonly property int cardWidth: 356
-    readonly property bool shown: card.slideProg > 0
+    readonly property bool shown: card.shown
     property int maxCardHeight: Math.max(320, Math.min(640, (ccCard.targetScreen?.height ?? 900) - 80))
     readonly property int cardHeight: Math.min(card.contentHeight + 32, maxCardHeight)
     readonly property Item blurItem: card

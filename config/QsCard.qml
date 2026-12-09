@@ -12,10 +12,10 @@ Rectangle {
   property bool open: false
   property real restY: 0
   readonly property real contentHeight: qs.implicitHeight
-  property real slideProg: 0
-  Behavior on slideProg { NumberAnimation { duration: 250; easing.type: root.open ? Easing.OutCubic : Easing.InCubic } }
-  Component.onCompleted: {
-    slideProg = Qt.binding(() => root.open ? 1 : 0)
+  readonly property bool shown: root.offsetScale < 1
+  property real offsetScale: root.open ? 0 : 1
+  Behavior on offsetScale {
+    Anim {}
   }
 
   signal activity()
@@ -26,7 +26,8 @@ Rectangle {
   radius: M3.shapeExtraLarge
   clip: true
 
-  y: root.restY - (1 - root.slideProg) * (root.height + root.restY + 8)
+  y: root.restY - (root.height + root.restY + 8) * root.offsetScale
+  opacity: 1 - root.offsetScale
 
   MouseArea {
     anchors.fill: parent

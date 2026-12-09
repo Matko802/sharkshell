@@ -397,7 +397,7 @@ Scope {
             anchors.rightMargin: 8
             width: 356
             height: Math.min(lockMenu.contentHeight + 28, 500)
-            visible: lockMenu.slideProg > 0
+            visible: lockMenu.shown
             active: surf.menuOpen && surf.contentShown
             open: surf.menuOpen && surf.contentShown
             onActivity: surf.wake()

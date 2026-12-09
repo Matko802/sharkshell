@@ -297,7 +297,9 @@ Item {
             contentWidth: swipeContent.width
             contentHeight: swipeContent.height
             contentX: root.activeTab * pageFlick.width
-            Behavior on contentX { NumberAnimation { duration: root.swipeDuration; easing.type: Theme.easingSwipe } }
+            Behavior on contentX {
+              Anim { type: Anim.DefaultSpatial }
+            }
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick

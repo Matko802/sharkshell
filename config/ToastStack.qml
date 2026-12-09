@@ -112,7 +112,10 @@ Scope {
       implicitHeight: card.implicitHeight
       color: "transparent"
       WlrLayershell.namespace: "quickshell-modal"
-      BackgroundEffect.blurRegion: Region { item: TransparencyState.transparent && toastWin.blurReady ? card : null }
+      BackgroundEffect.blurRegion: Region {
+        item: TransparencyState.transparent && toastWin.blurReady ? card : null
+        radius: card.radius
+      }
       WlrLayershell.layer: WlrLayer.Overlay
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
       exclusionMode: ExclusionMode.Ignore

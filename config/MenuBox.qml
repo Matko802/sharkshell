@@ -16,11 +16,23 @@ Item {
 
   property bool shown: false
   property bool handingOver: false
+  property bool closing: false
   property int mode: 0
+
+  property real offsetScale: (root.shown && !root.closing) ? 0 : 1
+  Behavior on offsetScale {
+    Anim {}
+  }
+  onOffsetScaleChanged: {
+    if (root.closing && root.offsetScale > 0.999) {
+      root.closing = false
+      root.shown = false
+    }
+  }
 
   function syncOpen() {
     if (root.open) {
-      slideOut.stop()
+      root.closing = false
       if (!root.shown) {
         if (root.clockOpen) {
           root.mode = 1
@@ -30,12 +42,9 @@ Item {
           settingsContent.x = 0
         }
         root.shown = true
-      } else {
-        slideIn.restart()
       }
     } else if (root.shown && !root.handingOver) {
-      slideIn.stop()
-      slideOut.restart()
+      root.closing = true
     }
   }
 
@@ -91,36 +100,19 @@ Item {
   }
 
   onShownChanged: {
-    if (shown) {
-      card.y = -card.height - 8
-      slideIn.restart()
-    } else {
+    if (!shown) {
       clockContent.loading = false
       settingsContent.loading = false
     }
   }
 
-  NumberAnimation { id: slideIn; target: card; property: "y"; to: 10; duration: 250; easing.type: Easing.OutCubic }
-  NumberAnimation {
-    id: slideOut
-    target: card
-    property: "y"
-    to: -card.height - 12
-    duration: 250
-    easing.type: Easing.InCubic
-    onFinished: {
-      if (!root.open)
-        root.shown = false
-    }
-  }
-  NumberAnimation { id: handoverIn; target: settingsContent; property: "x"; to: 0; duration: 130; easing.type: Easing.OutCubic }
-  NumberAnimation {
+  Anim { id: handoverIn; target: settingsContent; property: "x"; to: 0; type: Anim.FastSpatial }
+  Anim {
     id: handoverOut
     target: clockContent
     property: "x"
     to: -card.width
-    duration: 130
-    easing.type: Easing.OutCubic
+    type: Anim.FastSpatial
     onFinished: {
       ClockState.open = false
       root.handingOver = false
@@ -145,7 +137,8 @@ Item {
     id: card
     width: 700
     height: 424
-    y: 10
+    y: 10 - (height + 22) * root.offsetScale
+    opacity: 1 - root.offsetScale
     anchors.horizontalCenter: parent.horizontalCenter
     color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
     border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)

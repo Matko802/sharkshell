@@ -311,7 +311,11 @@ Scope {
     WlrLayershell.namespace: "quickshell-modal"
     BackgroundEffect.blurRegion: Region {
       item: TransparencyState.transparent && card.cardProg > 0 ? cardBlur : null
-      Region { item: TransparencyState.transparent && card.cardProg > 0 ? pillBlur : null }
+      radius: cardBlur.radius
+      Region {
+        item: TransparencyState.transparent && card.cardProg > 0 ? pillBlur : null
+        radius: pillBlur.radius
+      }
     }
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
@@ -390,6 +394,7 @@ Scope {
       anchors.centerIn: parent
       width: Math.ceil(root.boxWidth * card.cardProg)
       height: Math.ceil(card.height * card.cardProg)
+      radius: card.radius
       color: "transparent"
     }
 
@@ -400,6 +405,7 @@ Scope {
       anchors.bottomMargin: 22 - 14 * card.cardProg
       width: Math.ceil(240 * card.cardProg)
       height: Math.ceil(28 * card.cardProg)
+      radius: height / 2
       color: "transparent"
     }
 

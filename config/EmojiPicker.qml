@@ -199,7 +199,10 @@ Scope {
     exclusionMode: ExclusionMode.Ignore
     color: "transparent"
     WlrLayershell.namespace: "quickshell-modal"
-    BackgroundEffect.blurRegion: Region { item: TransparencyState.transparent && card.cardProg > 0 ? blurTracker : null }
+    BackgroundEffect.blurRegion: Region {
+      item: TransparencyState.transparent && card.cardProg > 0 ? blurTracker : null
+      radius: blurTracker.radius
+    }
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
     visible: root.open || root.closePending
@@ -334,8 +337,8 @@ Scope {
           cellHeight: root.cellSize
           model: root.results
           currentIndex: root.selIdx
-          highlight: Rectangle { color: M3.surfaceOn }
-          highlightMoveDuration: 120
+          highlight: Rectangle { color: M3.secondaryContainer; radius: M3.shapeMedium }
+          highlightMoveDuration: 160
 
           delegate: Rectangle {
             required property var modelData
@@ -345,11 +348,18 @@ Scope {
             readonly property bool isKeyboardSelected: root.selIdx === index
             readonly property bool isHovered: root.hoverIdx === index
             color: isHovered ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
+            Behavior on color {
+              CAnim {}
+            }
 
             Text {
               anchors.centerIn: parent
               text: root.allEmojis[parent.modelData] ?? ""
               font.pixelSize: 22
+              scale: parent.isKeyboardSelected || parent.isHovered ? 1.12 : 1
+              Behavior on scale {
+                Anim { type: Anim.FastEffects }
+              }
             }
 
             MouseArea {
