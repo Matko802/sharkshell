@@ -845,7 +845,7 @@ Item {
     color: root.withAlpha(M3.surfaceContainer, Math.min(Theme.surfaceAlpha, 0.95))
     radius: M3.shapeMedium
     border.width: 1
-    border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
+    border.color: M3.borderActive
     z: 100
 
     MouseArea {

@@ -61,7 +61,10 @@ Singleton {
   readonly property int shapeMedium: Math.round(CornerState.radius * 0.75)
   readonly property int shapeLarge: Math.round(CornerState.radius)
   readonly property int shapeExtraLarge: Math.round(CornerState.radius * 1.75)
-  readonly property int shapeFull: 9999
+  readonly property int shapeFull: Math.round(CornerState.radius)
+
+  readonly property color borderActive: primary
+  readonly property color borderInactive: outlineVariant
 
   readonly property int elevationMargin: 10
   readonly property int stateLayerOpacity: 12

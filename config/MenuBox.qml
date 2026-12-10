@@ -141,7 +141,7 @@ Item {
     opacity: TransparencyState.transparent ? 1 : 1 - root.offsetScale
     anchors.horizontalCenter: parent.horizontalCenter
     color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
-    border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
+    border.color: M3.borderActive
     border.width: 1
     radius: M3.shapeExtraLarge
     clip: true

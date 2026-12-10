@@ -26,7 +26,7 @@ Rectangle {
   height: root.tile + 32
   radius: M3.shapeExtraLarge
   color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
-  border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
+  border.color: M3.borderActive
   border.width: 1
 
   onOpenChanged: {
@@ -96,7 +96,7 @@ Rectangle {
         readonly property bool isHover: root.hoverIdx === index
         readonly property bool active: isSel || isHover
         color: active ? M3.secondaryContainer : M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
-        border.color: active ? M3.primary : M3.overlay(M3.outlineVariant, 0.4 * Theme.surfaceAlpha)
+        border.color: active ? M3.borderActive : M3.borderInactive
         border.width: 1
         radius: M3.shapeLarge
 

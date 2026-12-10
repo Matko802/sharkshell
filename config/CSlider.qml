@@ -113,7 +113,7 @@ Item {
     x: root.fill + root.handleMargin
     width: root.handleWidth
     height: root.handleHeight
-    radius: width / 2
+    radius: M3.shapeFull
     color: M3.primary
 
     Behavior on height {

@@ -244,7 +244,7 @@ Item {
             Rectangle {
               anchors.fill: parent
               anchors.margins: 2
-              radius: height / 2
+              radius: M3.shapeFull
               color: parent.active ? M3.secondaryContainer : (tabArea.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
               Behavior on color { CAnim {} }
             }
@@ -912,6 +912,10 @@ Item {
                               Layout.fillHeight: true
                               Rectangle {
                                 anchors.fill: parent
+                                topLeftRadius: M3.shapeMedium
+                                bottomLeftRadius: M3.shapeMedium
+                                topRightRadius: 0
+                                bottomRightRadius: 0
                                 color: mPrevMa.pressed ? M3.primary : "transparent"
                               }
                               QIcon {
@@ -956,6 +960,10 @@ Item {
                               Layout.fillHeight: true
                               Rectangle {
                                 anchors.fill: parent
+                                topLeftRadius: 0
+                                bottomLeftRadius: 0
+                                topRightRadius: M3.shapeMedium
+                                bottomRightRadius: M3.shapeMedium
                                 color: mNextMa.pressed ? M3.primary : "transparent"
                               }
                               QIcon {

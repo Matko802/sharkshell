@@ -41,7 +41,7 @@ Item {
     anchors.centerIn: parent
     implicitWidth: clockCenterRow.implicitWidth + 14
     implicitHeight: 22
-    radius: height / 2
+    radius: M3.shapeFull
     color: clockCenterMa.containsMouse ? Theme.fg : "transparent"
     RowLayout {
       id: clockCenterRow
@@ -70,7 +70,7 @@ Item {
       Rectangle {
         Layout.preferredWidth: 6; Layout.preferredHeight: 6
         Layout.alignment: Qt.AlignVCenter
-        radius: 3
+        radius: M3.shapeFull
         visible: clockCenterLabel.notifCount > 0
         color: clockCenterMa.containsMouse ? Theme.bg : Theme.fg
       }
@@ -121,7 +121,7 @@ Item {
       Layout.bottomMargin: 4
       implicitWidth: quickSettingsRow.implicitWidth + 14
       Behavior on implicitWidth { NumberAnimation { duration: Theme.animFast; easing.type: Theme.easingOut } }
-      radius: height / 2
+      radius: M3.shapeFull
       color: (root.qsHover && !root.menuOpen) ? Theme.fg : "transparent"
 
       Battery { id: bat }

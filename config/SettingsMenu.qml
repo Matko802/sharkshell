@@ -263,7 +263,7 @@ Item {
               Rectangle {
                 anchors.fill: parent
                 anchors.margins: 2
-                radius: height / 2
+                radius: M3.shapeFull
                 color: parent.active ? M3.secondaryContainer : (tabArea.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
                 Behavior on color { CAnim {} }
               }
@@ -494,7 +494,7 @@ Item {
                     Rectangle {
                       Layout.preferredWidth: 36
                       Layout.preferredHeight: 36
-                      radius: 18
+                      radius: M3.shapeFull
                       clip: true
     color: M3.surfaceContainerHighest
                       border.color: M3.outlineVariant
@@ -1483,6 +1483,7 @@ Item {
     Layout.fillWidth: true
     Layout.preferredHeight: 32
     color: "transparent"
+    radius: M3.shapeMedium
     border.color: M3.outlineVariant
     border.width: 1
 

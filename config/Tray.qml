@@ -345,7 +345,7 @@ Row {
         width: root.cardW
         height: Math.min(380, flick.contentHeight + 16)
         color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
-        border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
+        border.color: M3.borderActive
         border.width: 1
         radius: M3.shapeLarge
         clip: true

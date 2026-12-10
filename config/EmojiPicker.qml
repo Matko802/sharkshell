@@ -240,7 +240,7 @@ Scope {
       width: root.cols * root.cellSize + 20
       height: col.implicitHeight + 16
       color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
-      border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
+      border.color: M3.borderActive
       border.width: 1
       radius: M3.shapeExtraLarge
       clip: true
@@ -266,7 +266,7 @@ Scope {
           color: M3.surfaceContainerHighest
           border.color: search.activeFocus ? M3.primary : M3.outline
           border.width: 1
-          radius: height / 2
+          radius: M3.shapeFull
           RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 6

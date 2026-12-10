@@ -11,10 +11,10 @@ Rectangle {
 
   width: 380
   height: 56
-  radius: height / 2
+  radius: M3.shapeExtraLarge
   color: M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
   border.width: 1
-  border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
+  border.color: M3.borderInactive
   opacity: root.shown ? 1 : 0
   scale: root.shown ? 1 : 0.94
   anchors.bottomMargin: root.shown ? 64 : -(root.height + 20)
@@ -39,7 +39,7 @@ Rectangle {
       Layout.preferredHeight: 36
       Layout.minimumHeight: 36
       Layout.maximumHeight: 36
-      radius: width / 2
+      radius: M3.shapeExtraLarge
       color: root.muted ? M3.errorContainer : M3.secondaryContainer
 
       Behavior on color { ColorAnimation { duration: M3.motionShort2 } }

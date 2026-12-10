@@ -224,7 +224,7 @@ Scope {
 
     color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
     radius: M3.shapeLarge
-    border.color: root.urgency === 2 ? M3.error : M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
+    border.color: root.urgency === 2 ? M3.error : M3.borderInactive
     border.width: root.urgency === 2 ? 2 : 1
     implicitWidth: 340
     implicitHeight: col.implicitHeight + Theme.paddingS * 2 + 4

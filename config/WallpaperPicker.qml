@@ -505,7 +505,7 @@ Scope {
       width: panel.width
       height: 28
       color: M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
-      border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
+      border.color: M3.borderActive
       border.width: 1
       radius: M3.shapeFull
       opacity: panel.opacity
@@ -527,7 +527,7 @@ Scope {
             Rectangle {
               anchors.fill: parent
               anchors.margins: 2
-              radius: height / 2
+              radius: M3.shapeFull
               color: parent.active ? M3.secondaryContainer : "transparent"
             }
             Text {
@@ -559,7 +559,7 @@ Scope {
       readonly property real slideProg: (panel.anchors.leftMargin + panel.width) / (20 + panel.width)
       color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
       opacity: (panel.anchors.leftMargin + panel.width) / (20 + panel.width)
-      border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
+      border.color: M3.borderActive
       radius: M3.shapeExtraLarge
 
       MouseArea {

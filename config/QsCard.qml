@@ -21,7 +21,7 @@ Rectangle {
   signal activity()
 
   color: M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
-  border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
+  border.color: M3.borderActive
   border.width: 1
   radius: M3.shapeExtraLarge
   clip: true

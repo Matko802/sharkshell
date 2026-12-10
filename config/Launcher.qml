@@ -579,7 +579,7 @@ Scope {
       width: root.boxWidth
       height: col.implicitHeight + 16
       color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
-      border.color: M3.overlay(M3.outlineVariant, 0.45 * Theme.surfaceAlpha)
+      border.color: M3.borderActive
       radius: M3.shapeExtraLarge
       border.width: 1
       property real offsetScale: root.open ? 0 : 1
@@ -604,7 +604,7 @@ Scope {
           Layout.preferredHeight: 28
           color: M3.surfaceContainerHighest
           border.color: search.activeFocus ? M3.primary : M3.outline
-          radius: height / 2
+          radius: M3.shapeFull
           border.width: 1
           RowLayout {
             anchors.fill: parent
