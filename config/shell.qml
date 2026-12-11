@@ -304,7 +304,6 @@ ShellRoot {
       anchors.fill: bar
       anchors.margins: 1
       color: "transparent"
-      visible: false
       radius: Math.max(0, bar.radius - 1)
     }
   }
@@ -405,7 +404,6 @@ ShellRoot {
           anchors.fill: parent
           anchors.margins: 1
           color: "transparent"
-          visible: false
           radius: Math.max(0, tiles.radius - 1)
         }
 
@@ -597,7 +595,6 @@ ShellRoot {
           anchors.fill: parent
           anchors.margins: 1
           color: "transparent"
-          visible: false
           radius: Math.max(0, card.radius - 1)
         }
 

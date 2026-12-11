@@ -517,7 +517,6 @@ Scope {
         anchors.fill: parent
         anchors.margins: 1
         color: "transparent"
-        visible: false
         radius: Math.max(0, tabsPill.radius - 1)
       }
 
@@ -587,7 +586,6 @@ Scope {
         anchors.fill: parent
         anchors.margins: 1
         color: "transparent"
-        visible: false
         radius: Math.max(0, panel.radius - 1)
       }
 

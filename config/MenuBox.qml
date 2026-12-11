@@ -137,6 +137,16 @@ Item {
   }
 
   Rectangle {
+    id: cardBlur
+    x: card.x + 1
+    y: card.y + 1
+    width: Math.max(0, card.width - 2)
+    height: Math.max(0, card.height - 2)
+    radius: Math.max(0, card.radius - 1)
+    color: "transparent"
+  }
+
+  Rectangle {
     id: card
     width: Pixel.snap(700, root.dpr)
     height: Pixel.snap(424, root.dpr)
@@ -149,15 +159,6 @@ Item {
     radius: M3.shapeExtraLarge
     clip: true
     visible: root.shown
-
-    Rectangle {
-      id: cardBlur
-      anchors.fill: parent
-      anchors.margins: 1
-      color: "transparent"
-      visible: false
-      radius: Math.max(0, card.radius - 1)
-    }
 
     Item {
       id: clockContent

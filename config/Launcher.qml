@@ -574,6 +574,16 @@ Scope {
     }
 
     Rectangle {
+      id: cardBlur
+      x: card.x + 1
+      y: card.y + 1
+      width: Math.max(0, card.width - 2)
+      height: Math.max(0, card.height - 2)
+      radius: Math.max(0, card.radius - 1)
+      color: "transparent"
+    }
+
+    Rectangle {
       id: card
       readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
       x: Pixel.snap((parent.width - width) / 2, card.dpr)
@@ -589,15 +599,6 @@ Scope {
         Anim {}
       }
       opacity: TransparencyState.transparent ? 1 : 1 - offsetScale
-
-      Rectangle {
-        id: cardBlur
-        anchors.fill: parent
-        anchors.margins: 1
-        color: "transparent"
-        visible: false
-        radius: Math.max(0, card.radius - 1)
-      }
 
       ColumnLayout {
         id: col
