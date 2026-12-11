@@ -105,33 +105,29 @@ Item {
     }
   }
 
-  Rectangle {
-    id: inactiveTrack
+  Item {
+    id: inactiveClip
 
     anchors.verticalCenter: parent.verticalCenter
-    x: root.remainingX
-    width: Math.max(0, root.width - x - 2)
+    x: handle.x + root.handleWidth
+    width: Math.max(0, root.width - x)
     height: root.trackHeight
-    radius: M3.shapeFull
-    color: M3.secondaryContainer
-    opacity: root.remainingOpacity
 
-    Behavior on x {
-      enabled: !root.dragging
-      Anim {
-        type: Anim.DefaultSpatial
+    clip: true
+
+    Rectangle {
+      id: inactiveTrack
+
+      x: -inactiveClip.x
+      width: Math.max(0, root.width - 2)
+      height: root.trackHeight
+      radius: M3.shapeFull
+      color: M3.secondaryContainer
+      opacity: root.remainingOpacity
+
+      Behavior on color {
+        CAnim {}
       }
-    }
-
-    Behavior on width {
-      enabled: !root.dragging
-      Anim {
-        type: Anim.DefaultSpatial
-      }
-    }
-
-    Behavior on color {
-      CAnim {}
     }
   }
 
@@ -211,6 +207,7 @@ Item {
       root.pulse()
     }
     onWheel: wheel => {
+      wheel.accepted = true
       const delta = wheel.angleDelta.y > 0 ? root.wheelStep : -root.wheelStep
       root.userSet(root.clamp01(root.shown + delta))
       root.pulse()
