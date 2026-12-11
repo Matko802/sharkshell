@@ -548,8 +548,8 @@ Scope {
     color: "transparent"
     WlrLayershell.namespace: "quickshell-modal"
     BackgroundEffect.blurRegion: Region {
-      item: TransparencyState.transparent && (root.open || root.closePending) ? card : null
-      radius: card.radius
+      item: TransparencyState.transparent && (root.open || root.closePending) ? cardBlur : null
+      radius: cardBlur ? cardBlur.radius : 0
     }
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
@@ -589,6 +589,15 @@ Scope {
         Anim {}
       }
       opacity: TransparencyState.transparent ? 1 : 1 - offsetScale
+
+      Rectangle {
+        id: cardBlur
+        anchors.fill: parent
+        anchors.margins: 1
+        color: "transparent"
+        visible: false
+        radius: Math.max(0, card.radius - 1)
+      }
 
       ColumnLayout {
         id: col

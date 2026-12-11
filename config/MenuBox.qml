@@ -15,7 +15,7 @@ Item {
   readonly property bool clockOpen: ClockState.open && (!ClockState.screen || ClockState.screen === root.targetScreen)
   readonly property bool settingsOpen: SettingsState.open && (!SettingsState.screen || SettingsState.screen === root.targetScreen)
   readonly property bool open: root.clockOpen || root.settingsOpen
-  readonly property Item blurItem: card
+  readonly property Item blurItem: cardBlur
 
   property bool shown: false
   property bool handingOver: false
@@ -149,6 +149,15 @@ Item {
     radius: M3.shapeExtraLarge
     clip: true
     visible: root.shown
+
+    Rectangle {
+      id: cardBlur
+      anchors.fill: parent
+      anchors.margins: 1
+      color: "transparent"
+      visible: false
+      radius: Math.max(0, card.radius - 1)
+    }
 
     Item {
       id: clockContent

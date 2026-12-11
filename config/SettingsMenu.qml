@@ -1,9 +1,11 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
+import Quickshell.Widgets
 import Quickshell.Services.Pipewire
 
 Item {
@@ -369,14 +371,16 @@ Item {
           }
         }
 
-        Item {
+        ClippingRectangle {
           Layout.fillWidth: true
           Layout.fillHeight: true
-          clip: true
+          color: "transparent"
+          bottomRightRadius: M3.shapeExtraLarge
 
           Flickable {
             id: pageFlick
             anchors.fill: parent
+            anchors.bottomMargin: 10
             contentWidth: swipeContent.width
             contentHeight: {
               const page = swipeRow.children[root.activeTab]
@@ -389,6 +393,26 @@ Item {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick
+
+            ScrollBar.vertical: ScrollBar {
+              id: pageScroll
+              width: 12
+              policy: pageFlick.contentHeight > pageFlick.height + 1 ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+              contentItem: Item {
+                implicitWidth: 12
+
+                Rectangle {
+                  width: 4
+                  height: parent.height
+                  anchors.right: parent.right
+                  anchors.rightMargin: 7
+                  radius: M3.shapeFull
+                  color: M3.surfaceVariantOn
+                  opacity: pageScroll.pressed ? 1 : (pageScroll.active ? 0.8 : 0)
+                  Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                }
+              }
+            }
 
             Item {
               id: swipeContent
@@ -1155,18 +1179,6 @@ Item {
                 }
               }
             }
-          }
-
-          Rectangle {
-            id: scrollThumb
-            visible: pageFlick.contentHeight > pageFlick.height + 1
-            width: 3
-            height: Math.max(26, pageFlick.height * pageFlick.height / Math.max(1, pageFlick.contentHeight))
-            radius: 9999
-            color: M3.surfaceVariantOn
-            opacity: 0.55
-            x: parent.width - 6
-            y: (pageFlick.height - height) * pageFlick.contentY / Math.max(1, pageFlick.contentHeight - pageFlick.height)
           }
         }
       }

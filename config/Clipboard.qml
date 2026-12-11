@@ -393,9 +393,9 @@ Scope {
     Rectangle {
       id: cardBlur
       anchors.centerIn: parent
-      width: Math.ceil(root.boxWidth * card.cardProg)
-      height: Math.ceil(card.height * card.cardProg)
-      radius: card.radius
+      width: Math.max(0, Math.ceil(root.boxWidth * card.cardProg) - 2)
+      height: Math.max(0, Math.ceil(card.height * card.cardProg) - 2)
+      radius: Math.max(0, card.radius - 1)
       color: "transparent"
     }
 
@@ -404,9 +404,9 @@ Scope {
       anchors.horizontalCenter: card.horizontalCenter
       anchors.bottom: card.top
       anchors.bottomMargin: 22 - 14 * card.cardProg
-      width: Math.ceil(240 * card.cardProg)
-      height: Math.ceil(28 * card.cardProg)
-      radius: M3.shapeFull
+      width: Math.max(0, Math.ceil(240 * card.cardProg) - 2)
+      height: Math.max(0, Math.ceil(28 * card.cardProg) - 2)
+      radius: Math.max(0, Math.round(pillBlur.height / 2) - 1)
       color: "transparent"
     }
 

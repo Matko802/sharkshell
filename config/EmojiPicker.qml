@@ -229,9 +229,9 @@ Scope {
     Rectangle {
       id: blurTracker
       anchors.centerIn: parent
-      width: Math.ceil((root.cols * root.cellSize + 20) * card.cardProg)
-      height: Math.ceil(card.height * card.cardProg)
-      radius: card.radius
+      width: Math.max(0, Math.ceil((root.cols * root.cellSize + 20) * card.cardProg) - 2)
+      height: Math.max(0, Math.ceil(card.height * card.cardProg) - 2)
+      radius: Math.max(0, card.radius - 1)
       color: "transparent"
     }
 

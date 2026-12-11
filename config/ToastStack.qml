@@ -114,8 +114,8 @@ Scope {
       color: "transparent"
       WlrLayershell.namespace: "quickshell-modal"
       BackgroundEffect.blurRegion: Region {
-        item: TransparencyState.transparent && toastWin.blurReady ? card : null
-        radius: card.radius
+        item: TransparencyState.transparent && toastWin.blurReady ? card.blurItem : null
+        radius: card.blurItem.radius
       }
       WlrLayershell.layer: WlrLayer.Overlay
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
@@ -233,6 +233,17 @@ Scope {
     property bool entered: false
     property bool dismissing: false
     property real dragOff: 0
+
+    readonly property Item blurItem: cardBlur
+
+    Rectangle {
+      id: cardBlur
+      anchors.fill: parent
+      anchors.margins: 1
+      color: "transparent"
+      visible: false
+      radius: Math.max(0, root.radius - 1)
+    }
 
     Timer { id: enterTimer; interval: 16; running: true; repeat: false; onTriggered: root.entered = true }
 

@@ -477,11 +477,11 @@ Scope {
     color: "transparent"
     WlrLayershell.namespace: "quickshell-modal"
     BackgroundEffect.blurRegion: Region {
-      item: TransparencyState.transparent ? panel : null
-      radius: panel.radius
+      item: TransparencyState.transparent ? panelBlur : null
+      radius: panelBlur.radius
       Region {
-        item: tabsPill
-        radius: tabsPill.radius
+        item: TransparencyState.transparent ? tabsPillBlur : null
+        radius: tabsPillBlur.radius
       }
     }
     WlrLayershell.layer: WlrLayer.Overlay
@@ -511,6 +511,15 @@ Scope {
       radius: M3.shapeFull
       opacity: panel.opacity
       scale: panel.slideProg
+
+      Rectangle {
+        id: tabsPillBlur
+        anchors.fill: parent
+        anchors.margins: 1
+        color: "transparent"
+        visible: false
+        radius: Math.max(0, tabsPill.radius - 1)
+      }
 
       RowLayout {
         anchors.fill: parent
@@ -572,6 +581,15 @@ Scope {
       clip: true
       Behavior on anchors.leftMargin { NumberAnimation { duration: 170; easing.type: Easing.OutExpo } }
       Behavior on scale { NumberAnimation { duration: 170; easing.type: Easing.OutExpo } }
+
+      Rectangle {
+        id: panelBlur
+        anchors.fill: parent
+        anchors.margins: 1
+        color: "transparent"
+        visible: false
+        radius: Math.max(0, panel.radius - 1)
+      }
 
       focus: true
 

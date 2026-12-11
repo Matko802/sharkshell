@@ -313,8 +313,8 @@ Row {
       color: "transparent"
       WlrLayershell.namespace: "quickshell-modal"
       BackgroundEffect.blurRegion: Region {
-        item: TransparencyState.transparent && root.open ? card : null
-        radius: card.radius
+        item: TransparencyState.transparent && root.open ? cardBlur : null
+        radius: cardBlur.radius
       }
       WlrLayershell.layer: WlrLayer.Overlay
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
@@ -352,6 +352,15 @@ Row {
         border.width: Pixel.hairline(Window.window ? Window.window.devicePixelRatio : 1)
         radius: M3.shapeLarge
         clip: true
+
+        Rectangle {
+          id: cardBlur
+          anchors.fill: parent
+          anchors.margins: 1
+          color: "transparent"
+          visible: false
+          radius: Math.max(0, card.radius - 1)
+        }
 
         Flickable {
           id: flick

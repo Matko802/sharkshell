@@ -263,8 +263,8 @@ Scope {
     color: "transparent"
     WlrLayershell.namespace: "quickshell-modal"
     BackgroundEffect.blurRegion: Region {
-      item: TransparencyState.transparent ? panel : null
-      radius: panel.radius
+      item: TransparencyState.transparent ? panelBlur : null
+      radius: panelBlur.radius
     }
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
@@ -293,6 +293,15 @@ Scope {
       radius: M3.shapeExtraLarge
       clip: true
       Behavior on anchors.leftMargin { NumberAnimation { duration: 170; easing.type: Easing.OutExpo } }
+
+      Rectangle {
+        id: panelBlur
+        anchors.fill: parent
+        anchors.margins: 1
+        color: "transparent"
+        visible: false
+        radius: Math.max(0, panel.radius - 1)
+      }
 
       Column {
         id: listViewCol

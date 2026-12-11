@@ -259,8 +259,8 @@ ShellRoot {
     color: "transparent"
     WlrLayershell.namespace: "quickshell-modal"
     BackgroundEffect.blurRegion: Region {
-      item: TransparencyState.transparent && bar.shown ? bar : null
-      radius: bar.radius
+      item: TransparencyState.transparent ? osdBlur : null
+      radius: osdBlur.radius
     }
     WlrLayershell.layer: WlrLayer.Overlay
     implicitWidth: 380
@@ -298,6 +298,15 @@ ShellRoot {
       anchors.horizontalCenter: parent.horizontalCenter
       anchors.bottom: parent.bottom
     }
+
+    Rectangle {
+      id: osdBlur
+      anchors.fill: bar
+      anchors.margins: 1
+      color: "transparent"
+      visible: false
+      radius: Math.max(0, bar.radius - 1)
+    }
   }
 
   component ControlCenterCard: Item {
@@ -310,7 +319,7 @@ ShellRoot {
     readonly property bool shown: card.shown
     property int maxCardHeight: Math.max(320, Math.min(640, (ccCard.targetScreen?.height ?? 900) - 80))
     readonly property real cardHeight: Pixel.snap(Math.min(card.contentHeight + 32, maxCardHeight), ccCard.dpr)
-    readonly property Item blurItem: card
+    readonly property Item blurItem: card.blurItem
 
     visible: ccCard.shown && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
 
@@ -362,12 +371,12 @@ ShellRoot {
       color: "transparent"
       WlrLayershell.namespace: "quickshell-modal"
       BackgroundEffect.blurRegion: Region {
-        item: TransparencyState.transparent ? panel : null
-        radius: tiles.radius
+        item: TransparencyState.transparent ? powerBlur : null
+        radius: powerBlur.radius
       }
       WlrLayershell.layer: WlrLayer.Overlay
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-      visible: (PowerState.open || PowerState.closePending) && !LockState.locked
+      visible: (PowerState.open || PowerState.closePending || panel.offsetScale < 0.999) && !LockState.locked
 
       onVisibleChanged: {
         if (visible && PowerState.open)
@@ -381,14 +390,24 @@ ShellRoot {
 
       Item {
         id: panel
-        anchors.centerIn: parent
+        readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
+        property real offsetScale: PowerState.open ? 0 : 1
         width: tiles.width
         height: tiles.height
-        opacity: PowerState.open ? 1 : 0
-        scale: PowerState.open ? 1 : 0.94
+        x: Pixel.snap((parent.width - width) / 2, panel.dpr)
+        y: Pixel.snap(Theme.barHeight + 10, panel.dpr) - (height + Theme.barHeight + 22) * offsetScale
+        opacity: TransparencyState.transparent ? 1 : 1 - offsetScale
         focus: true
-        Behavior on opacity { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
-        Behavior on scale { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
+        Behavior on offsetScale { Anim {} }
+
+        Rectangle {
+          id: powerBlur
+          anchors.fill: parent
+          anchors.margins: 1
+          color: "transparent"
+          visible: false
+          radius: Math.max(0, tiles.radius - 1)
+        }
 
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: function(event) {
@@ -542,8 +561,8 @@ ShellRoot {
       color: "transparent"
       WlrLayershell.namespace: "quickshell-polkit"
       BackgroundEffect.blurRegion: Region {
-        item: TransparencyState.transparent && dialogWindow.visible ? card : null
-        radius: card.radius
+        item: TransparencyState.transparent && dialogWindow.visible ? polkitBlur : null
+        radius: polkitBlur.radius
       }
       WlrLayershell.layer: WlrLayer.Overlay
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
@@ -572,6 +591,15 @@ ShellRoot {
         border.width: Pixel.hairline(card.dpr)
         radius: M3.shapeExtraLarge
         focus: true
+
+        Rectangle {
+          id: polkitBlur
+          anchors.fill: parent
+          anchors.margins: 1
+          color: "transparent"
+          visible: false
+          radius: Math.max(0, card.radius - 1)
+        }
 
         Keys.onEscapePressed: root.cancel()
 
