@@ -20,7 +20,10 @@ Scope {
   readonly property string niriBlur: root.niriDir + "/niri/blur.kdl"
   readonly property string niriCorners: root.niriDir + "/niri/corners.kdl"
 
-  property bool ready: false
+  property bool amountLoaded: false
+  property bool flagLoaded: false
+  property bool dirsReady: false
+  readonly property bool ready: root.amountLoaded && root.flagLoaded && root.dirsReady
   property bool applyPending: false
   property bool niriReloadQueued: false
   property bool niriAwaitingReply: false
@@ -70,7 +73,9 @@ Scope {
     onLoaded: {
       const v = parseFloat(text().trim())
       if (!isNaN(v)) root.amount = Math.min(root.amountMax, Math.max(0, v))
+      root.amountLoaded = true
     }
+    onLoadFailed: root.amountLoaded = true
     onFileChanged: reload()
   }
 
@@ -82,7 +87,9 @@ Scope {
     onLoaded: {
       const t = text().trim()
       if (t !== "") root.transparent = (t === "1")
+      root.flagLoaded = true
     }
+    onLoadFailed: root.flagLoaded = true
     onFileChanged: reload()
   }
 
@@ -363,7 +370,7 @@ Scope {
     command: ["bash", "-c",
       "mkdir -p " + Util.shellQuote(root.cacheDir) + " " + Util.shellQuote(root.niriDir + "/niri") + " " + Util.shellQuote(root.niriDir + "/kitty")]
     onExited: {
-      root.ready = true
+      root.dirsReady = true
       if (root.applyPending)
         root.scheduleApply()
     }

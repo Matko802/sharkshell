@@ -1269,6 +1269,7 @@ Item {
 
     StateLayer {
       id: navState
+      showHoverBackground: false
       radius: M3.shapeFull
       onClicked: root.activeTab = nav.navIndex
     }
@@ -1290,23 +1291,28 @@ Item {
 
     default property alias contentData: groupCol.data
 
+    readonly property real borderW: 1 / root.dpr
+
     Layout.fillWidth: true
-    implicitHeight: groupCol.implicitHeight + 2
+    implicitHeight: groupCol.implicitHeight + group.borderW * 2
     color: "transparent"
     radius: M3.shapeLarge
-    border.width: 1 / root.dpr
+    border.width: group.borderW
     border.color: M3.outlineVariant
-    clip: true
 
-    ColumnLayout {
-      id: groupCol
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.top: parent.top
-      anchors.leftMargin: 1
-      anchors.rightMargin: 1
-      anchors.topMargin: 1
-      spacing: 0
+    ClippingRectangle {
+      anchors.fill: parent
+      anchors.margins: group.borderW
+      color: "transparent"
+      radius: Math.max(0, group.radius - group.borderW)
+
+      ColumnLayout {
+        id: groupCol
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        spacing: 0
+      }
     }
   }
 
@@ -1357,7 +1363,7 @@ Item {
 
     Rectangle {
       anchors.fill: parent
-      color: row.active ? M3.primary : "transparent"
+      color: row.active ? M3.primary : (rowState.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
       Behavior on color { CAnim {} }
     }
 
@@ -1417,6 +1423,7 @@ Item {
 
     StateLayer {
       id: rowState
+      showHoverBackground: false
       radius: M3.shapeMedium
       onClicked: row.activated()
     }
@@ -1651,6 +1658,7 @@ Item {
 
     StateLayer {
       id: rowState
+      showHoverBackground: false
       radius: M3.shapeMedium
       disabled: row.dimmed
       onClicked: row.activated()
@@ -1722,6 +1730,7 @@ Item {
 
     StateLayer {
       id: rowState
+      showHoverBackground: false
       radius: M3.shapeMedium
       onClicked: row.activated()
     }
@@ -1769,6 +1778,7 @@ Item {
 
     StateLayer {
       id: rowState
+      showHoverBackground: false
       radius: M3.shapeFull
       onClicked: row.activated()
     }

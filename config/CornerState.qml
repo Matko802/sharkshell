@@ -9,6 +9,8 @@ Scope {
   readonly property real def: 16
   readonly property real max: 32
   property real radius: root.def
+  property bool ready: false
+  property bool loading: false
 
   function setRadius(v) {
     v = parseFloat(v)
@@ -20,7 +22,10 @@ Scope {
     root.setRadius(root.def)
   }
 
-  onRadiusChanged: radiusFile.setText(String(Math.round(root.radius * 10) / 10))
+  onRadiusChanged: {
+    if (root.ready && !root.loading)
+      radiusFile.setText(String(Math.round(root.radius * 10) / 10))
+  }
 
   IpcHandler {
     target: "corner"
@@ -34,9 +39,13 @@ Scope {
     watchChanges: true
     printErrors: false
     onLoaded: {
+      root.loading = true
       const v = parseFloat(text().trim())
       if (!isNaN(v)) root.radius = Math.min(root.max, Math.max(0, v))
+      root.loading = false
+      root.ready = true
     }
+    onLoadFailed: root.ready = true
     onFileChanged: reload()
   }
 }
