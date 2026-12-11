@@ -1,8 +1,10 @@
 import QtQuick
+import QtQuick.Window
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
+import "Pixel.js" as Pixel
 
 Scope {
   id: root
@@ -283,12 +285,12 @@ Scope {
       anchors.top: parent.top
       anchors.topMargin: 80
       anchors.leftMargin: root.opened ? 20 : -width
-      width: 400
-      height: listViewCol.implicitHeight + 16
+      width: Pixel.snap(400, Window.window ? Window.window.devicePixelRatio : 1)
+      height: Pixel.snap(listViewCol.implicitHeight + 16, Window.window ? Window.window.devicePixelRatio : 1)
       color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
       opacity: (panel.anchors.leftMargin + panel.width) / (20 + panel.width)
       border.color: M3.borderActive
-      border.width: 1
+      border.width: Pixel.hairline(Window.window ? Window.window.devicePixelRatio : 1)
       radius: M3.shapeExtraLarge
       clip: true
       Behavior on anchors.leftMargin { NumberAnimation { duration: 170; easing.type: Easing.OutExpo } }
@@ -343,7 +345,7 @@ Scope {
             radius: M3.shapeFull
             color: clearMa.containsMouse ? M3.overlay(M3.surfaceOn, 0.12) : "transparent"
             border.color: M3.outline
-            border.width: 1
+            border.width: Pixel.hairline(Window.window ? Window.window.devicePixelRatio : 1)
             Text {
               anchors.centerIn: parent
               text: "Clear"

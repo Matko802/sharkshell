@@ -1,9 +1,14 @@
 import QtQuick
+import Quickshell
+import QtQuick.Window
+import "Pixel.js" as Pixel
 
 IconButton {
   id: root
 
   property bool bordered: false
+
+  readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
 
   type: IconButton.Text
   isRound: !bordered
@@ -15,9 +20,9 @@ IconButton {
   inactiveOnColour: M3.surfaceOn
   activeOnColour: M3.primaryOn
 
-  border.width: bordered ? 1 : 0
+  border.width: bordered ? Pixel.hairline(root.dpr) : 0
   border.color: M3.outline
 
-  implicitWidth: 18
-  implicitHeight: 18
+  implicitWidth: Pixel.even(18, root.dpr)
+  implicitHeight: Pixel.even(18, root.dpr)
 }

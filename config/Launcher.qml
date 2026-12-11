@@ -1,9 +1,11 @@
 import QtQuick
+import QtQuick.Window
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Widgets
+import "Pixel.js" as Pixel
 
 Scope {
   id: root
@@ -574,14 +576,15 @@ Scope {
 
     Rectangle {
       id: card
-      anchors.horizontalCenter: parent.horizontalCenter
-      y: (parent.height - height) / 2 + (parent.height / 2 + height / 2 + 8) * offsetScale
-      width: root.boxWidth
-      height: col.implicitHeight + 16
+      readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
+      x: Pixel.snap((parent.width - width) / 2, card.dpr)
+      y: Pixel.snap((parent.height - height) / 2, card.dpr) + (parent.height / 2 + height / 2 + 8) * offsetScale
+      width: Pixel.snap(root.boxWidth, card.dpr)
+      height: Pixel.snap(col.implicitHeight + 16, card.dpr)
       color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
       border.color: M3.borderActive
       radius: M3.shapeExtraLarge
-      border.width: 1
+      border.width: Pixel.hairline(card.dpr)
       property real offsetScale: root.open ? 0 : 1
       Behavior on offsetScale {
         Anim {}
@@ -605,7 +608,7 @@ Scope {
           color: M3.surfaceContainerHighest
           border.color: search.activeFocus ? M3.primary : M3.outline
           radius: M3.shapeFull
-          border.width: 1
+          border.width: Pixel.hairline(Window.window ? Window.window.devicePixelRatio : 1)
           RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 6
@@ -819,7 +822,7 @@ Scope {
           color: "transparent"
           border.color: M3.outlineVariant
           radius: M3.shapeMedium
-          border.width: 1
+          border.width: Pixel.hairline(Window.window ? Window.window.devicePixelRatio : 1)
           RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 6

@@ -1,9 +1,11 @@
 import QtQuick
+import QtQuick.Window
 import QtQuick.Layouts
 import QtMultimedia
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
+import "Pixel.js" as Pixel
 
 Scope {
   id: root
@@ -499,14 +501,14 @@ Scope {
 
     Rectangle {
       id: tabsPill
-      anchors.horizontalCenter: panel.horizontalCenter
-      anchors.bottom: panel.top
-      anchors.bottomMargin: 8
-      width: panel.width
-      height: 28
+      readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
+      x: Pixel.snap(panel.x, tabsPill.dpr)
+      y: Pixel.snap(panel.y - height - Pixel.snap(8, tabsPill.dpr), tabsPill.dpr)
+      width: Pixel.snap(panel.width, tabsPill.dpr)
+      height: Pixel.snap(28, tabsPill.dpr)
       color: M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
       border.color: M3.borderActive
-      border.width: 1
+      border.width: Pixel.hairline(tabsPill.dpr)
       radius: M3.shapeFull
       opacity: panel.opacity
       scale: panel.slideProg
@@ -549,13 +551,14 @@ Scope {
 
     Rectangle {
       id: panel
+      readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
       anchors.left: parent.left
       anchors.top: parent.top
       anchors.topMargin: 80
       anchors.leftMargin: root.panning ? -width : (root.opened ? 20 : -width)
       anchors.bottom: parent.bottom
       anchors.bottomMargin: 10
-      width: 176
+      width: Pixel.snap(176, panel.dpr)
       readonly property real slideProg: (panel.anchors.leftMargin + panel.width) / (20 + panel.width)
       color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
       opacity: (panel.anchors.leftMargin + panel.width) / (20 + panel.width)
@@ -566,7 +569,7 @@ Scope {
         anchors.fill: parent
         hoverEnabled: false
       }
-      border.width: 1
+      border.width: Pixel.hairline(panel.dpr)
       clip: true
       Behavior on anchors.leftMargin { NumberAnimation { duration: 170; easing.type: Easing.OutExpo } }
       Behavior on scale { NumberAnimation { duration: 170; easing.type: Easing.OutExpo } }
@@ -674,7 +677,7 @@ Scope {
           readonly property bool backEnabled: root.navPos > 0
           color: backMa.containsMouse ? M3.primary : "transparent"
           border.color: M3.outlineVariant
-          border.width: 1
+          border.width: Pixel.hairline(Window.window ? Window.window.devicePixelRatio : 1)
           Text {
             anchors.centerIn: parent
             text: "<"
@@ -699,7 +702,7 @@ Scope {
           readonly property bool fwdEnabled: root.navPos < root.navHistory.length - 1
           color: fwdMa.containsMouse ? M3.primary : "transparent"
           border.color: M3.outlineVariant
-          border.width: 1
+          border.width: Pixel.hairline(Window.window ? Window.window.devicePixelRatio : 1)
           Text {
             anchors.centerIn: parent
             text: ">"
@@ -723,7 +726,7 @@ Scope {
           radius: M3.shapeMedium
           color: homeMa.containsMouse ? M3.primary : "transparent"
           border.color: M3.outlineVariant
-          border.width: 1
+          border.width: Pixel.hairline(Window.window ? Window.window.devicePixelRatio : 1)
           QIcon { anchors.centerIn: parent; name: "home"; size: 16; color: homeMa.containsMouse ? M3.primaryOn : M3.surfaceOn }
           MouseArea { id: homeMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.goHome() }
         }
@@ -734,7 +737,7 @@ Scope {
         height: 22
         color: root.editingDir ? M3.primary : "transparent"
         border.color: M3.outlineVariant
-        border.width: 1
+        border.width: Pixel.hairline(Window.window ? Window.window.devicePixelRatio : 1)
 
         TextInput {
           id: dirInput
@@ -999,7 +1002,7 @@ Scope {
           anchors.margins: 3
           radius: M3.shapeMedium
           color: modelData.filePath === page.picker.selectedImage ? M3.overlay(M3.primary, 0.16) : (gridMa.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
-          border.width: gridMa.containsMouse || modelData.filePath === page.picker.selectedImage ? 2 : 0
+          border.width: gridMa.containsMouse || modelData.filePath === page.picker.selectedImage ? 2 / (Window.window ? Window.window.devicePixelRatio : 1) : 0
           border.color: modelData.filePath === page.picker.selectedImage ? M3.primary : M3.outline
         }
 

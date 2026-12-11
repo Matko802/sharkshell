@@ -11,6 +11,8 @@ import Quickshell.Services.Mpris
 Item {
   id: root
 
+  readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
+
   property var targetScreen: null
   property bool shown: false
   property int activeTab: ClockState.tab
@@ -488,7 +490,7 @@ Item {
                     color: M3.surfaceContainerHighest
                     border.color: M3.outlineVariant
                     radius: M3.shapeMedium
-                    border.width: 1
+                    border.width: 1 / root.dpr
                     opacity: 1 - Math.min(0.8, Math.abs(dCard.dragOff) / dCard.width)
                     transform: Translate { x: dCard.dragOff }
                     RowLayout {
@@ -631,7 +633,7 @@ Item {
                   color: "transparent"
                   border.color: M3.outlineVariant
                   radius: M3.shapeMedium
-                  border.width: 1
+                  border.width: 1 / root.dpr
                   ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: 8
@@ -903,7 +905,7 @@ Item {
                           color: M3.surfaceContainerHighest
                           border.color: M3.outlineVariant
                           radius: M3.shapeMedium
-                          border.width: 1
+                          border.width: 1 / root.dpr
                           RowLayout {
                             anchors.fill: parent
                             spacing: 0
@@ -1012,7 +1014,7 @@ Item {
                             radius: M3.shapeFull
                             color: progressBar.hovered ? M3.surfaceContainerHighest : M3.outlineVariant
                             border.color: M3.outlineVariant
-                            border.width: progressBar.hovered ? 1 : 0
+                            border.width: progressBar.hovered ? 1 / root.dpr : 0
                             clip: true
                             property real fillW: width * Math.max(0, Math.min(1, mediaSingle.cur ? mediaSingle.cur.position / Math.max(1, mediaSingle.cur.length) : 0))
                             Behavior on width { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
@@ -1123,7 +1125,7 @@ Item {
                           autoTransform: true
                           retainWhileLoading: true
                           sourceSize: {
-                            const dpr = Screen.devicePixelRatio ?? 1
+                            const dpr = Window.window ? Window.window.devicePixelRatio : 1
                             return Qt.size(Math.max(1, Math.ceil(width * dpr)), Math.max(1, Math.ceil(height * dpr)))
                           }
                           visible: mediaSingle.displayArt !== "" && artImg.status !== Image.Error
@@ -1152,7 +1154,7 @@ Item {
                             anchors.fill: parent
                             color: (tabHover.containsMouse) ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
                             border.color: M3.outlineVariant
-                            border.width: (tabHover.containsMouse) ? 1 : 0
+                            border.width: (tabHover.containsMouse) ? 1 / root.dpr : 0
                             radius: M3.shapeFull
                           }
                           RowLayout {

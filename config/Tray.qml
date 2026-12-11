@@ -1,12 +1,16 @@
 import QtQuick
+import QtQuick.Window
 import Quickshell
 import Quickshell.Services.SystemTray
 import QtQuick.Layouts
 import Quickshell.Wayland
+import "Pixel.js" as Pixel
 
 Row {
   id: trayRoot
   spacing: Theme.spacingS
+
+  readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
 
   property var menuOwner: null
 
@@ -127,7 +131,7 @@ Row {
           height: 8
           color: "transparent"
           border.color: M3.outline
-          border.width: 1
+          border.width: Pixel.hairline(Window.window ? Window.window.devicePixelRatio : 1)
         }
 
         Image {
@@ -261,7 +265,7 @@ Row {
 
     signal requestClose()
 
-    readonly property real cardW: 240
+    readonly property real cardW: Pixel.snap(240, Window.window ? Window.window.devicePixelRatio : 1)
 
     function scenePos(item) {
       let x = 0
@@ -278,8 +282,8 @@ Row {
     readonly property point anchorPos: root.anchorItem ? root.scenePos(root.anchorItem) : Qt.point(0, 0)
     readonly property point iconPos: Qt.point(root.anchorPos.x + (root.anchorItem ? root.anchorItem.width / 2 : 0),
       root.anchorPos.y + (root.anchorItem ? root.anchorItem.height : 0))
-    readonly property real cardX: Math.max(8, Math.min(root.anchorWindow.width - root.cardW - 8, root.iconPos.x - root.cardW / 2))
-    readonly property real cardY: Theme.barHeight + 4
+    readonly property real cardX: Pixel.snap(Math.max(8, Math.min(root.anchorWindow.width - root.cardW - 8, root.iconPos.x - root.cardW / 2)), Window.window ? Window.window.devicePixelRatio : 1)
+    readonly property real cardY: Pixel.snap(Theme.barHeight + 4, Window.window ? Window.window.devicePixelRatio : 1)
 
     property real showProg: root.open ? 1 : 0
     Behavior on showProg { NumberAnimation { duration: 150; easing.type: Easing.OutExpo } }
@@ -343,10 +347,10 @@ Row {
         y: root.cardY - 8 * (1 - root.showProg)
         opacity: root.showProg
         width: root.cardW
-        height: Math.min(380, flick.contentHeight + 16)
+        height: Pixel.snap(Math.min(380, flick.contentHeight + 16), Window.window ? Window.window.devicePixelRatio : 1)
         color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
         border.color: M3.borderActive
-        border.width: 1
+        border.width: Pixel.hairline(Window.window ? Window.window.devicePixelRatio : 1)
         radius: M3.shapeLarge
         clip: true
 

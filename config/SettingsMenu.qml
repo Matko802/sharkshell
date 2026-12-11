@@ -325,7 +325,7 @@ Item {
                   color: root.hoverIdx === 0 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
                   border.color: root.hoverIdx === 0 ? M3.outline : M3.outlineVariant
                   radius: M3.shapeMedium
-                  border.width: 1
+                  border.width: 1 / root.dpr
                   MouseArea {
                     anchors.fill: parent
                     hoverEnabled: true
@@ -372,7 +372,7 @@ Item {
                   color: root.hoverIdx === -9 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
                   border.color: root.hoverIdx === -9 ? M3.outline : M3.outlineVariant
                   radius: M3.shapeMedium
-                  border.width: 1
+                  border.width: 1 / root.dpr
                   MouseArea {
                     anchors.fill: parent
                     hoverEnabled: true
@@ -485,7 +485,7 @@ Item {
                   color: "transparent"
                   border.color: M3.outlineVariant
                   radius: M3.shapeMedium
-                  border.width: 1
+                  border.width: 1 / root.dpr
                   RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: 12
@@ -498,7 +498,7 @@ Item {
                       clip: true
     color: M3.surfaceContainerHighest
                       border.color: M3.outlineVariant
-                      border.width: 1
+                      border.width: 1 / root.dpr
                       Image {
                         anchors.fill: parent
                         source: AvatarState.path !== "" ? Util.fileUrl(AvatarState.path) : ""
@@ -536,7 +536,7 @@ Item {
                       Layout.preferredHeight: 26
                       color: root.hoverIdx === -6 ? M3.primary : "transparent"
                       border.color: M3.outlineVariant
-                      border.width: 1
+                      border.width: 1 / root.dpr
                       Text {
                         anchors.centerIn: parent
                         text: "Choose"
@@ -559,7 +559,7 @@ Item {
                       visible: AvatarState.path !== ""
                       color: root.hoverIdx === -7 ? M3.primary : "transparent"
                       border.color: M3.outlineVariant
-                      border.width: 1
+                      border.width: 1 / root.dpr
                       Text {
                         anchors.centerIn: parent
                         text: "Clear"
@@ -585,7 +585,7 @@ Item {
                   color: "transparent"
                   border.color: M3.outlineVariant
                   radius: M3.shapeMedium
-                  border.width: 1
+                  border.width: 1 / root.dpr
                   RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: 12
@@ -652,7 +652,7 @@ Item {
                   border.color: root.selIdx === 0 ? M3.primary
                        : (root.hoverIdx === -10 ? M3.outline : M3.outlineVariant)
                   radius: M3.shapeMedium
-                  border.width: 1
+                  border.width: 1 / root.dpr
                   MouseArea {
                     anchors.fill: parent
                     hoverEnabled: true
@@ -702,7 +702,7 @@ Item {
                   border.color: root.selIdx === 1 ? M3.primary
                        : (root.hoverIdx === -11 ? M3.outline : M3.outlineVariant)
                   radius: M3.shapeMedium
-                  border.width: 1
+                  border.width: 1 / root.dpr
                   MouseArea {
                     anchors.fill: parent
                     hoverEnabled: true
@@ -752,7 +752,7 @@ Item {
                   border.color: root.selIdx === 2 ? M3.primary
                        : (root.hoverIdx === -13 ? M3.outline : M3.outlineVariant)
                   radius: M3.shapeMedium
-                  border.width: 1
+                  border.width: 1 / root.dpr
                   MouseArea {
                     anchors.fill: parent
                     hoverEnabled: true
@@ -803,7 +803,7 @@ Item {
                   border.color: root.selIdx === 3 ? M3.primary
                        : (root.hoverIdx === -14 ? M3.outline : M3.outlineVariant)
                   radius: M3.shapeMedium
-                  border.width: 1
+                  border.width: 1 / root.dpr
                   MouseArea {
                     anchors.fill: parent
                     hoverEnabled: true
@@ -853,7 +853,7 @@ Item {
                   border.color: root.selIdx === 4 ? M3.primary
                        : (root.hoverIdx === -15 ? M3.outline : M3.outlineVariant)
                   radius: M3.shapeMedium
-                  border.width: 1
+                  border.width: 1 / root.dpr
                   MouseArea {
                     anchors.fill: parent
                     hoverEnabled: true
@@ -903,7 +903,7 @@ Item {
                   border.color: root.selIdx === 5 ? M3.primary
                        : (root.hoverIdx === -16 ? M3.outline : M3.outlineVariant)
                   radius: M3.shapeMedium
-                  border.width: 1
+                  border.width: 1 / root.dpr
                   MouseArea {
                     anchors.fill: parent
                     hoverEnabled: true
@@ -952,7 +952,7 @@ Item {
                   border.color: root.selIdx === 6 ? M3.primary
                        : (root.hoverIdx === -17 ? M3.outline : M3.outlineVariant)
                   radius: M3.shapeMedium
-                  border.width: 1
+                  border.width: 1 / root.dpr
                   MouseArea {
                     anchors.fill: parent
                     hoverEnabled: true
@@ -1018,7 +1018,7 @@ Item {
                     opacity: available ? 1 : 0.4
                     color: PerfMode.mode === modelData ? M3.primary : (perfMa.containsMouse && available ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
                     border.color: PerfMode.mode === modelData ? M3.primary : (perfMa.containsMouse && available ? M3.outline : M3.outlineVariant)
-                    border.width: 1
+                    border.width: 1 / root.dpr
                     RowLayout {
                       anchors.fill: parent
                       anchors.leftMargin: 12
@@ -1056,7 +1056,7 @@ Item {
                   color: M3.error
                   border.color: M3.error
                   radius: M3.shapeMedium
-                  border.width: 1
+                  border.width: 1 / root.dpr
                   Text {
                     anchors.centerIn: parent
                     text: "System reports degraded performance"
@@ -1121,7 +1121,7 @@ Item {
                       Layout.preferredHeight: 44
                       color: root.hoverIdx === -30 - rowIdx ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
                       border.color: root.hoverIdx === -30 - rowIdx ? M3.outline : M3.outlineVariant
-                      border.width: 1
+                      border.width: 1 / root.dpr
                       RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 12
@@ -1156,7 +1156,7 @@ Item {
                           anchors.fill: parent
                           color: root.hoverIdx === -30 - rowIdx ? M3.primary : "transparent"
                           border.color: M3.outlineVariant
-                          border.width: 1
+                          border.width: 1 / root.dpr
                           Text {
                             anchors.centerIn: parent
                             text: root.expandedApp === rowIdx ? "Hide" : "Change"
@@ -1189,7 +1189,7 @@ Item {
                           Layout.preferredHeight: 30
                           color: root.hoverIdx === -40 - index ? M3.overlay(M3.surfaceOn, 0.08) : (DefaultApps.currentIdOf(rowCat) === modelData.id ? M3.surfaceContainerHighest : "transparent")
                           border.color: root.hoverIdx === -40 - index ? M3.outline : M3.outlineVariant
-                          border.width: 1
+                          border.width: 1 / root.dpr
                           RowLayout {
                             anchors.fill: parent
                             anchors.leftMargin: 12
@@ -1244,7 +1244,7 @@ Item {
                   color: "transparent"
                   border.color: M3.outlineVariant
                   radius: M3.shapeMedium
-                  border.width: 1
+                  border.width: 1 / root.dpr
 
                   ColumnLayout {
                     id: infoCol
@@ -1411,7 +1411,7 @@ Item {
              : (root.hoverIdx === index ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
         border.color: root.selIdx === index ? M3.primary
              : (modelData.def ? M3.outline : (root.hoverIdx === index ? M3.outline : M3.outlineVariant))
-        border.width: 1
+        border.width: 1 / root.dpr
         opacity: modelData.header ? 0 : 1
       }
       MouseArea {
@@ -1485,7 +1485,7 @@ Item {
     color: "transparent"
     radius: M3.shapeMedium
     border.color: M3.outlineVariant
-    border.width: 1
+    border.width: 1 / root.dpr
 
     RowLayout {
       anchors.fill: parent

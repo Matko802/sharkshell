@@ -1,11 +1,15 @@
 import QtQuick
+import QtQuick.Window
 import Quickshell
 import QtQuick.Layouts
 import Quickshell.Io
 import Quickshell.Services.Pipewire
+import "Pixel.js" as Pixel
 
 Rectangle {
   id: root
+
+  readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
 
   property bool active: true
   property bool swallowClicks: false
@@ -20,9 +24,9 @@ Rectangle {
 
   signal activity()
 
-  color: M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
+  color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
   border.color: M3.borderActive
-  border.width: 1
+  border.width: Pixel.hairline(root.dpr)
   radius: M3.shapeExtraLarge
   clip: true
 
@@ -37,7 +41,7 @@ Rectangle {
   Flickable {
     id: flick
     anchors.fill: parent
-    anchors.margins: 14
+    anchors.margins: Pixel.snap(14, root.dpr)
     contentWidth: flick.width
     contentHeight: qs.height
     clip: true
@@ -125,6 +129,7 @@ Rectangle {
         id: volSlider
         Layout.fillWidth: true
         wheelStep: 0.05
+        wavy: true
         value: Audio.vol < 0 ? 0 : Audio.vol / 100
         onUserSet: v => Audio.setVol(v * 100)
       }
@@ -163,6 +168,7 @@ Rectangle {
         id: micSlider
         Layout.fillWidth: true
         wheelStep: 0.05
+        wavy: true
         value: Audio.micVol < 0 ? 0 : Audio.micVol / 100
         onUserSet: v => Audio.setMicVol(v * 100)
       }
@@ -274,6 +280,7 @@ Rectangle {
             CSlider {
               Layout.fillWidth: true
               wheelStep: 0.05
+              wavy: true
               value: modelData.audio ? modelData.audio.volume : 0
               onUserSet: v => { if (modelData.audio) modelData.audio.volume = Math.max(0, Math.min(1.5, v)) }
             }
@@ -453,7 +460,7 @@ Rectangle {
               radius: M3.shapeSmall
               color: M3.surfaceContainerHighest
               border.color: pwInput.activeFocus ? M3.primary : M3.outline
-              border.width: 1
+              border.width: Pixel.hairline(root.dpr)
               TextInput {
                 id: pwInput
                 anchors.fill: parent
@@ -487,7 +494,7 @@ Rectangle {
                 radius: M3.shapeFull
                 color: pwOkMa.pressed ? M3.primary : M3.secondaryContainer
                 border.color: M3.outlineVariant
-                border.width: 1
+                border.width: Pixel.hairline(root.dpr)
                 Text {
                   anchors.centerIn: parent
                   text: "connect"
@@ -507,7 +514,7 @@ Rectangle {
                 radius: M3.shapeFull
                 color: pwNoMa.pressed ? M3.surfaceContainerHighest : "transparent"
                 border.color: M3.outlineVariant
-                border.width: 1
+                border.width: Pixel.hairline(root.dpr)
                 Text {
                   anchors.centerIn: parent
                   text: "cancel"

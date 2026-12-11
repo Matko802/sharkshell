@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import Quickshell
 import Quickshell.Wayland
 import QtQml.Models
@@ -225,7 +226,7 @@ Scope {
     color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
     radius: M3.shapeLarge
     border.color: root.urgency === 2 ? M3.error : M3.borderInactive
-    border.width: root.urgency === 2 ? 2 : 1
+    border.width: (root.urgency === 2 ? 2 : 1) / (Window.window ? Window.window.devicePixelRatio : 1)
     implicitWidth: 340
     implicitHeight: col.implicitHeight + Theme.paddingS * 2 + 4
 

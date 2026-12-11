@@ -1,8 +1,13 @@
 import QtQuick
+import Quickshell
+import QtQuick.Window
 import Quickshell.Io
+import "Pixel.js" as Pixel
 
 Rectangle {
   id: root
+
+  readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
 
   property bool open: false
   readonly property string fontFamily: Theme.fontFamily
@@ -22,12 +27,12 @@ Rectangle {
   ]
   readonly property var entries: root.canHibernate ? root.allEntries : root.allEntries.filter(e => e.name !== "Hibernate")
 
-  width: root.entries.length * root.tile + Math.max(0, root.entries.length - 1) * root.tileSpacing + 32
-  height: root.tile + 32
+  width: Pixel.snap(root.entries.length * root.tile + Math.max(0, root.entries.length - 1) * root.tileSpacing + 32, root.dpr)
+  height: Pixel.snap(root.tile + 32, root.dpr)
   radius: M3.shapeExtraLarge
   color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
   border.color: M3.borderActive
-  border.width: 1
+  border.width: Pixel.hairline(root.dpr)
 
   onOpenChanged: {
     if (open) {
@@ -97,7 +102,7 @@ Rectangle {
         readonly property bool active: isSel || isHover
         color: active ? M3.secondaryContainer : M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
         border.color: active ? M3.borderActive : M3.borderInactive
-        border.width: 1
+        border.width: Pixel.hairline(root.dpr)
         radius: M3.shapeLarge
 
         Column {

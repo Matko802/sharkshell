@@ -1,10 +1,14 @@
 import QtQuick
+import QtQuick.Window
 import Quickshell
+import "Pixel.js" as Pixel
 
 Item {
   id: root
   anchors.fill: parent
   visible: root.shown
+
+  readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
 
   property var targetScreen: null
   signal choose(string action)
@@ -135,14 +139,14 @@ Item {
 
   Rectangle {
     id: card
-    width: 700
-    height: 424
+    width: Pixel.snap(700, root.dpr)
+    height: Pixel.snap(424, root.dpr)
+    x: Pixel.snap((root.width - width) / 2, root.dpr)
     y: 10 - (height + 22) * root.offsetScale
     opacity: TransparencyState.transparent ? 1 : 1 - root.offsetScale
-    anchors.horizontalCenter: parent.horizontalCenter
     color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
     border.color: M3.borderActive
-    border.width: 1
+    border.width: Pixel.hairline(root.dpr)
     radius: M3.shapeExtraLarge
     clip: true
     visible: root.shown

@@ -1,8 +1,10 @@
 import QtQuick
+import QtQuick.Window
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
+import "Pixel.js" as Pixel
 
 Scope {
   id: root
@@ -236,12 +238,14 @@ Scope {
 
     Rectangle {
       id: card
-      anchors.centerIn: parent
-      width: root.cols * root.cellSize + 20
-      height: col.implicitHeight + 16
+      readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
+      x: Pixel.snap((parent.width - width) / 2, card.dpr)
+      y: Pixel.snap((parent.height - height) / 2, card.dpr)
+      width: Pixel.snap(root.cols * root.cellSize + 20, card.dpr)
+      height: Pixel.snap(col.implicitHeight + 16, card.dpr)
       color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
       border.color: M3.borderActive
-      border.width: 1
+      border.width: Pixel.hairline(card.dpr)
       radius: M3.shapeExtraLarge
       clip: true
       property real cardProg: root.open ? 1 : 0
@@ -265,7 +269,7 @@ Scope {
           Layout.preferredHeight: 28
           color: M3.surfaceContainerHighest
           border.color: search.activeFocus ? M3.primary : M3.outline
-          border.width: 1
+          border.width: Pixel.hairline(card.dpr)
           radius: M3.shapeFull
           RowLayout {
             anchors.fill: parent

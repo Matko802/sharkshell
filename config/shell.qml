@@ -3,9 +3,11 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import QtQuick
+import QtQuick.Window
 import QtQuick.Layouts
 import QtQuick.Effects
 import Quickshell.Services.Polkit
+import "Pixel.js" as Pixel
 
 ShellRoot {
   id: root
@@ -304,10 +306,11 @@ ShellRoot {
     anchors.fill: parent
 
     property var targetScreen
-    readonly property int cardWidth: 356
+    readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
+    readonly property real cardWidth: Pixel.snap(356, ccCard.dpr)
     readonly property bool shown: card.shown
     property int maxCardHeight: Math.max(320, Math.min(640, (ccCard.targetScreen?.height ?? 900) - 80))
-    readonly property int cardHeight: Math.min(card.contentHeight + 32, maxCardHeight)
+    readonly property real cardHeight: Pixel.snap(Math.min(card.contentHeight + 32, maxCardHeight), ccCard.dpr)
     readonly property Item blurItem: card
 
     visible: ccCard.shown && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
@@ -321,7 +324,7 @@ ShellRoot {
       id: cardHolder
       anchors.top: parent.top
       anchors.right: parent.right
-      anchors.rightMargin: 8
+      anchors.rightMargin: Pixel.snap(8, ccCard.dpr)
       width: ccCard.cardWidth
       height: ccCard.cardHeight
 
@@ -559,12 +562,15 @@ ShellRoot {
       Rectangle {
         id: card
 
-        anchors.centerIn: parent
-        width: 380
-        height: column.implicitHeight + 32
+        readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
+
+        x: Pixel.snap((parent.width - width) / 2, card.dpr)
+        y: Pixel.snap((parent.height - height) / 2, card.dpr)
+        width: Pixel.snap(380, card.dpr)
+        height: Pixel.snap(column.implicitHeight + 32, card.dpr)
         color: M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
         border.color: M3.borderActive
-        border.width: 1
+        border.width: Pixel.hairline(card.dpr)
         radius: M3.shapeExtraLarge
         focus: true
 
@@ -660,7 +666,7 @@ ShellRoot {
             visible: root.flow?.isResponseRequired ?? false
             color: M3.surfaceContainerHighest
             border.color: password.activeFocus ? M3.primary : M3.outline
-            border.width: password.activeFocus ? 2 : 1
+            border.width: (password.activeFocus ? 2 : 1) / (Window.window ? Window.window.devicePixelRatio : 1)
             radius: M3.shapeSmall
 
             TextInput {

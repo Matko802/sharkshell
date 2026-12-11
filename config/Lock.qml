@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import QtQuick.Layouts
 import QtQuick.Controls.Fusion
 import Qt5Compat.GraphicalEffects
@@ -6,6 +7,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Services.Pam
+import "Pixel.js" as Pixel
 
 Scope {
   id: root
@@ -159,7 +161,7 @@ Scope {
               clip: true
               color: M3.surfaceContainerHighest
               border.color: M3.outlineVariant
-              border.width: 2
+              border.width: 2 / (Window.window ? Window.window.devicePixelRatio : 1)
               Image {
                 anchors.fill: parent
                 source: AvatarState.path !== "" ? Util.fileUrl(AvatarState.path) : ""
@@ -237,7 +239,7 @@ Scope {
                 color: M3.surfaceContainerHighest
                 border.color: lockContext.showFailure ? M3.error : (passwordBox.activeFocus ? M3.primary : M3.outline)
                 radius: M3.shapeSmall
-                border.width: passwordBox.activeFocus ? 2 : 1
+                border.width: (passwordBox.activeFocus ? 2 : 1) / (Window.window ? Window.window.devicePixelRatio : 1)
               }
 
               focus: true
@@ -393,10 +395,10 @@ Scope {
             id: lockMenu
             anchors.top: parent.top
             anchors.right: parent.right
-            anchors.topMargin: 6
-            anchors.rightMargin: 8
-            width: 356
-            height: Math.min(lockMenu.contentHeight + 28, 500)
+            anchors.topMargin: Pixel.snap(6, Window.window ? Window.window.devicePixelRatio : 1)
+            anchors.rightMargin: Pixel.snap(8, Window.window ? Window.window.devicePixelRatio : 1)
+            width: Pixel.snap(356, Window.window ? Window.window.devicePixelRatio : 1)
+            height: Pixel.snap(Math.min(lockMenu.contentHeight + 28, 500), Window.window ? Window.window.devicePixelRatio : 1)
             visible: lockMenu.shown
             active: surf.menuOpen && surf.contentShown
             open: surf.menuOpen && surf.contentShown

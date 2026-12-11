@@ -1,8 +1,10 @@
 import QtQuick
+import QtQuick.Window
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
+import "Pixel.js" as Pixel
 
 Scope {
   id: root
@@ -341,14 +343,14 @@ Scope {
 
     Rectangle {
       id: tabsPill
-      anchors.horizontalCenter: card.horizontalCenter
-      anchors.bottom: card.top
-      anchors.bottomMargin: 8
-      width: 240
-      height: 28
+      readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
+      x: Pixel.snap(card.x + (card.width - width) / 2, tabsPill.dpr)
+      y: Pixel.snap(card.y - height - Pixel.snap(8, tabsPill.dpr), tabsPill.dpr)
+      width: Pixel.snap(240, tabsPill.dpr)
+      height: Pixel.snap(28, tabsPill.dpr)
       color: M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
       border.color: M3.borderActive
-      border.width: 1
+      border.width: Pixel.hairline(tabsPill.dpr)
       radius: M3.shapeFull
       opacity: root.open ? Math.min(1, card.cardProg * 1.6) : 1
       scale: card.cardProg
@@ -411,14 +413,16 @@ Scope {
 
     Rectangle {
       id: card
-      anchors.centerIn: parent
+      readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
       property real cardProg: root.open ? 1 : 0
       scale: cardProg
-      width: root.boxWidth
-      height: col.implicitHeight + 16
+      x: Pixel.snap((parent.width - width) / 2, card.dpr)
+      y: Pixel.snap((parent.height - height) / 2, card.dpr)
+      width: Pixel.snap(root.boxWidth, card.dpr)
+      height: Pixel.snap(col.implicitHeight + 16, card.dpr)
       color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
       border.color: M3.borderActive
-      border.width: 1
+      border.width: Pixel.hairline(card.dpr)
       radius: M3.shapeExtraLarge
       clip: true
       opacity: root.open ? Math.min(1, cardProg * 1.6) : 1
@@ -440,7 +444,7 @@ Scope {
           Layout.preferredHeight: 28
           color: M3.surfaceContainerHighest
           border.color: search.activeFocus ? M3.primary : M3.outline
-          border.width: 1
+          border.width: Pixel.hairline(Window.window ? Window.window.devicePixelRatio : 1)
           radius: M3.shapeFull
           RowLayout {
             anchors.fill: parent
@@ -610,7 +614,7 @@ Scope {
                 cellHeight: root.imgCellH
                 model: root.imageEntries
                 currentIndex: root.selIdx
-                highlight: Rectangle { color: "transparent"; border.color: M3.primary; border.width: 2; radius: M3.shapeMedium }
+                highlight: Rectangle { color: "transparent"; border.color: M3.primary; border.width: 2 / (Window.window ? Window.window.devicePixelRatio : 1); radius: M3.shapeMedium }
                 highlightMoveDuration: 120
 
                 delegate: Rectangle {

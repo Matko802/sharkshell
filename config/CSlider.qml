@@ -5,6 +5,7 @@ Item {
 
   property real value: 0
   property real wheelStep: 0.04
+  property bool wavy: false
   signal userSet(real v)
 
   implicitWidth: 120
@@ -15,16 +16,19 @@ Item {
   property real dragValue: 0
   readonly property real shown: dragging ? Math.max(0, Math.min(1, dragValue)) : clamped
 
-  readonly property real handleMargin: M3.spacingExtraSmall
+  onShownChanged: if (!root.dragging) root.pulse()
+
+  readonly property real trackHeight: 6
+  readonly property real handleMargin: 2
   readonly property real handleWidth: 4
   readonly property real fill: Math.max(0, (width - handleWidth - handleMargin) * shown)
-  readonly property real handleHeight: {
-    const t = Math.max(0, Math.min(1, (height - 12) / 16))
-    const lerp = (a, b) => a + (b - a) * t
-    return height * (dragging ? lerp(3.5, 1.5) : lerp(3, 1.2))
-  }
-  readonly property real remainingX: root.fill + root.handleMargin * 3
-  readonly property real remainingOpacity: Math.min(Math.max(0, width - remainingX), 12) / 12
+  property real handleHeight: dragging ? 20 : 14
+  readonly property real remainingX: root.fill + root.handleMargin + root.handleWidth
+  readonly property real remainingOpacity: Math.min(Math.max(0, width - remainingX), 16) / 16
+
+  property real waveAmount: waving ? 1 : 0
+  property real wavePhase: 0
+  property bool waving: false
 
   property real pressStartX
   property real pressStartPos
@@ -34,17 +38,57 @@ Item {
     return Math.max(0, Math.min(1, v))
   }
 
-  Rectangle {
+  function pulse() {
+    if (!root.wavy)
+      return
+    root.waving = true
+    waveTimer.restart()
+  }
+
+  Behavior on waveAmount {
+    NumberAnimation {
+      duration: 180
+      easing.type: Easing.OutCubic
+    }
+  }
+
+  Behavior on handleHeight {
+    NumberAnimation {
+      duration: M3.motionExpressiveFastSpatial
+      easing.type: Easing.BezierSpline
+      easing.bezierCurve: M3.expressiveFastSpatial
+    }
+  }
+
+  NumberAnimation {
+    target: root
+    property: "wavePhase"
+    running: root.waveAmount > 0.005
+    loops: Animation.Infinite
+    from: 0
+    to: 1
+    duration: 1400
+    easing.type: Easing.Linear
+    onRunningChanged: if (!running) root.wavePhase = 0
+  }
+
+  Timer {
+    id: waveTimer
+    interval: 420
+    onTriggered: root.waving = false
+  }
+
+  WavyLine {
     id: activeTrack
 
     anchors.verticalCenter: parent.verticalCenter
-    x: 0
     width: root.fill
-    height: root.height
-    topLeftRadius: M3.shapeMedium
-    bottomLeftRadius: M3.shapeMedium
-    topRightRadius: M3.shapeExtraSmall / 2
-    bottomRightRadius: M3.shapeExtraSmall / 2
+    height: root.trackHeight + root.waveAmount * 8
+    lineWidth: root.trackHeight
+    amplitude: root.wavy ? root.waveAmount * 2.2 : 0
+    frequency: 5
+    phase: root.wavePhase
+    fullLength: root.width
     color: M3.primary
 
     Behavior on width {
@@ -66,14 +110,25 @@ Item {
 
     anchors.verticalCenter: parent.verticalCenter
     x: root.remainingX
-    width: Math.max(0, root.width - x)
-    height: root.height
-    topLeftRadius: M3.shapeExtraSmall / 2
-    bottomLeftRadius: M3.shapeExtraSmall / 2
-    topRightRadius: M3.shapeMedium
-    bottomRightRadius: M3.shapeMedium
+    width: Math.max(0, root.width - x - 2)
+    height: root.trackHeight
+    radius: M3.shapeFull
     color: M3.secondaryContainer
     opacity: root.remainingOpacity
+
+    Behavior on x {
+      enabled: !root.dragging
+      Anim {
+        type: Anim.DefaultSpatial
+      }
+    }
+
+    Behavior on width {
+      enabled: !root.dragging
+      Anim {
+        type: Anim.DefaultSpatial
+      }
+    }
 
     Behavior on color {
       CAnim {}
@@ -83,27 +138,12 @@ Item {
   Rectangle {
     anchors.right: parent.right
     anchors.verticalCenter: parent.verticalCenter
-    anchors.rightMargin: M3.spacingExtraSmall * root.remainingOpacity
-    width: M3.spacingExtraSmall * root.remainingOpacity
-    height: M3.spacingExtraSmall * root.remainingOpacity
+    anchors.rightMargin: 2
+    width: 4
+    height: 4
     radius: M3.shapeFull
     color: M3.primary
     opacity: root.remainingOpacity
-
-    Behavior on width {
-      NumberAnimation {
-        duration: M3.motionExpressiveDefaultEffects
-        easing.type: Easing.BezierSpline
-        easing.bezierCurve: M3.expressiveDefaultEffects
-      }
-    }
-    Behavior on height {
-      NumberAnimation {
-        duration: M3.motionExpressiveDefaultEffects
-        easing.type: Easing.BezierSpline
-        easing.bezierCurve: M3.expressiveDefaultEffects
-      }
-    }
   }
 
   Rectangle {
@@ -116,11 +156,10 @@ Item {
     radius: M3.shapeFull
     color: M3.primary
 
-    Behavior on height {
-      NumberAnimation {
-        duration: M3.motionExpressiveFastSpatial
-        easing.type: Easing.BezierSpline
-        easing.bezierCurve: M3.expressiveFastSpatial
+    Behavior on x {
+      enabled: !root.dragging
+      Anim {
+        type: Anim.DefaultSpatial
       }
     }
 
@@ -143,6 +182,10 @@ Item {
       root.pressStartPos = root.clamped
       root.dragMovement = 0
       root.dragValue = root.clamped
+      if (root.wavy) {
+        waveTimer.stop()
+        root.waving = true
+      }
     }
     onPositionChanged: e => {
       if (!pressed)
@@ -158,16 +201,19 @@ Item {
       if (ControlState.sliderDrags > 0)
         ControlState.sliderDrags--
       root.userSet(finalPos)
+      root.pulse()
     }
     onCanceled: {
       root.dragging = false
       root.dragMovement = 0
       if (ControlState.sliderDrags > 0)
         ControlState.sliderDrags--
+      root.pulse()
     }
     onWheel: wheel => {
       const delta = wheel.angleDelta.y > 0 ? root.wheelStep : -root.wheelStep
       root.userSet(root.clamp01(root.shown + delta))
+      root.pulse()
     }
   }
 }

@@ -1,23 +1,27 @@
 import QtQuick
+import QtQuick.Window
 import QtQuick.Layouts
 import Quickshell
+import "Pixel.js" as Pixel
 
 Rectangle {
   id: root
+
+  readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
 
   property bool shown: false
 
   readonly property bool muted: Audio.muted || Audio.vol <= 0
 
-  width: 380
-  height: 56
+  width: Pixel.snap(380, root.dpr)
+  height: Pixel.snap(56, root.dpr)
   radius: M3.shapeExtraLarge
   color: M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
-  border.width: 1
+  border.width: Pixel.hairline(root.dpr)
   border.color: M3.borderInactive
   opacity: root.shown ? 1 : 0
   scale: root.shown ? 1 : 0.94
-  anchors.bottomMargin: root.shown ? 64 : -(root.height + 20)
+  anchors.bottomMargin: root.shown ? Pixel.snap(64, root.dpr) : -(root.height + 20)
   transformOrigin: Item.Bottom
   visible: opacity > 0.01
 
@@ -60,20 +64,21 @@ Rectangle {
       }
     }
 
-    StyledSlider {
+    CSlider {
       id: osdSlider
       Layout.fillWidth: true
       Layout.preferredHeight: 36
       Layout.alignment: Qt.AlignVCenter
+      wavy: true
       value: Audio.vol < 0 ? 0 : Audio.vol / 100
-      onInteraction: v => {
+      onUserSet: v => {
         Audio.setVol(v * 100)
         hideTimer.restart()
       }
     }
 
     Text {
-      text: Math.max(0, Math.round(osdSlider.pos * 100))
+      text: Math.max(0, Math.round(osdSlider.shown * 100))
       color: root.muted ? M3.surfaceVariantOn : M3.primary
       font.family: Theme.fontFamily
       font.pixelSize: M3.labelLarge

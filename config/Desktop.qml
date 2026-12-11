@@ -1,12 +1,16 @@
 import QtQuick
+import QtQuick.Window
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Widgets
+import "Pixel.js" as Pixel
 
 Item {
   id: root
   anchors.fill: parent
+
+  readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
 
   readonly property string desktopDir: Quickshell.env("HOME") + "/Plocha"
   readonly property int cellW: 128
@@ -667,7 +671,7 @@ Item {
         anchors.margins: 2
         radius: M3.shapeSmall
         color: cell.isSelected ? root.withAlpha(M3.primary, 0.18) : (cell.hovered ? root.withAlpha(M3.surfaceOn, 0.08) : "transparent")
-        border.width: cell.isSelected ? 1 : 0
+        border.width: cell.isSelected ? Pixel.hairline(root.dpr) : 0
         border.color: M3.primary
         Behavior on color {
           ColorAnimation { duration: Theme.animFast }
@@ -706,7 +710,7 @@ Item {
         Rectangle {
           anchors.fill: parent
           color: "transparent"
-          border.width: cell.modelData.thumb !== "" && thumb.status === Image.Ready ? 1 : 0
+          border.width: cell.modelData.thumb !== "" && thumb.status === Image.Ready ? Pixel.hairline(root.dpr) : 0
           border.color: cell.hovered || cell.isSelected ? root.withAlpha(M3.primary, 0.9) : root.withAlpha(M3.surfaceOn, 0.35)
           Behavior on border.color {
             ColorAnimation { duration: Theme.animFast }
@@ -721,7 +725,7 @@ Item {
           anchors.bottom: parent.bottom
           anchors.margins: 3
           color: root.withAlpha(M3.surfaceContainer, 0.85)
-          border.width: 1
+          border.width: Pixel.hairline(root.dpr)
           border.color: root.withAlpha(M3.surfaceOn, 0.5)
 
           QIcon {
@@ -829,7 +833,7 @@ Item {
     width: Math.abs(root.bandEndX - root.bandStartX)
     height: Math.abs(root.bandEndY - root.bandStartY)
     color: root.withAlpha(M3.primary, 0.12)
-    border.width: 1
+    border.width: Pixel.hairline(root.dpr)
     border.color: root.withAlpha(M3.primary, 0.85)
     z: 50
   }
@@ -838,13 +842,13 @@ Item {
     id: menu
 
     visible: root.menuOpen
-    width: 210
-    height: menuCol.implicitHeight + 8
-    x: Math.max(8, Math.min(root.menuX, root.width - width - 8))
-    y: Math.max(8, Math.min(root.menuY, root.height - height - 8))
+    width: Pixel.snap(210, root.dpr)
+    height: Pixel.snap(menuCol.implicitHeight + 8, root.dpr)
+    x: Pixel.snap(Math.max(8, Math.min(root.menuX, root.width - width - 8)), root.dpr)
+    y: Pixel.snap(Math.max(8, Math.min(root.menuY, root.height - height - 8)), root.dpr)
     color: root.withAlpha(M3.surfaceContainer, Math.min(Theme.surfaceAlpha, 0.95))
     radius: M3.shapeMedium
-    border.width: 1
+    border.width: Pixel.hairline(root.dpr)
     border.color: M3.borderActive
     z: 100
 

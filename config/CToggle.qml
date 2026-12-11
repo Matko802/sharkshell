@@ -1,5 +1,8 @@
 import QtQuick
+import Quickshell
 import QtQuick.Shapes
+import QtQuick.Window
+import "Pixel.js" as Pixel
 
 Item {
   id: root
@@ -7,14 +10,21 @@ Item {
   property bool checked: false
   signal toggled(bool checked)
 
+  readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
+  readonly property point scenePos: root.mapToItem(null, 0, 0)
+  readonly property real snapX: Pixel.snap(scenePos.x, root.dpr) - scenePos.x
+  readonly property real snapY: Pixel.snap(scenePos.y, root.dpr) - scenePos.y
+
   implicitWidth: track.implicitWidth
   implicitHeight: track.implicitHeight
 
   Rectangle {
     id: track
 
-    implicitWidth: implicitHeight * 1.7
-    implicitHeight: M3.bodyMedium + M3.paddingSmall * 2
+    x: root.snapX
+    y: root.snapY
+    implicitWidth: Pixel.even(implicitHeight * 1.7, root.dpr)
+    implicitHeight: Pixel.even(M3.bodyMedium + M3.paddingSmall * 2, root.dpr)
     radius: M3.shapeFull
     color: {
       if (!root.enabled)
@@ -29,7 +39,9 @@ Item {
     Rectangle {
       id: handle
 
-      readonly property real nonAnimWidth: mouse.pressed ? implicitHeight * 1.2 : implicitHeight
+      readonly property real baseSize: Pixel.even(parent.implicitHeight - M3.paddingExtraSmall, root.dpr)
+      readonly property real inset: Pixel.even(M3.paddingExtraSmall / 2, root.dpr)
+      readonly property real nonAnimWidth: Pixel.even(mouse.pressed ? baseSize * 1.2 : baseSize, root.dpr)
 
       radius: M3.shapeFull
       color: {
@@ -38,9 +50,9 @@ Item {
         return root.checked ? M3.primaryOn : M3.outline
       }
 
-      x: root.checked ? parent.implicitWidth - nonAnimWidth - M3.paddingExtraSmall / 2 : M3.paddingExtraSmall / 2
+      x: root.checked ? parent.implicitWidth - nonAnimWidth - inset : inset
       implicitWidth: nonAnimWidth
-      implicitHeight: parent.implicitHeight - M3.paddingExtraSmall
+      implicitHeight: baseSize
       anchors.verticalCenter: parent.verticalCenter
 
       Behavior on color {
@@ -100,7 +112,7 @@ Item {
 
         anchors.centerIn: parent
         width: height
-        height: parent.implicitHeight - M3.paddingMedium
+        height: Pixel.even(parent.implicitHeight - M3.paddingMedium, root.dpr)
         preferredRendererType: Shape.CurveRenderer
         asynchronous: true
 
