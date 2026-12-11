@@ -24,14 +24,17 @@ Item {
   readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
   function snap(v) { return Math.round(v * root.dpr) / root.dpr }
 
+  readonly property int navWidth: 208
+  readonly property int pagePadding: 20
+
   readonly property var tabs: [
-    { name: "Theme", glyph: "wallpaper" },
-    { name: "Sound", glyph: "audio-volume-high" },
-    { name: "User", glyph: "user-circle" },
-    { name: "Visualizer", glyph: "equalizer" },
-    { name: "Power", glyph: "suspend" },
-    { name: "Apps", glyph: "settings" },
-    { name: "Info", glyph: "info" }
+    { name: "Appearance", glyph: "wallpaper", desc: "Theme, blur and transparency" },
+    { name: "Sound", glyph: "audio-volume-high", desc: "Input and output devices" },
+    { name: "Account", glyph: "user-circle", desc: "Profile picture" },
+    { name: "Visualizer", glyph: "equalizer", desc: "Audio visualization" },
+    { name: "Power", glyph: "suspend", desc: "Performance and idle" },
+    { name: "Apps", glyph: "settings", desc: "Default applications" },
+    { name: "About", glyph: "info", desc: "System information" }
   ]
 
   function fmtDur(s) {
@@ -69,7 +72,7 @@ Item {
   }
 
   readonly property var visualItems: !VisualizerState.visualizerAvailable ? [] : [{ kind: "mode" }, { kind: "bars" }, { kind: "topbar" }, { kind: "thickness" }, { kind: "fps" }, { kind: "smoothing" }, { kind: "width" }]
-  readonly property var currentItems: root.activeTab === 0 ? root.themeItems : (root.activeTab === 5 ? root.appsItems : (root.activeTab === 3 ? root.visualItems : (root.activeTab === 4 || root.activeTab === 6 ? [] : root.audioModel)))
+  readonly property var currentItems: root.activeTab === 0 ? root.themeItems : (root.activeTab === 5 ? root.appsItems : (root.activeTab === 3 ? root.visualItems : (root.activeTab === 2 || root.activeTab === 4 || root.activeTab === 6 ? [] : root.audioModel)))
 
   property int expandedApp: -1
   readonly property var appsItems: DefaultApps.rows
@@ -235,55 +238,145 @@ Item {
     }
   }
 
-  Item {
-    id: card
+  Row {
     anchors.fill: parent
-    clip: true
+
+    Item {
+      id: navRail
+
+      width: root.navWidth
+      height: parent.height
+
+      Rectangle {
+        anchors.right: parent.right
+        width: 1 / root.dpr
+        height: parent.height
+        color: M3.outlineVariant
+        opacity: 0.6
+      }
 
       ColumnLayout {
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        height: 424
-        spacing: 0
+        anchors.fill: parent
+        anchors.leftMargin: 12
+        anchors.rightMargin: 12
+        anchors.topMargin: 14
+        anchors.bottomMargin: 12
+        spacing: 2
 
         RowLayout {
           Layout.fillWidth: true
-          Layout.topMargin: 16
-          spacing: 0
-          Item { Layout.fillWidth: true }
-          Repeater {
-            model: root.tabs
-            delegate: Item {
-              required property var modelData
-              required property int index
-              Layout.preferredWidth: 80
-              Layout.preferredHeight: 28
-              property bool active: root.activeTab === index
-              Rectangle {
-                anchors.fill: parent
-                anchors.margins: 2
-                radius: M3.shapeFull
-                color: parent.active ? M3.secondaryContainer : (tabArea.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
-                Behavior on color { CAnim {} }
-              }
-              Text {
-                anchors.centerIn: parent
-                text: modelData.name
-                color: parent.active ? M3.secondaryContainerOn : M3.surfaceVariantOn
-                font.family: root.fontFamily
-                font.pixelSize: 12
-              }
-              MouseArea {
-                id: tabArea
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.activeTab = index
-              }
+          Layout.leftMargin: 4
+          Layout.bottomMargin: 12
+          spacing: 10
+
+          Rectangle {
+            Layout.preferredWidth: 34
+            Layout.preferredHeight: 34
+            radius: M3.shapeFull
+            color: M3.secondaryContainer
+            QIcon {
+              anchors.centerIn: parent
+              name: "settings"
+              size: 20
+              color: M3.secondaryContainerOn
             }
           }
-          Item { Layout.fillWidth: true }
+
+          ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 0
+            Text {
+              text: "Settings"
+              color: M3.surfaceOn
+              font.family: root.fontFamily
+              font.pixelSize: 15
+              font.weight: Font.DemiBold
+            }
+            Text {
+              text: "SharkShell"
+              color: M3.surfaceVariantOn
+              font.family: root.fontFamily
+              font.pixelSize: 10
+            }
+          }
+        }
+
+        Repeater {
+          model: root.tabs
+          delegate: NavItem {
+            required property var modelData
+            required property int index
+            icon: modelData.glyph
+            label: modelData.name
+            navIndex: index
+          }
+        }
+
+        Item { Layout.fillHeight: true }
+
+        Text {
+          Layout.fillWidth: true
+          Layout.leftMargin: 12
+          text: "Esc to close"
+          color: M3.surfaceVariantOn
+          opacity: 0.7
+          font.family: root.fontFamily
+          font.pixelSize: 9
+        }
+      }
+    }
+
+    Item {
+      id: contentArea
+
+      width: parent.width - root.navWidth
+      height: parent.height
+
+      ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        Item {
+          Layout.fillWidth: true
+          Layout.preferredHeight: 64
+
+          ColumnLayout {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: root.pagePadding
+            anchors.rightMargin: 56
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 1
+
+            Text {
+              Layout.fillWidth: true
+              text: root.tabs[root.activeTab].name
+              color: M3.surfaceOn
+              font.family: root.fontFamily
+              font.pixelSize: 21
+              font.weight: Font.DemiBold
+              elide: Text.ElideRight
+            }
+            Text {
+              Layout.fillWidth: true
+              text: root.tabs[root.activeTab].desc
+              color: M3.surfaceVariantOn
+              font.family: root.fontFamily
+              font.pixelSize: 11
+              elide: Text.ElideRight
+            }
+          }
+
+          IconBtn {
+            anchors.right: parent.right
+            anchors.rightMargin: 14
+            anchors.verticalCenter: parent.verticalCenter
+            implicitWidth: 34
+            implicitHeight: 34
+            icon: "close"
+            iconSize: 18
+            onClicked: SettingsState.close()
+          }
         }
 
         Item {
@@ -295,7 +388,10 @@ Item {
             id: pageFlick
             anchors.fill: parent
             contentWidth: swipeContent.width
-            contentHeight: swipeContent.height
+            contentHeight: {
+              const page = swipeRow.children[root.activeTab]
+              return page ? page.height : swipeContent.height
+            }
             contentX: root.activeTab * pageFlick.width
             Behavior on contentX {
               Anim { type: Anim.DefaultSpatial }
@@ -306,963 +402,706 @@ Item {
 
             Item {
               id: swipeContent
-              width: swipeRow.width + 32
+              width: swipeRow.width
               height: swipeRow.height
 
               Row {
                 id: swipeRow
-                x: 16
-                spacing: 32
+                spacing: 0
 
-              ColumnLayout {
-                id: tab0col
-                width: pageFlick.width - 32
-                spacing: 8
+                Page {
+                  width: pageFlick.width
+                  viewHeight: pageFlick.height
 
-                Rectangle {
-                  Layout.fillWidth: true
-                  Layout.preferredHeight: 32
-                  color: root.hoverIdx === 0 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
-                  border.color: root.hoverIdx === 0 ? M3.outline : M3.outlineVariant
-                  radius: M3.shapeMedium
-                  border.width: 1 / root.dpr
-                  MouseArea {
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onEntered: root.hoverIdx = 0
-                    onExited: { if (root.hoverIdx === 0) root.hoverIdx = -1 }
-                    onClicked: root.activate(0)
-                  }
-                  RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    spacing: 10
-                    Item {
-                      Layout.preferredWidth: 20
-                      Layout.preferredHeight: 20
-                      QIcon {
-                        anchors.centerIn: parent
-                        name: "wallpaper"
-                        size: 18
-                        color: M3.surfaceOn
-                      }
+                  SectionTitle { text: "APPEARANCE" }
+
+                  Group {
+                    ActionRow {
+                      icon: "wallpaper"
+                      label: "Wallpaper"
+                      subtitle: "Set the desktop background"
+                      active: root.selIdx === 0
+                      onActivated: root.activate(0)
                     }
-                    ColumnLayout {
-                      Layout.fillWidth: true
-                      Layout.fillHeight: true
-                      Layout.topMargin: 8
-                      Layout.bottomMargin: 8
-                      spacing: 2
-                      Text {
-                        text: "Wallpaper"
-                        color: M3.surfaceOn
-                        font.family: root.fontFamily
-                        font.pixelSize: 12
-                        font.weight: Font.DemiBold
-                      }
+
+                    Divider {}
+
+                    SwitchRow {
+                      icon: DynamicTheme.darkMode ? "dark-mode" : "light-mode"
+                      label: "Dark mode"
+                      subtitle: DynamicTheme.darkMode ? "Dark colors are active" : "Light colors are active"
+                      checked: DynamicTheme.darkMode
+                      onToggled: v => DynamicTheme.setDarkMode(v)
                     }
                   }
-                }
 
-                Rectangle {
-                  Layout.fillWidth: true
-                  Layout.preferredHeight: 32
-                  color: root.hoverIdx === -9 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
-                  border.color: root.hoverIdx === -9 ? M3.outline : M3.outlineVariant
-                  radius: M3.shapeMedium
-                  border.width: 1 / root.dpr
-                  MouseArea {
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onEntered: root.hoverIdx = -9
-                    onExited: { if (root.hoverIdx === -9) root.hoverIdx = -1 }
-                    onClicked: DynamicTheme.toggleDarkMode()
-                  }
-                  RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 56
-                    spacing: 10
-                    Item {
-                      Layout.preferredWidth: 20
-                      Layout.preferredHeight: 20
-                      QIcon {
-                        anchors.centerIn: parent
-                        name: "wallpaper"
-                        size: 18
-                        color: M3.surfaceOn
-                      }
+                  SectionTitle { text: "EFFECTS" }
+
+                  Group {
+                    SliderRow {
+                      icon: "opacity"
+                      label: "Blur"
+                      value: BlurState.radius / BlurState.max
+                      text: String(Math.round(BlurState.radius))
+                      onUserSet: v => BlurState.setRadius(v * BlurState.max)
+                      onReset: BlurState.reset()
                     }
-                    ColumnLayout {
-                      Layout.fillWidth: true
-                      Layout.fillHeight: true
-                      Layout.topMargin: 8
-                      Layout.bottomMargin: 8
-                      spacing: 2
-                      Text {
-                        text: DynamicTheme.darkMode ? "Dark mode" : "Light mode"
-                        color: M3.surfaceOn
-                        font.family: root.fontFamily
-                        font.pixelSize: 12
-                        font.weight: Font.DemiBold
-                      }
+
+                    Divider {}
+
+                    SliderRow {
+                      icon: "rounded-corner"
+                      label: "Corners"
+                      value: CornerState.radius / CornerState.max
+                      text: String(Math.round(CornerState.radius))
+                      onUserSet: v => CornerState.setRadius(v * CornerState.max)
+                      onReset: CornerState.reset()
                     }
-                  }
-                  CToggle {
-                    anchors.right: parent.right
-                    anchors.rightMargin: 12
-                    anchors.verticalCenter: parent.verticalCenter
-                    checked: DynamicTheme.darkMode
-                    onToggled: v => DynamicTheme.setDarkMode(v)
-                  }
-                }
 
-                SettingSlider {
-                  label: "Blur"
-                  icon: "opacity"
-                  value: BlurState.radius / BlurState.max
-                  text: String(Math.round(BlurState.radius))
-                  onUserSet: v => BlurState.setRadius(v * BlurState.max)
-                  onReset: BlurState.reset()
-                }
+                    Divider {}
 
-                SettingSlider {
-                  label: "Corners"
-                  icon: "rounded-corner"
-                  value: CornerState.radius / CornerState.max
-                  text: String(Math.round(CornerState.radius))
-                  onUserSet: v => CornerState.setRadius(v * CornerState.max)
-                  onReset: CornerState.reset()
-                }
-
-                SettingSlider {
-                  label: "Transparency"
-                  icon: "layers"
-                  value: TransparencyState.amount / TransparencyState.amountMax
-                  text: Math.round(TransparencyState.amount * 100) + "%"
-                  onUserSet: v => {
-                    const a = v * TransparencyState.amountMax
-                    TransparencyState.setAmount(a)
-                    TransparencyState.setTransparent(a > 0)
-                  }
-                  onReset: {
-                    TransparencyState.resetAmount()
-                    TransparencyState.setTransparent(true)
-                  }
-                }
-
-              }
-
-              ColumnLayout {
-                id: tab1col
-                width: pageFlick.width - 32
-                spacing: 6
-                Repeater {
-                  model: root.audioModel
-                  delegate: audioCardComp
-                }
-              }
-
-              ColumnLayout {
-                id: tab2col
-                width: pageFlick.width - 32
-                spacing: 8
-
-                Text {
-                  text: "PROFILE"
-                  color: M3.surfaceVariantOn
-                  font.family: root.fontFamily
-                  font.pixelSize: 9
-                  font.letterSpacing: 2
-                }
-
-                Rectangle {
-                  Layout.fillWidth: true
-                  Layout.preferredHeight: 48
-                  color: "transparent"
-                  border.color: M3.outlineVariant
-                  radius: M3.shapeMedium
-                  border.width: 1 / root.dpr
-                  RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    spacing: 10
-                    Rectangle {
-                      Layout.preferredWidth: 36
-                      Layout.preferredHeight: 36
-                      radius: M3.shapeFull
-                      clip: true
-    color: M3.surfaceContainerHighest
-                      border.color: M3.outlineVariant
-                      border.width: 1 / root.dpr
-                      Image {
-                        anchors.fill: parent
-                        source: AvatarState.path !== "" ? Util.fileUrl(AvatarState.path) : ""
-                        fillMode: Image.PreserveAspectCrop
-                        asynchronous: true
-                        cache: false
-                        smooth: true
+                    SliderRow {
+                      icon: "layers"
+                      label: "Transparency"
+                      value: TransparencyState.amount / TransparencyState.amountMax
+                      text: Math.round(TransparencyState.amount * 100) + "%"
+                      onUserSet: v => {
+                        const a = v * TransparencyState.amountMax
+                        TransparencyState.setAmount(a)
+                        TransparencyState.setTransparent(a > 0)
                       }
-                      Text {
-                        anchors.centerIn: parent
-                        visible: AvatarState.path === ""
-                        text: "?"
-                        color: M3.surfaceVariantOn
-                        font.family: root.fontFamily
-                        font.pixelSize: 16
-                      }
-                    }
-                    ColumnLayout {
-                      Layout.fillWidth: true
-                      Layout.fillHeight: true
-                      Layout.topMargin: 8
-                      Layout.bottomMargin: 8
-                      spacing: 2
-                      Text {
-                        Layout.fillWidth: true
-                        text: AvatarState.path !== "" ? AvatarState.path.split("/").pop() : "No profile picture"
-                        color: M3.surfaceOn
-                        font.family: root.fontFamily
-                        font.pixelSize: 11
-                        elide: Text.ElideMiddle
-                      }
-                    }
-                    Rectangle {
-                      Layout.preferredWidth: 60
-                      Layout.preferredHeight: 26
-                      color: root.hoverIdx === -6 ? M3.primary : "transparent"
-                      border.color: M3.outlineVariant
-                      border.width: 1 / root.dpr
-                      Text {
-                        anchors.centerIn: parent
-                        text: "Choose"
-                        color: root.hoverIdx === -6 ? M3.primaryOn : M3.surfaceOn
-                        font.family: root.fontFamily
-                        font.pixelSize: 10
-                      }
-                      MouseArea {
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onEntered: root.hoverIdx = -6
-                        onExited: { if (root.hoverIdx === -6) root.hoverIdx = -1 }
-                        onClicked: root.choose("avatar")
-                      }
-                    }
-                    Rectangle {
-                      Layout.preferredWidth: 52
-                      Layout.preferredHeight: 26
-                      visible: AvatarState.path !== ""
-                      color: root.hoverIdx === -7 ? M3.primary : "transparent"
-                      border.color: M3.outlineVariant
-                      border.width: 1 / root.dpr
-                      Text {
-                        anchors.centerIn: parent
-                        text: "Clear"
-                        color: root.hoverIdx === -7 ? M3.primaryOn : M3.surfaceOn
-                        font.family: root.fontFamily
-                        font.pixelSize: 10
-                      }
-                      MouseArea {
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onEntered: root.hoverIdx = -7
-                        onExited: { if (root.hoverIdx === -7) root.hoverIdx = -1 }
-                        onClicked: AvatarState.clear()
+                      onReset: {
+                        TransparencyState.resetAmount()
+                        TransparencyState.setTransparent(true)
                       }
                     }
                   }
                 }
 
-                Rectangle {
-                  Layout.fillWidth: true
-                  Layout.preferredHeight: 44
-                  color: "transparent"
-                  border.color: M3.outlineVariant
-                  radius: M3.shapeMedium
-                  border.width: 1 / root.dpr
-                  RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    spacing: 10
-                    QIcon { name: "camera-photo"; size: 18; color: M3.surfaceVariantOn }
-                    ColumnLayout {
-                      Layout.fillWidth: true
-                      Layout.fillHeight: true
-                      Layout.topMargin: 6
-                      Layout.bottomMargin: 6
-                      spacing: 2
-                      Text {
-                        text: "Avatar file"
-                        color: M3.surfaceOn
-                        font.family: root.fontFamily
-                        font.pixelSize: 11
-                      }
-                      Text {
-                        text: AvatarState.path !== "" ? AvatarState.path : "No file selected"
-                        color: M3.surfaceVariantOn
-                        font.family: root.fontFamily
-                        font.pixelSize: 9
-                        elide: Text.ElideMiddle
-                      }
-                    }
-                  }
-                }
-              }
-              ColumnLayout {
-                id: tab3col
-                width: pageFlick.width - 32
-                spacing: 8
+                Page {
+                  width: pageFlick.width
+                  viewHeight: pageFlick.height
 
-                Item {
-                  Layout.fillWidth: true
-                  Layout.preferredHeight: pageFlick.height
-                  visible: !VisualizerState.visualizerAvailable
-                  ColumnLayout {
-                    anchors.centerIn: parent
-                    spacing: 10
-                    QIcon {
-                      Layout.alignment: Qt.AlignHCenter
-                      name: "error"
-                      size: 28
-                      color: M3.surfaceVariantOn
+                  SectionTitle { text: "OUTPUT" }
+
+                  Group {
+                    Repeater {
+                      model: root.sinks
+                      delegate: ChoiceRow {
+                        required property var modelData
+                        required property int index
+                        readonly property int modelIndex: root.sources.length + 2 + index
+                        icon: "audio-volume-high"
+                        label: modelData.desc
+                        subtitle: "Audio output"
+                        selected: root.isDefaultSink(modelData.id)
+                        active: root.selIdx === modelIndex
+                        onActivated: root.activate(modelIndex)
+                      }
                     }
+
                     Text {
-                      Layout.alignment: Qt.AlignHCenter
-                      text: "Install sharkvis or cava to use this feature"
+                      Layout.fillWidth: true
+                      Layout.leftMargin: 16
+                      Layout.rightMargin: 16
+                      Layout.topMargin: 14
+                      Layout.bottomMargin: 14
+                      visible: root.sinks.length === 0
+                      text: "No output devices found"
                       color: M3.surfaceVariantOn
                       font.family: root.fontFamily
-                      font.pixelSize: 12
+                      font.pixelSize: 11
                     }
                   }
-                }
 
-                Rectangle {
-                  Layout.fillWidth: true
-                  Layout.preferredHeight: 32
-                  visible: VisualizerState.visualizerAvailable
-                  color: root.selIdx === 0 ? M3.primary
-                       : (root.hoverIdx === -10 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
-                  border.color: root.selIdx === 0 ? M3.primary
-                       : (root.hoverIdx === -10 ? M3.outline : M3.outlineVariant)
-                  radius: M3.shapeMedium
-                  border.width: 1 / root.dpr
-                  MouseArea {
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onEntered: root.hoverIdx = -10
-                    onExited: { if (root.hoverIdx === -10) root.hoverIdx = -1 }
-                    onClicked: { root.selIdx = 0; VisualizerState.cycleMode() }
-                  }
-                  RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    spacing: 10
-                    Item {
-                      Layout.preferredWidth: 20
-                      Layout.preferredHeight: 20
-                      QIcon {
-                        anchors.centerIn: parent
-                        name: "equalizer"
-                        size: 18
-                        color: root.selIdx === 0 ? M3.primaryOn : M3.surfaceOn
+                  SectionTitle { text: "INPUT" }
+
+                  Group {
+                    Repeater {
+                      model: root.sources
+                      delegate: ChoiceRow {
+                        required property var modelData
+                        required property int index
+                        readonly property int modelIndex: 1 + index
+                        icon: "mic"
+                        label: modelData.desc
+                        subtitle: "Audio input"
+                        selected: root.isDefaultSource(modelData.id)
+                        active: root.selIdx === modelIndex
+                        onActivated: root.activate(modelIndex)
                       }
                     }
+
                     Text {
                       Layout.fillWidth: true
-                      text: "Mode"
-                      color: root.selIdx === 0 ? M3.primaryOn : M3.surfaceOn
-                      font.family: root.fontFamily
-                      font.pixelSize: 12
-                      font.weight: Font.DemiBold
-                    }
-                    Text {
-                      text: VisualizerState.modeLabel()
-                      color: root.selIdx === 0 ? M3.primaryOn : M3.surfaceVariantOn
+                      Layout.leftMargin: 16
+                      Layout.rightMargin: 16
+                      Layout.topMargin: 14
+                      Layout.bottomMargin: 14
+                      visible: root.sources.length === 0
+                      text: "No input devices found"
+                      color: M3.surfaceVariantOn
                       font.family: root.fontFamily
                       font.pixelSize: 11
                     }
                   }
                 }
 
-                Rectangle {
-                  Layout.fillWidth: true
-                  Layout.preferredHeight: 32
-                  visible: VisualizerState.visualizerAvailable
-                  color: root.selIdx === 1 ? M3.primary
-                       : (root.hoverIdx === -11 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
-                  border.color: root.selIdx === 1 ? M3.primary
-                       : (root.hoverIdx === -11 ? M3.outline : M3.outlineVariant)
-                  radius: M3.shapeMedium
-                  border.width: 1 / root.dpr
-                  MouseArea {
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onEntered: root.hoverIdx = -11
-                    onExited: { if (root.hoverIdx === -11) root.hoverIdx = -1 }
-                    onClicked: { root.selIdx = 1; VisualizerState.cycleBars() }
-                  }
-                  RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    spacing: 10
+                Page {
+                  width: pageFlick.width
+                  viewHeight: pageFlick.height
+
+                  SectionTitle { text: "PROFILE" }
+
+                  Group {
                     Item {
-                      Layout.preferredWidth: 20
-                      Layout.preferredHeight: 20
-                      QIcon {
-                        anchors.centerIn: parent
-                        name: "tune"
-                        size: 18
-                        color: root.selIdx === 1 ? M3.primaryOn : M3.surfaceOn
-                      }
-                    }
-                    Text {
                       Layout.fillWidth: true
-                      text: "Bars"
-                      color: root.selIdx === 1 ? M3.primaryOn : M3.surfaceOn
-                      font.family: root.fontFamily
-                      font.pixelSize: 12
-                      font.weight: Font.DemiBold
-                    }
-                    Text {
-                      text: String(VisualizerState.bars)
-                      color: root.selIdx === 1 ? M3.primaryOn : M3.surfaceVariantOn
-                      font.family: root.fontFamily
-                      font.pixelSize: 11
-                    }
-                  }
-                }
+                      Layout.preferredHeight: 82
 
-                Rectangle {
-                  Layout.fillWidth: true
-                  Layout.preferredHeight: 32
-                  visible: VisualizerState.visualizerAvailable
-                  color: root.selIdx === 2 ? M3.primary
-                       : (root.hoverIdx === -13 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
-                  border.color: root.selIdx === 2 ? M3.primary
-                       : (root.hoverIdx === -13 ? M3.outline : M3.outlineVariant)
-                  radius: M3.shapeMedium
-                  border.width: 1 / root.dpr
-                  MouseArea {
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onEntered: root.hoverIdx = -13
-                    onExited: { if (root.hoverIdx === -13) root.hoverIdx = -1 }
-                    onClicked: { root.selIdx = 2; VisualizerState.toggleTopbar() }
-                  }
-                  RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 56
-                    spacing: 10
-                    Item {
-                      Layout.preferredWidth: 20
-                      Layout.preferredHeight: 20
-                      QIcon {
-                        anchors.centerIn: parent
-                        name: "music"
-                        size: 18
-                        color: root.selIdx === 2 ? M3.primaryOn : M3.surfaceOn
-                      }
-                    }
-                    Text {
-                      Layout.fillWidth: true
-                      text: "Show in top bar"
-                      color: root.selIdx === 2 ? M3.primaryOn : M3.surfaceOn
-                      font.family: root.fontFamily
-                      font.pixelSize: 12
-                      font.weight: Font.DemiBold
-                    }
-                  }
-                  CToggle {
-                    anchors.right: parent.right
-                    anchors.rightMargin: 12
-                    anchors.verticalCenter: parent.verticalCenter
-                    checked: VisualizerState.topbar
-                    onToggled: v => VisualizerState.setTopbar(v)
-                  }
-                }
-
-                Rectangle {
-                  Layout.fillWidth: true
-                  Layout.preferredHeight: 32
-                  visible: VisualizerState.visualizerAvailable
-                  color: root.selIdx === 3 ? M3.primary
-                       : (root.hoverIdx === -14 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
-                  border.color: root.selIdx === 3 ? M3.primary
-                       : (root.hoverIdx === -14 ? M3.outline : M3.outlineVariant)
-                  radius: M3.shapeMedium
-                  border.width: 1 / root.dpr
-                  MouseArea {
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onEntered: root.hoverIdx = -14
-                    onExited: { if (root.hoverIdx === -14) root.hoverIdx = -1 }
-                    onClicked: { root.selIdx = 3; VisualizerState.cycleThickness() }
-                  }
-                  RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    spacing: 10
-                    Item {
-                      Layout.preferredWidth: 20
-                      Layout.preferredHeight: 20
-                      QIcon {
-                        anchors.centerIn: parent
-                        name: "chart-bar"
-                        size: 18
-                        color: root.selIdx === 3 ? M3.primaryOn : M3.surfaceOn
-                      }
-                    }
-                    Text {
-                      Layout.fillWidth: true
-                      text: "Bar thickness"
-                      color: root.selIdx === 3 ? M3.primaryOn : M3.surfaceOn
-                      font.family: root.fontFamily
-                      font.pixelSize: 12
-                      font.weight: Font.DemiBold
-                    }
-                    Text {
-                      text: VisualizerState.thickness + "px"
-                      color: root.selIdx === 3 ? M3.primaryOn : M3.surfaceVariantOn
-                      font.family: root.fontFamily
-                      font.pixelSize: 11
-                    }
-                  }
-                }
-
-                Rectangle {
-                  Layout.fillWidth: true
-                  Layout.preferredHeight: 32
-                  visible: VisualizerState.visualizerAvailable
-                  color: root.selIdx === 4 ? M3.primary
-                       : (root.hoverIdx === -15 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
-                  border.color: root.selIdx === 4 ? M3.primary
-                       : (root.hoverIdx === -15 ? M3.outline : M3.outlineVariant)
-                  radius: M3.shapeMedium
-                  border.width: 1 / root.dpr
-                  MouseArea {
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onEntered: root.hoverIdx = -15
-                    onExited: { if (root.hoverIdx === -15) root.hoverIdx = -1 }
-                    onClicked: { root.selIdx = 4; VisualizerState.cycleFps() }
-                  }
-                  RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    spacing: 10
-                    Item {
-                      Layout.preferredWidth: 20
-                      Layout.preferredHeight: 20
-                      QIcon {
-                        anchors.centerIn: parent
-                        name: "tune"
-                        size: 18
-                        color: root.selIdx === 4 ? M3.primaryOn : M3.surfaceOn
-                      }
-                    }
-                    Text {
-                      Layout.fillWidth: true
-                      text: "Frame rate"
-                      color: root.selIdx === 4 ? M3.primaryOn : M3.surfaceOn
-                      font.family: root.fontFamily
-                      font.pixelSize: 12
-                      font.weight: Font.DemiBold
-                    }
-                    Text {
-                      text: VisualizerState.fpsLabel()
-                      color: root.selIdx === 4 ? M3.primaryOn : M3.surfaceVariantOn
-                      font.family: root.fontFamily
-                      font.pixelSize: 11
-                    }
-                  }
-                }
-
-                Rectangle {
-                  Layout.fillWidth: true
-                  Layout.preferredHeight: 32
-                  visible: VisualizerState.visualizerAvailable
-                  color: root.selIdx === 5 ? M3.primary
-                       : (root.hoverIdx === -16 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
-                  border.color: root.selIdx === 5 ? M3.primary
-                       : (root.hoverIdx === -16 ? M3.outline : M3.outlineVariant)
-                  radius: M3.shapeMedium
-                  border.width: 1 / root.dpr
-                  MouseArea {
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onEntered: root.hoverIdx = -16
-                    onExited: { if (root.hoverIdx === -16) root.hoverIdx = -1 }
-                    onClicked: { root.selIdx = 5; VisualizerState.cycleWaveSmoothing() }
-                  }
-                  RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    spacing: 10
-                    Item {
-                      Layout.preferredWidth: 20
-                      Layout.preferredHeight: 20
-                      QIcon {
-                        anchors.centerIn: parent
-                        name: "waves"
-                        size: 18
-                        color: root.selIdx === 5 ? M3.primaryOn : M3.surfaceOn
-                      }
-                    }
-                    Text {
-                      Layout.fillWidth: true
-                      text: "Wave stabilizer"
-                      color: root.selIdx === 5 ? M3.primaryOn : M3.surfaceOn
-                      font.family: root.fontFamily
-                      font.pixelSize: 12
-                      font.weight: Font.DemiBold
-                    }
-                    Text {
-                      text: VisualizerState.waveSmoothLabel()
-                      color: root.selIdx === 5 ? M3.primaryOn : M3.surfaceVariantOn
-                      font.family: root.fontFamily
-                      font.pixelSize: 11
-                    }
-                  }
-                }
-                Rectangle {
-                  Layout.fillWidth: true
-                  Layout.preferredHeight: 32
-                  visible: VisualizerState.visualizerAvailable
-                  color: root.selIdx === 6 ? M3.primary
-                       : (root.hoverIdx === -17 ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
-                  border.color: root.selIdx === 6 ? M3.primary
-                       : (root.hoverIdx === -17 ? M3.outline : M3.outlineVariant)
-                  radius: M3.shapeMedium
-                  border.width: 1 / root.dpr
-                  MouseArea {
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onEntered: root.hoverIdx = -17
-                    onExited: { if (root.hoverIdx === -17) root.hoverIdx = -1 }
-                    onClicked: { root.selIdx = 6; VisualizerState.cycleWidth() }
-                  }
-                  RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    spacing: 10
-                    Item {
-                      Layout.preferredWidth: 20
-                      Layout.preferredHeight: 20
-                      QIcon {
-                        anchors.centerIn: parent
-                        name: "tune"
-                        size: 18
-                        color: root.selIdx === 6 ? M3.primaryOn : M3.surfaceOn
-                      }
-                    }
-                    Text {
-                      Layout.fillWidth: true
-                      text: "Width"
-                      color: root.selIdx === 6 ? M3.primaryOn : M3.surfaceOn
-                      font.family: root.fontFamily
-                      font.pixelSize: 12
-                      font.weight: Font.DemiBold
-                    }
-                    Text {
-                      text: VisualizerState.widthLabel()
-                      color: root.selIdx === 6 ? M3.primaryOn : M3.surfaceVariantOn
-                      font.family: root.fontFamily
-                      font.pixelSize: 11
-                    }
-                  }
-                }
-              }
-
-              ColumnLayout {
-                id: tab4col
-                width: pageFlick.width - 32
-                spacing: 8
-
-                Text {
-                  text: "POWER PROFILE"
-                  color: M3.surfaceVariantOn
-                  font.family: root.fontFamily
-                  font.pixelSize: 9
-                  font.letterSpacing: 2
-                }
-
-                Repeater {
-                  model: PerfMode.modes
-                  delegate: Rectangle {
-                    required property var modelData
-                    required property int index
-                    readonly property bool available: modelData !== "performance" || PerfMode.hasPerformance
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 44
-                    opacity: available ? 1 : 0.4
-                    color: PerfMode.mode === modelData ? M3.primary : (perfMa.containsMouse && available ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
-                    border.color: PerfMode.mode === modelData ? M3.primary : (perfMa.containsMouse && available ? M3.outline : M3.outlineVariant)
-                    border.width: 1 / root.dpr
-                    RowLayout {
-                      anchors.fill: parent
-                      anchors.leftMargin: 12
-                      anchors.rightMargin: 12
-                      spacing: 10
-                      QIcon {
-                        name: PerfMode.modeIcons[index]
-                        size: 18
-                        color: PerfMode.mode === modelData ? M3.primaryOn : M3.surfaceOn
-                      }
-                      Text {
-                        Layout.fillWidth: true
-                        Layout.alignment: Qt.AlignVCenter
-                        text: PerfMode.modeNames[index]
-                        color: PerfMode.mode === modelData ? M3.primaryOn : M3.surfaceOn
-                        font.family: root.fontFamily
-                        font.pixelSize: 12
-                        font.weight: Font.DemiBold
-                      }
-                    }
-                    MouseArea {
-                      id: perfMa
-                      anchors.fill: parent
-                      hoverEnabled: true
-                      cursorShape: Qt.PointingHandCursor
-                      onClicked: PerfMode.setMode(modelData)
-                    }
-                  }
-                }
-
-                Rectangle {
-                  visible: PerfMode.degraded
-                  Layout.fillWidth: true
-                  Layout.preferredHeight: 32
-                  color: M3.error
-                  border.color: M3.error
-                  radius: M3.shapeMedium
-                  border.width: 1 / root.dpr
-                  Text {
-                    anchors.centerIn: parent
-                    text: "System reports degraded performance"
-                    color: M3.errorOn
-                    font.family: root.fontFamily
-                    font.pixelSize: 11
-                  }
-                }
-
-                SettingSlider {
-                  label: "Lock"
-                  icon: "lock"
-                  value: IdleManager.lockTimeout / 1800
-                  text: root.fmtDur(IdleManager.lockTimeout)
-                  onUserSet: v => IdleManager.setLockTimeout(v * 1800)
-                  onReset: IdleManager.setLockTimeout(IdleManager.lockDef)
-                }
-
-                SettingSlider {
-                  label: "Locked"
-                  icon: "device-desktop"
-                  value: IdleManager.lockedScreenOffDelay / 1800
-                  text: root.fmtDur(IdleManager.lockedScreenOffDelay)
-                  onUserSet: v => IdleManager.setLockedScreenOffDelay(v * 1800)
-                  onReset: IdleManager.setLockedScreenOffDelay(IdleManager.lockedScreenOffDef)
-                }
-
-                SettingSlider {
-                  label: "Monitor"
-                  icon: "device-desktop"
-                  value: IdleManager.screenOffDelay / 1800
-                  text: root.fmtDur(IdleManager.screenOffDelay)
-                  onUserSet: v => IdleManager.setScreenOffDelay(v * 1800)
-                  onReset: IdleManager.setScreenOffDelay(IdleManager.screenOffDef)
-                }
-
-                SettingSlider {
-                  label: "Sleep"
-                  icon: "suspend"
-                  value: IdleManager.suspendTimeout / 3600
-                  text: root.fmtDur(IdleManager.suspendTimeout)
-                  onUserSet: v => IdleManager.setSuspendTimeout(v * 3600)
-                  onReset: IdleManager.setSuspendTimeout(IdleManager.suspendDef)
-                }
-              }
-
-              ColumnLayout {
-                id: tab5col
-                width: pageFlick.width - 32
-                spacing: 8
-                Repeater {
-                  model: root.appsItems
-                  delegate: ColumnLayout {
-                    required property var modelData
-                    required property int index
-                    property string rowCat: modelData.cat
-                    property int rowIdx: index
-                    Layout.fillWidth: true
-                    spacing: 0
-                    Rectangle {
-                      Layout.fillWidth: true
-                      Layout.preferredHeight: 44
-                      color: root.hoverIdx === -30 - rowIdx ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
-                      border.color: root.hoverIdx === -30 - rowIdx ? M3.outline : M3.outlineVariant
-                      border.width: 1 / root.dpr
                       RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 64
-                        spacing: 10
-                        QIcon { name: modelData.icon; size: 18; color: M3.surfaceVariantOn }
-                        ColumnLayout {
-                          Layout.fillWidth: true
-                          Layout.alignment: Qt.AlignVCenter
-                          spacing: 2
-                          Text {
-                            text: modelData.label
-                            color: M3.surfaceOn
-                            font.family: root.fontFamily
-                            font.pixelSize: 11
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 14
+                        spacing: 14
+
+                        Rectangle {
+                          Layout.preferredWidth: 50
+                          Layout.preferredHeight: 50
+                          radius: M3.shapeFull
+                          clip: true
+                          color: M3.surfaceContainerHighest
+                          border.color: M3.outlineVariant
+                          border.width: 1 / root.dpr
+
+                          Image {
+                            anchors.fill: parent
+                            source: AvatarState.path !== "" ? Util.fileUrl(AvatarState.path) : ""
+                            fillMode: Image.PreserveAspectCrop
+                            asynchronous: true
+                            cache: false
+                            smooth: true
                           }
+
                           Text {
-                            text: modelData.current
+                            anchors.centerIn: parent
+                            visible: AvatarState.path === ""
+                            text: "?"
                             color: M3.surfaceVariantOn
                             font.family: root.fontFamily
-                            font.pixelSize: 9
+                            font.pixelSize: 20
+                          }
+                        }
+
+                        ColumnLayout {
+                          Layout.fillWidth: true
+                          spacing: 1
+
+                          Text {
+                            Layout.fillWidth: true
+                            text: AvatarState.path !== "" ? AvatarState.path.split("/").pop() : "No profile picture"
+                            color: M3.surfaceOn
+                            font.family: root.fontFamily
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideMiddle
+                          }
+
+                          Text {
+                            Layout.fillWidth: true
+                            text: AvatarState.path !== "" ? "Custom avatar" : "Add a picture for your account"
+                            color: M3.surfaceVariantOn
+                            font.family: root.fontFamily
+                            font.pixelSize: 11
                             elide: Text.ElideRight
                           }
                         }
-                      }
-                      Item {
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 48
-                        height: 22
+
                         Rectangle {
-                          anchors.fill: parent
-                          color: root.hoverIdx === -30 - rowIdx ? M3.primary : "transparent"
+                          Layout.preferredWidth: 70
+                          Layout.preferredHeight: 30
+                          radius: M3.shapeFull
+                          color: chooseMa.containsMouse ? M3.primary : "transparent"
                           border.color: M3.outlineVariant
                           border.width: 1 / root.dpr
+                          Behavior on color { CAnim {} }
+
                           Text {
                             anchors.centerIn: parent
-                            text: root.expandedApp === rowIdx ? "Hide" : "Change"
-                            color: root.hoverIdx === -30 - rowIdx ? M3.primaryOn : M3.surfaceOn
+                            text: "Choose"
+                            color: chooseMa.containsMouse ? M3.primaryOn : M3.surfaceOn
+                            font.family: root.fontFamily
+                            font.pixelSize: 10
+                            font.weight: Font.DemiBold
+                          }
+
+                          MouseArea {
+                            id: chooseMa
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.choose("avatar")
+                          }
+                        }
+                      }
+                    }
+
+                    Divider {}
+
+                    Item {
+                      Layout.fillWidth: true
+                      Layout.preferredHeight: 62
+
+                      RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 14
+                        spacing: 14
+
+                        Rectangle {
+                          Layout.preferredWidth: 34
+                          Layout.preferredHeight: 34
+                          radius: M3.shapeFull
+                          color: M3.surfaceContainerHighest
+
+                          QIcon {
+                            anchors.centerIn: parent
+                            name: "camera-photo"
+                            size: 18
+                            color: M3.surfaceVariantOn
+                          }
+                        }
+
+                        ColumnLayout {
+                          Layout.fillWidth: true
+                          spacing: 1
+
+                          Text {
+                            Layout.fillWidth: true
+                            text: "Avatar file"
+                            color: M3.surfaceOn
+                            font.family: root.fontFamily
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                          }
+
+                          Text {
+                            Layout.fillWidth: true
+                            text: AvatarState.path !== "" ? AvatarState.path : "No file selected"
+                            color: M3.surfaceVariantOn
+                            font.family: root.fontFamily
+                            font.pixelSize: 10
+                            elide: Text.ElideMiddle
+                          }
+                        }
+
+                        Rectangle {
+                          Layout.preferredWidth: 66
+                          Layout.preferredHeight: 28
+                          visible: AvatarState.path !== ""
+                          radius: M3.shapeFull
+                          color: clearMa.containsMouse ? M3.primary : "transparent"
+                          border.color: M3.outlineVariant
+                          border.width: 1 / root.dpr
+                          Behavior on color { CAnim {} }
+
+                          Text {
+                            anchors.centerIn: parent
+                            text: "Remove"
+                            color: clearMa.containsMouse ? M3.primaryOn : M3.surfaceVariantOn
+                            font.family: root.fontFamily
+                            font.pixelSize: 10
+                            font.weight: Font.DemiBold
+                          }
+
+                          MouseArea {
+                            id: clearMa
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: AvatarState.clear()
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+
+                Page {
+                  width: pageFlick.width
+                  viewHeight: pageFlick.height
+
+                  Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 220
+                    visible: !VisualizerState.visualizerAvailable
+
+                    ColumnLayout {
+                      anchors.centerIn: parent
+                      spacing: 10
+
+                      Rectangle {
+                        Layout.preferredWidth: 54
+                        Layout.preferredHeight: 54
+                        Layout.alignment: Qt.AlignHCenter
+                        radius: M3.shapeFull
+                        color: M3.surfaceContainerHighest
+
+                        QIcon {
+                          anchors.centerIn: parent
+                          name: "error"
+                          size: 26
+                          color: M3.surfaceVariantOn
+                        }
+                      }
+
+                      Text {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: "Install sharkvis or cava to use this feature"
+                        color: M3.surfaceVariantOn
+                        font.family: root.fontFamily
+                        font.pixelSize: 12
+                      }
+                    }
+                  }
+
+                  SectionTitle {
+                    visible: VisualizerState.visualizerAvailable
+                    text: "VISUALIZER"
+                  }
+
+                  Group {
+                    visible: VisualizerState.visualizerAvailable
+
+                    ValueRow {
+                      icon: "equalizer"
+                      label: "Mode"
+                      valueText: VisualizerState.modeLabel()
+                      active: root.selIdx === 0
+                      onActivated: root.activate(0)
+                    }
+
+                    Divider {}
+
+                    ValueRow {
+                      icon: "tune"
+                      label: "Bars"
+                      valueText: String(VisualizerState.bars)
+                      active: root.selIdx === 1
+                      onActivated: root.activate(1)
+                    }
+
+                    Divider {}
+
+                    SwitchRow {
+                      icon: "music"
+                      label: "Show in top bar"
+                      subtitle: "Audio bars in the bar"
+                      checked: VisualizerState.topbar
+                      active: root.selIdx === 2
+                      onToggled: v => {
+                        root.selIdx = 2
+                        VisualizerState.setTopbar(v)
+                      }
+                    }
+
+                    Divider {}
+
+                    ValueRow {
+                      icon: "bar-chart"
+                      label: "Bar thickness"
+                      valueText: VisualizerState.thickness + "px"
+                      active: root.selIdx === 3
+                      onActivated: root.activate(3)
+                    }
+
+                    Divider {}
+
+                    ValueRow {
+                      icon: "tune"
+                      label: "Frame rate"
+                      valueText: VisualizerState.fpsLabel()
+                      active: root.selIdx === 4
+                      onActivated: root.activate(4)
+                    }
+
+                    Divider {}
+
+                    ValueRow {
+                      icon: "waves"
+                      label: "Wave stabilizer"
+                      valueText: VisualizerState.waveSmoothLabel()
+                      active: root.selIdx === 5
+                      onActivated: root.activate(5)
+                    }
+
+                    Divider {}
+
+                    ValueRow {
+                      icon: "graphic-eq"
+                      label: "Width"
+                      valueText: VisualizerState.widthLabel()
+                      active: root.selIdx === 6
+                      onActivated: root.activate(6)
+                    }
+                  }
+                }
+
+                Page {
+                  width: pageFlick.width
+                  viewHeight: pageFlick.height
+
+                  SectionTitle { text: "PERFORMANCE" }
+
+                  Group {
+                    Repeater {
+                      model: PerfMode.modes
+                      delegate: ChoiceRow {
+                        required property var modelData
+                        required property int index
+                        readonly property bool available: modelData !== "performance" || PerfMode.hasPerformance
+                        icon: PerfMode.modeIcons[index]
+                        label: PerfMode.modeNames[index]
+                        subtitle: index === 0 && !PerfMode.hasPerformance ? "Not available on this system" : ""
+                        selected: PerfMode.mode === modelData
+                        dimmed: !available
+                        onActivated: {
+                          if (available)
+                            PerfMode.setMode(modelData)
+                        }
+                      }
+                    }
+                  }
+
+                  Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 42
+                    visible: PerfMode.degraded
+                    radius: M3.shapeMedium
+                    color: M3.error
+
+                    RowLayout {
+                      anchors.fill: parent
+                      anchors.leftMargin: 14
+                      anchors.rightMargin: 14
+                      spacing: 10
+
+                      QIcon {
+                        name: "error"
+                        size: 18
+                        color: M3.errorOn
+                      }
+
+                      Text {
+                        Layout.fillWidth: true
+                        text: "System reports degraded performance"
+                        color: M3.errorOn
+                        font.family: root.fontFamily
+                        font.pixelSize: 11
+                        elide: Text.ElideRight
+                      }
+                    }
+                  }
+
+                  SectionTitle { text: "IDLE" }
+
+                  Group {
+                    SliderRow {
+                      icon: "lock"
+                      label: "Lock"
+                      value: IdleManager.lockTimeout / 1800
+                      text: root.fmtDur(IdleManager.lockTimeout)
+                      onUserSet: v => IdleManager.setLockTimeout(v * 1800)
+                      onReset: IdleManager.setLockTimeout(IdleManager.lockDef)
+                    }
+
+                    Divider {}
+
+                    SliderRow {
+                      icon: "device-desktop"
+                      label: "Locked"
+                      value: IdleManager.lockedScreenOffDelay / 1800
+                      text: root.fmtDur(IdleManager.lockedScreenOffDelay)
+                      onUserSet: v => IdleManager.setLockedScreenOffDelay(v * 1800)
+                      onReset: IdleManager.setLockedScreenOffDelay(IdleManager.lockedScreenOffDef)
+                    }
+
+                    Divider {}
+
+                    SliderRow {
+                      icon: "device-desktop"
+                      label: "Monitor"
+                      value: IdleManager.screenOffDelay / 1800
+                      text: root.fmtDur(IdleManager.screenOffDelay)
+                      onUserSet: v => IdleManager.setScreenOffDelay(v * 1800)
+                      onReset: IdleManager.setScreenOffDelay(IdleManager.screenOffDef)
+                    }
+
+                    Divider {}
+
+                    SliderRow {
+                      icon: "suspend"
+                      label: "Sleep"
+                      value: IdleManager.suspendTimeout / 3600
+                      text: root.fmtDur(IdleManager.suspendTimeout)
+                      onUserSet: v => IdleManager.setSuspendTimeout(v * 3600)
+                      onReset: IdleManager.setSuspendTimeout(IdleManager.suspendDef)
+                    }
+                  }
+                }
+
+                Page {
+                  width: pageFlick.width
+                  viewHeight: pageFlick.height
+
+                  SectionTitle { text: "DEFAULT APPLICATIONS" }
+
+                  Group {
+                    Repeater {
+                      model: root.appsItems
+                      delegate: ColumnLayout {
+                        required property var modelData
+                        required property int index
+                        readonly property string rowCat: modelData.cat
+                        readonly property int rowIdx: index
+
+                        Layout.fillWidth: true
+                        spacing: 0
+
+                        Item {
+                          Layout.fillWidth: true
+                          Layout.preferredHeight: 64
+
+                          Rectangle {
+                            anchors.fill: parent
+                            color: appMa.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
+                            Behavior on color { CAnim {} }
+                          }
+
+                          RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 14
+                            anchors.rightMargin: 14
+                            spacing: 14
+
+                            Rectangle {
+                              Layout.preferredWidth: 34
+                              Layout.preferredHeight: 34
+                              radius: M3.shapeFull
+                              color: M3.surfaceContainerHighest
+
+                              QIcon {
+                                anchors.centerIn: parent
+                                name: modelData.icon
+                                size: 18
+                                color: M3.surfaceVariantOn
+                              }
+                            }
+
+                            ColumnLayout {
+                              Layout.fillWidth: true
+                              spacing: 1
+
+                              Text {
+                                Layout.fillWidth: true
+                                text: modelData.label
+                                color: M3.surfaceOn
+                                font.family: root.fontFamily
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                              }
+
+                              Text {
+                                Layout.fillWidth: true
+                                text: modelData.current
+                                color: M3.surfaceVariantOn
+                                font.family: root.fontFamily
+                                font.pixelSize: 10
+                                elide: Text.ElideRight
+                              }
+                            }
+
+                            Rectangle {
+                              Layout.preferredWidth: 72
+                              Layout.preferredHeight: 28
+                              radius: M3.shapeFull
+                              color: root.expandedApp === rowIdx || appMa.containsMouse ? M3.primary : "transparent"
+                              border.color: M3.outlineVariant
+                              border.width: 1 / root.dpr
+                              Behavior on color { CAnim {} }
+
+                              Text {
+                                anchors.centerIn: parent
+                                text: root.expandedApp === rowIdx ? "Hide" : "Change"
+                                color: root.expandedApp === rowIdx || appMa.containsMouse ? M3.primaryOn : M3.surfaceOn
+                                font.family: root.fontFamily
+                                font.pixelSize: 10
+                                font.weight: Font.DemiBold
+                              }
+                            }
+                          }
+
+                          MouseArea {
+                            id: appMa
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.toggleApp(rowIdx)
+                          }
+                        }
+
+                        ColumnLayout {
+                          Layout.fillWidth: true
+                          Layout.leftMargin: 64
+                          Layout.rightMargin: 14
+                          Layout.bottomMargin: 10
+                          visible: root.expandedApp === rowIdx
+                          spacing: 2
+
+                          Repeater {
+                            model: DefaultApps.optsFor(rowCat)
+                            delegate: OptionRow {
+                              required property var modelData
+                              label: modelData.name
+                              selected: DefaultApps.currentIdOf(rowCat) === modelData.id
+                              onActivated: root.chooseApp(rowCat, modelData.id)
+                            }
+                          }
+
+                          Text {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            Layout.bottomMargin: 4
+                            visible: DefaultApps.optsFor(rowCat).length === 0
+                            text: "None installed"
+                            color: M3.surfaceVariantOn
                             font.family: root.fontFamily
                             font.pixelSize: 10
                           }
                         }
-                      }
-                      MouseArea {
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onEntered: root.hoverIdx = -30 - rowIdx
-                        onExited: { if (root.hoverIdx === -30 - rowIdx) root.hoverIdx = -1 }
-                        onClicked: root.toggleApp(rowIdx)
-                      }
-                    }
-                    ColumnLayout {
-                      visible: root.expandedApp === rowIdx
-                      Layout.fillWidth: true
-                      Layout.topMargin: 4
-                      spacing: 4
-                      Repeater {
-                        model: DefaultApps.optsFor(rowCat)
-                        delegate: Rectangle {
-                          required property var modelData
-                          required property int index
-                          Layout.fillWidth: true
-                          Layout.preferredHeight: 30
-                          color: root.hoverIdx === -40 - index ? M3.overlay(M3.surfaceOn, 0.08) : (DefaultApps.currentIdOf(rowCat) === modelData.id ? M3.surfaceContainerHighest : "transparent")
-                          border.color: root.hoverIdx === -40 - index ? M3.outline : M3.outlineVariant
-                          border.width: 1 / root.dpr
-                          RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
-                            spacing: 10
-                            QIcon {
-                              name: "check"
-                              size: 14
-                              color: M3.surfaceOn
-                              visible: DefaultApps.currentIdOf(rowCat) === modelData.id
-                            }
-                            Text {
-                              Layout.fillWidth: true
-                              text: modelData.name
-                              color: M3.surfaceOn
-                              font.family: root.fontFamily
-                              font.pixelSize: 11
-                              elide: Text.ElideRight
-                            }
-                          }
-                          MouseArea {
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onEntered: root.hoverIdx = -40 - index
-                            onExited: { if (root.hoverIdx === -40 - index) root.hoverIdx = -1 }
-                            onClicked: root.chooseApp(rowCat, modelData.id)
-                          }
+
+                        Divider {
+                          visible: index < root.appsItems.length - 1
                         }
-                      }
-                      Text {
-                        visible: DefaultApps.optsFor(rowCat).length === 0
-                        Layout.fillWidth: true
-                        text: "None installed"
-                        color: M3.surfaceVariantOn
-                        font.family: root.fontFamily
-                        font.pixelSize: 10
                       }
                     }
                   }
                 }
-              }
 
-              ColumnLayout {
-                id: tab6col
-                width: pageFlick.width - 32
-                spacing: 10
+                Page {
+                  width: pageFlick.width
+                  viewHeight: pageFlick.height
 
-                Rectangle {
-                  Layout.fillWidth: true
-                  Layout.preferredHeight: infoCol.implicitHeight
-                  color: "transparent"
-                  border.color: M3.outlineVariant
-                  radius: M3.shapeMedium
-                  border.width: 1 / root.dpr
-
-                  ColumnLayout {
-                    id: infoCol
-                    anchors.fill: parent
-                    spacing: 0
-
-                    Rectangle {
+                  Group {
+                    Item {
                       Layout.fillWidth: true
-                      Layout.preferredHeight: root.snap(128)
-                      color: "transparent"
+                      Layout.preferredHeight: 124
 
                       Image {
-                        id: logoImg
                         anchors.right: parent.right
-                        anchors.rightMargin: 10
+                        anchors.rightMargin: 12
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 104
-                        height: 104
+                        width: 100
+                        height: 100
                         source: Qt.resolvedUrl("assets/watchshark.png")
                         fillMode: Image.PreserveAspectFit
                         smooth: true
@@ -1271,35 +1110,37 @@ Item {
                       }
 
                       Column {
-                        id: logoCol
                         anchors.left: parent.left
-                        anchors.leftMargin: 16
+                        anchors.leftMargin: 18
                         anchors.verticalCenter: parent.verticalCenter
-                        spacing: 4
+                        spacing: 3
 
                         Text {
                           text: "SharkShell"
                           color: M3.surfaceOn
                           font.family: root.fontFamily
-                          font.pixelSize: 20
-                          font.bold: true
+                          font.pixelSize: 21
+                          font.weight: Font.DemiBold
                         }
+
                         Text {
                           text: "v" + shellVersion
                           color: M3.surfaceVariantOn
                           font.family: root.fontFamily
                           font.pixelSize: 11
                         }
+
+                        Text {
+                          text: "Quickshell desktop shell"
+                          color: M3.surfaceVariantOn
+                          font.family: root.fontFamily
+                          font.pixelSize: 10
+                          opacity: 0.8
+                        }
                       }
                     }
 
-                    Rectangle {
-                      Layout.fillWidth: true
-                      Layout.leftMargin: 12
-                      Layout.rightMargin: 12
-                      Layout.preferredHeight: root.snap(1)
-                      color: M3.outlineVariant
-                    }
+                    Divider { Layout.leftMargin: 14 }
 
                     Repeater {
                       model: root.infoRows
@@ -1309,42 +1150,14 @@ Item {
                         Layout.fillWidth: true
                         spacing: 0
 
-                        Rectangle {
-                          Layout.fillWidth: true
-                          Layout.preferredHeight: root.snap(28)
-                          color: "transparent"
-                          RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
-                            spacing: 10
-                            Text {
-                              text: modelData.label
-                              color: M3.surfaceOn
-                              font.family: root.fontFamily
-                              font.pixelSize: 9
-                              font.letterSpacing: 2
-                              Layout.preferredWidth: 100
-                            }
-                            Text {
-                              Layout.fillWidth: true
-                              text: modelData.value
-                              color: M3.surfaceOn
-                              font.family: root.fontFamily
-                              font.pixelSize: 11
-                              elide: Text.ElideRight
-                              horizontalAlignment: Text.AlignRight
-                            }
-                          }
+                        InfoRow {
+                          label: modelData.label
+                          value: modelData.value
                         }
 
-                        Rectangle {
+                        Divider {
+                          Layout.leftMargin: 16
                           visible: index < root.infoRows.length - 1
-                          Layout.fillWidth: true
-                          Layout.leftMargin: 12
-                          Layout.rightMargin: 12
-                          Layout.preferredHeight: index < root.infoRows.length - 1 ? root.snap(1) : 0
-                          color: M3.outlineVariant
                         }
                       }
                     }
@@ -1352,140 +1165,582 @@ Item {
                 }
               }
             }
-            }
           }
-        }
-      }
 
-      Item {
-        id: kbFocus
-        anchors.fill: parent
-        focus: true
-        Keys.onPressed: event => {
-          if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
-            event.accepted = true
-            if (event.isAutoRepeat)
-              return
-            const dir = (event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier)) ? -1 : 1
-            root.beginTabRepeat(dir)
-            return
-          }
-          if (event.key === Qt.Key_Escape) { SettingsState.close(); event.accepted = true; return }
-          if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
-            root.activeTab = event.key === Qt.Key_Right
-              ? (root.activeTab + 1) % root.tabs.length
-              : (root.activeTab - 1 + root.tabs.length) % root.tabs.length
-            root.selIdx = 0
-            root.hoverIdx = -1
-            root.skipHeader(1)
-            event.accepted = true
-            return
-          }
-          if (event.key === Qt.Key_Up) { root.selIdx = Math.max(0, root.selIdx - 1); root.skipHeader(-1); event.accepted = true }
-          else if (event.key === Qt.Key_Down) { root.selIdx = Math.min(root.currentItems.length - 1, root.selIdx + 1); root.skipHeader(1); event.accepted = true }
-          else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { root.activate(root.selIdx); event.accepted = true }
-        }
-        Keys.onReleased: event => {
-          if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
-            event.accepted = true
-            if (!event.isAutoRepeat)
-              root.endTabRepeat()
+          Rectangle {
+            id: scrollThumb
+            visible: pageFlick.contentHeight > pageFlick.height + 1
+            width: 3
+            height: Math.max(26, pageFlick.height * pageFlick.height / Math.max(1, pageFlick.contentHeight))
+            radius: 9999
+            color: M3.surfaceVariantOn
+            opacity: 0.55
+            x: parent.width - 6
+            y: (pageFlick.height - height) * pageFlick.contentY / Math.max(1, pageFlick.contentHeight - pageFlick.height)
           }
         }
-        onActiveFocusChanged: {
-          if (!activeFocus)
-            root.endTabRepeat()
-        }
-      }
-    }
-
-  Component {
-    id: audioCardComp
-    Item {
-      Layout.fillWidth: true
-      Layout.preferredHeight: modelData.header ? 18 : 32
-      Rectangle {
-        anchors.fill: parent
-        visible: !modelData.header
-        color: root.selIdx === index ? M3.primary
-             : (root.hoverIdx === index ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
-        border.color: root.selIdx === index ? M3.primary
-             : (modelData.def ? M3.outline : (root.hoverIdx === index ? M3.outline : M3.outlineVariant))
-        border.width: 1 / root.dpr
-        opacity: modelData.header ? 0 : 1
-      }
-      MouseArea {
-        anchors.fill: parent
-        visible: !modelData.header
-        hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
-        onEntered: root.hoverIdx = index
-        onExited: { if (root.hoverIdx === index) root.hoverIdx = -1 }
-        onClicked: root.activate(index)
-      }
-      RowLayout {
-        anchors.fill: parent
-        visible: !modelData.header
-        anchors.leftMargin: 12
-        anchors.rightMargin: 12
-        spacing: 10
-        Item {
-          Layout.preferredWidth: 20
-          Layout.preferredHeight: 20
-          QIcon {
-            anchors.centerIn: parent
-            name: modelData.type === "source" ? "mic" : "audio-volume-high"
-            size: 18
-            color: root.selIdx === index ? M3.primaryOn : M3.surfaceOn
-          }
-        }
-        ColumnLayout {
-          Layout.fillWidth: true
-          Layout.fillHeight: true
-          Layout.topMargin: 8
-          Layout.bottomMargin: 8
-          spacing: 2
-          Text {
-            Layout.fillWidth: true
-            text: modelData.desc || ""
-            color: root.selIdx === index ? M3.primaryOn : M3.surfaceOn
-            font.family: root.fontFamily
-            font.pixelSize: 12
-            elide: Text.ElideRight
-          }
-        }
-      }
-      Text {
-        visible: modelData.header
-        anchors.left: parent.left
-        anchors.leftMargin: 2
-        anchors.verticalCenter: parent.verticalCenter
-        text: modelData.label || ""
-        color: M3.surfaceVariantOn
-        font.family: root.fontFamily
-        font.pixelSize: 9
-        font.letterSpacing: 2
       }
     }
   }
 
-  component SettingSlider: Rectangle {
-    id: root
+  Item {
+    id: kbFocus
+    anchors.fill: parent
+    focus: true
+    Keys.onPressed: event => {
+      if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+        event.accepted = true
+        if (event.isAutoRepeat)
+          return
+        const dir = (event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier)) ? -1 : 1
+        root.beginTabRepeat(dir)
+        return
+      }
+      if (event.key === Qt.Key_Escape) { SettingsState.close(); event.accepted = true; return }
+      if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
+        root.activeTab = event.key === Qt.Key_Right
+          ? (root.activeTab + 1) % root.tabs.length
+          : (root.activeTab - 1 + root.tabs.length) % root.tabs.length
+        root.selIdx = 0
+        root.hoverIdx = -1
+        root.skipHeader(1)
+        event.accepted = true
+        return
+      }
+      if (event.key === Qt.Key_Up) { root.selIdx = Math.max(0, root.selIdx - 1); root.skipHeader(-1); event.accepted = true }
+      else if (event.key === Qt.Key_Down) { root.selIdx = Math.min(root.currentItems.length - 1, root.selIdx + 1); root.skipHeader(1); event.accepted = true }
+      else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { root.activate(root.selIdx); event.accepted = true }
+    }
+    Keys.onReleased: event => {
+      if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+        event.accepted = true
+        if (!event.isAutoRepeat)
+          root.endTabRepeat()
+      }
+    }
+    onActiveFocusChanged: {
+      if (!activeFocus)
+        root.endTabRepeat()
+    }
+  }
 
-    property string label: ""
+  component NavItem: Item {
+    id: nav
+
     property string icon: ""
-    property real value: 0
-    property string text: ""
+    property string label: ""
+    property int navIndex: 0
+    readonly property bool active: root.activeTab === nav.navIndex
 
+    Layout.fillWidth: true
+    Layout.preferredHeight: 41
+
+    Rectangle {
+      anchors.fill: parent
+      radius: M3.shapeFull
+      color: nav.active ? M3.secondaryContainer : (navState.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
+      Behavior on color { CAnim {} }
+    }
+
+    RowLayout {
+      anchors.fill: parent
+      anchors.leftMargin: 14
+      anchors.rightMargin: 12
+      spacing: 12
+
+      QIcon {
+        name: nav.icon
+        size: 19
+        color: nav.active ? M3.secondaryContainerOn : M3.surfaceVariantOn
+      }
+
+      Text {
+        Layout.fillWidth: true
+        text: nav.label
+        color: nav.active ? M3.secondaryContainerOn : M3.surfaceVariantOn
+        font.family: root.fontFamily
+        font.pixelSize: 12
+        font.weight: nav.active ? Font.DemiBold : Font.Medium
+        elide: Text.ElideRight
+      }
+    }
+
+    StateLayer {
+      id: navState
+      radius: M3.shapeFull
+      onClicked: root.activeTab = nav.navIndex
+    }
+  }
+
+  component SectionTitle: Text {
+    Layout.fillWidth: true
+    Layout.leftMargin: 4
+    Layout.topMargin: 2
+    color: M3.surfaceVariantOn
+    font.family: root.fontFamily
+    font.pixelSize: 10
+    font.weight: Font.DemiBold
+    font.letterSpacing: 1.4
+  }
+
+  component Group: Rectangle {
+    id: group
+
+    default property alias contentData: groupCol.data
+
+    Layout.fillWidth: true
+    implicitHeight: groupCol.implicitHeight + 2
+    color: "transparent"
+    radius: M3.shapeLarge
+    border.width: 1 / root.dpr
+    border.color: M3.outlineVariant
+    clip: true
+
+    ColumnLayout {
+      id: groupCol
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.top: parent.top
+      anchors.leftMargin: 1
+      anchors.rightMargin: 1
+      anchors.topMargin: 1
+      spacing: 0
+    }
+  }
+
+  component Page: Item {
+    id: page
+
+    property real viewHeight: 0
+
+    default property alias contentData: pageCol.data
+
+    implicitHeight: Math.max(pageCol.implicitHeight + page.padding * 2, page.viewHeight)
+    height: implicitHeight
+
+    readonly property int padding: root.pagePadding
+
+    ColumnLayout {
+      id: pageCol
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.top: parent.top
+      anchors.leftMargin: page.padding
+      anchors.rightMargin: page.padding
+      anchors.topMargin: page.padding
+      spacing: 13
+    }
+  }
+
+  component Divider: Rectangle {
+    Layout.fillWidth: true
+    Layout.leftMargin: 62
+    Layout.rightMargin: 14
+    Layout.preferredHeight: 1 / root.dpr
+    color: M3.outlineVariant
+    opacity: 0.6
+  }
+
+  component ActionRow: Item {
+    id: row
+
+    property string icon: ""
+    property string label: ""
+    property string subtitle: ""
+    property bool active: false
+    signal activated()
+
+    Layout.fillWidth: true
+    Layout.preferredHeight: 58
+
+    Rectangle {
+      anchors.fill: parent
+      color: row.active ? M3.primary : "transparent"
+      Behavior on color { CAnim {} }
+    }
+
+    RowLayout {
+      anchors.fill: parent
+      anchors.leftMargin: 14
+      anchors.rightMargin: 14
+      spacing: 14
+
+      Rectangle {
+        Layout.preferredWidth: 34
+        Layout.preferredHeight: 34
+        radius: M3.shapeFull
+        color: row.active ? M3.primaryOn : M3.surfaceContainerHighest
+        Behavior on color { CAnim {} }
+
+        QIcon {
+          anchors.centerIn: parent
+          name: row.icon
+          size: 19
+          color: row.active ? M3.primary : M3.surfaceVariantOn
+        }
+      }
+
+      ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 1
+
+        Text {
+          Layout.fillWidth: true
+          text: row.label
+          color: row.active ? M3.primaryOn : M3.surfaceOn
+          font.family: root.fontFamily
+          font.pixelSize: 13
+          font.weight: Font.DemiBold
+          elide: Text.ElideRight
+        }
+
+        Text {
+          Layout.fillWidth: true
+          visible: row.subtitle !== ""
+          text: row.subtitle
+          color: row.active ? M3.primaryOn : M3.surfaceVariantOn
+          opacity: row.active ? 0.85 : 1
+          font.family: root.fontFamily
+          font.pixelSize: 11
+          elide: Text.ElideRight
+        }
+      }
+
+      QIcon {
+        name: "chevron-right"
+        size: 18
+        color: row.active ? M3.primaryOn : M3.surfaceVariantOn
+      }
+    }
+
+    StateLayer {
+      id: rowState
+      radius: M3.shapeMedium
+      onClicked: row.activated()
+    }
+  }
+
+  component SwitchRow: Item {
+    id: row
+
+    property string icon: ""
+    property string label: ""
+    property string subtitle: ""
+    property bool checked: false
+    property bool active: false
+    signal toggled(bool checked)
+
+    Layout.fillWidth: true
+    Layout.preferredHeight: 58
+
+    Rectangle {
+      anchors.fill: parent
+      color: row.active ? M3.primary : (rowHover.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
+      Behavior on color { CAnim {} }
+    }
+
+    MouseArea {
+      id: rowHover
+      anchors.fill: parent
+      anchors.rightMargin: 76
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: row.toggled(!row.checked)
+    }
+
+    RowLayout {
+      anchors.fill: parent
+      anchors.leftMargin: 14
+      anchors.rightMargin: 14
+      spacing: 14
+
+      Rectangle {
+        Layout.preferredWidth: 34
+        Layout.preferredHeight: 34
+        radius: M3.shapeFull
+        color: row.active ? M3.primaryOn : M3.surfaceContainerHighest
+
+        QIcon {
+          anchors.centerIn: parent
+          name: row.icon
+          size: 19
+          color: row.active ? M3.primary : M3.surfaceVariantOn
+        }
+      }
+
+      ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 1
+
+        Text {
+          Layout.fillWidth: true
+          text: row.label
+          color: row.active ? M3.primaryOn : M3.surfaceOn
+          font.family: root.fontFamily
+          font.pixelSize: 13
+          font.weight: Font.DemiBold
+          elide: Text.ElideRight
+        }
+
+        Text {
+          Layout.fillWidth: true
+          visible: row.subtitle !== ""
+          text: row.subtitle
+          color: row.active ? M3.primaryOn : M3.surfaceVariantOn
+          opacity: row.active ? 0.85 : 1
+          font.family: root.fontFamily
+          font.pixelSize: 11
+          elide: Text.ElideRight
+        }
+      }
+
+      CToggle {
+        checked: row.checked
+        onToggled: v => row.toggled(v)
+      }
+    }
+  }
+
+  component SliderRow: Item {
+    id: row
+
+    property string icon: ""
+    property string label: ""
+    property string text: ""
+    property real value: 0
     signal userSet(real v)
     signal reset()
 
     Layout.fillWidth: true
-    Layout.preferredHeight: 32
-    color: "transparent"
-    radius: M3.shapeMedium
-    border.color: M3.outlineVariant
-    border.width: 1 / root.dpr
+    Layout.preferredHeight: 70
+
+    ColumnLayout {
+      anchors.fill: parent
+      anchors.leftMargin: 14
+      anchors.rightMargin: 14
+      anchors.topMargin: 9
+      anchors.bottomMargin: 9
+      spacing: 1
+
+      RowLayout {
+        Layout.fillWidth: true
+        spacing: 12
+
+        QIcon {
+          name: row.icon
+          size: 19
+          color: M3.surfaceVariantOn
+        }
+
+        Text {
+          Layout.fillWidth: true
+          text: row.label
+          color: M3.surfaceOn
+          font.family: root.fontFamily
+          font.pixelSize: 12
+          font.weight: Font.DemiBold
+          elide: Text.ElideRight
+        }
+
+        Text {
+          text: row.text
+          color: M3.surfaceVariantOn
+          font.family: root.fontFamily
+          font.pixelSize: 11
+          horizontalAlignment: Text.AlignRight
+        }
+
+        IconBtn {
+          implicitWidth: 22
+          implicitHeight: 22
+          icon: "refresh"
+          iconSize: 14
+          onClicked: row.reset()
+        }
+      }
+
+      CSlider {
+        Layout.fillWidth: true
+        Layout.leftMargin: 31
+        Layout.preferredHeight: 26
+        value: row.value
+        onUserSet: v => row.userSet(v)
+      }
+    }
+  }
+
+  component ChoiceRow: Item {
+    id: row
+
+    property string icon: ""
+    property string label: ""
+    property string subtitle: ""
+    property bool selected: false
+    property bool active: false
+    property bool dimmed: false
+    signal activated()
+
+    Layout.fillWidth: true
+    Layout.preferredHeight: 58
+    opacity: row.dimmed ? 0.45 : 1
+
+    Rectangle {
+      anchors.fill: parent
+      color: row.active || row.selected ? M3.primary
+           : rowState.containsMouse ? M3.overlay(M3.surfaceOn, 0.08)
+           : "transparent"
+      Behavior on color { CAnim {} }
+    }
+
+    RowLayout {
+      anchors.fill: parent
+      anchors.leftMargin: 14
+      anchors.rightMargin: 14
+      spacing: 14
+
+      Rectangle {
+        Layout.preferredWidth: 34
+        Layout.preferredHeight: 34
+        radius: M3.shapeFull
+        color: row.active || row.selected ? M3.primaryOn : M3.surfaceContainerHighest
+        Behavior on color { CAnim {} }
+
+        QIcon {
+          anchors.centerIn: parent
+          name: row.icon
+          size: 19
+          color: row.active || row.selected ? M3.primary : M3.surfaceVariantOn
+        }
+      }
+
+      ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 1
+
+        Text {
+          Layout.fillWidth: true
+          text: row.label
+          color: row.active || row.selected ? M3.primaryOn : M3.surfaceOn
+          font.family: root.fontFamily
+          font.pixelSize: 13
+          font.weight: Font.DemiBold
+          elide: Text.ElideRight
+        }
+
+        Text {
+          Layout.fillWidth: true
+          visible: row.subtitle !== ""
+          text: row.subtitle
+          color: row.active || row.selected ? M3.primaryOn : M3.surfaceVariantOn
+          opacity: row.active || row.selected ? 0.85 : 1
+          font.family: root.fontFamily
+          font.pixelSize: 11
+          elide: Text.ElideRight
+        }
+      }
+
+      QIcon {
+        visible: row.selected
+        name: "check"
+        size: 18
+        color: M3.primaryOn
+      }
+    }
+
+    StateLayer {
+      id: rowState
+      radius: M3.shapeMedium
+      disabled: row.dimmed
+      onClicked: row.activated()
+    }
+  }
+
+  component ValueRow: Item {
+    id: row
+
+    property string icon: ""
+    property string label: ""
+    property string valueText: ""
+    property bool active: false
+    signal activated()
+
+    Layout.fillWidth: true
+    Layout.preferredHeight: 56
+
+    Rectangle {
+      anchors.fill: parent
+      color: row.active ? M3.primary : (rowState.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
+      Behavior on color { CAnim {} }
+    }
+
+    RowLayout {
+      anchors.fill: parent
+      anchors.leftMargin: 14
+      anchors.rightMargin: 14
+      spacing: 14
+
+      Rectangle {
+        Layout.preferredWidth: 34
+        Layout.preferredHeight: 34
+        radius: M3.shapeFull
+        color: row.active ? M3.primaryOn : M3.surfaceContainerHighest
+        Behavior on color { CAnim {} }
+
+        QIcon {
+          anchors.centerIn: parent
+          name: row.icon
+          size: 19
+          color: row.active ? M3.primary : M3.surfaceVariantOn
+        }
+      }
+
+      Text {
+        Layout.fillWidth: true
+        text: row.label
+        color: row.active ? M3.primaryOn : M3.surfaceOn
+        font.family: root.fontFamily
+        font.pixelSize: 13
+        font.weight: Font.DemiBold
+        elide: Text.ElideRight
+      }
+
+      Text {
+        text: row.valueText
+        color: row.active ? M3.primaryOn : M3.surfaceVariantOn
+        font.family: root.fontFamily
+        font.pixelSize: 11
+      }
+
+      QIcon {
+        name: "chevron-right"
+        size: 18
+        color: row.active ? M3.primaryOn : M3.surfaceVariantOn
+      }
+    }
+
+    StateLayer {
+      id: rowState
+      radius: M3.shapeMedium
+      onClicked: row.activated()
+    }
+  }
+
+  component OptionRow: Item {
+    id: row
+
+    property string label: ""
+    property bool selected: false
+    signal activated()
+
+    Layout.fillWidth: true
+    Layout.preferredHeight: 36
+
+    Rectangle {
+      anchors.fill: parent
+      radius: M3.shapeFull
+      color: row.selected ? M3.surfaceContainerHighest : (rowState.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
+      Behavior on color { CAnim {} }
+    }
 
     RowLayout {
       anchors.fill: parent
@@ -1493,64 +1748,61 @@ Item {
       anchors.rightMargin: 12
       spacing: 10
 
-      Item {
-        Layout.preferredWidth: 20
-        Layout.preferredHeight: 20
-        QIcon {
-          anchors.centerIn: parent
-          name: root.icon
-          size: 18
-          color: M3.surfaceOn
-        }
+      QIcon {
+        visible: row.selected
+        name: "check"
+        size: 15
+        color: M3.primary
       }
 
       Text {
-        text: root.label
-        color: M3.surfaceOn
-        font.family: Theme.fontFamily
-        font.pixelSize: 12
-        font.weight: Font.DemiBold
-      }
-
-      CSlider {
         Layout.fillWidth: true
-        value: root.value
-        onUserSet: v => root.userSet(v)
+        text: row.label
+        color: M3.surfaceOn
+        font.family: root.fontFamily
+        font.pixelSize: 11
+        elide: Text.ElideRight
+      }
+    }
+
+    StateLayer {
+      id: rowState
+      radius: M3.shapeFull
+      onClicked: row.activated()
+    }
+  }
+
+  component InfoRow: Item {
+    id: row
+
+    property string label: ""
+    property string value: ""
+
+    Layout.fillWidth: true
+    Layout.preferredHeight: 36
+
+    RowLayout {
+      anchors.fill: parent
+      anchors.leftMargin: 18
+      anchors.rightMargin: 18
+      spacing: 12
+
+      Text {
+        Layout.preferredWidth: 110
+        text: row.label
+        color: M3.surfaceVariantOn
+        font.family: root.fontFamily
+        font.pixelSize: 11
       }
 
       Text {
-        text: root.text
-        color: M3.surfaceVariantOn
-        font.family: Theme.fontFamily
-        font.pixelSize: 11
-        Layout.preferredWidth: 40
+        Layout.fillWidth: true
+        text: row.value
+        color: M3.surfaceOn
+        font.family: root.fontFamily
+        font.pixelSize: 12
+        elide: Text.ElideRight
         horizontalAlignment: Text.AlignRight
-      }
-
-      Item {
-        Layout.preferredWidth: 52
-        Layout.preferredHeight: 24
-        Rectangle {
-          anchors.fill: parent
-          radius: M3.shapeFull
-          color: resetMa.containsPress ? M3.primary : (resetMa.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
-        }
-        Text {
-          anchors.centerIn: parent
-          text: "reset"
-          color: resetMa.containsPress ? M3.primaryOn : (resetMa.containsMouse ? M3.surfaceOn : M3.surfaceVariantOn)
-          font.family: Theme.fontFamily
-          font.pixelSize: 10
-        }
-        MouseArea {
-          id: resetMa
-          anchors.fill: parent
-          anchors.margins: -6
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          preventStealing: true
-          onClicked: root.reset()
-        }
       }
     }
   }

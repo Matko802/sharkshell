@@ -107,7 +107,13 @@ Singleton {
     "pin-drop": 0xE55E,
     "brightness": 0xE812,
     "brightness-high": 0xE1E6,
-    "brightness-low": 0xE1C6
+    "brightness-low": 0xE1C6,
+    "info": 0xE88E,
+    "close": 0xE5CD,
+    "dark-mode": 0xE51C,
+    "light-mode": 0xE518,
+    "bar-chart": 0xE26B,
+    "graphic-eq": 0xE1B8
   })
 
   readonly property var outlined: ({
