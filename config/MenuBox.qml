@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Window
 import Quickshell
-import "Pixel.js" as Pixel
 
 Item {
   id: root

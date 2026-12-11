@@ -1,7 +1,6 @@
 import QtQuick
 import Quickshell
 import QtQuick.Window
-import "Pixel.js" as Pixel
 
 IconButton {
   id: root

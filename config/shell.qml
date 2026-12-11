@@ -7,7 +7,6 @@ import QtQuick.Window
 import QtQuick.Layouts
 import QtQuick.Effects
 import Quickshell.Services.Polkit
-import "Pixel.js" as Pixel
 
 ShellRoot {
   id: root

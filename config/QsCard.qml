@@ -4,7 +4,6 @@ import Quickshell
 import QtQuick.Layouts
 import Quickshell.Io
 import Quickshell.Services.Pipewire
-import "Pixel.js" as Pixel
 
 Rectangle {
   id: root

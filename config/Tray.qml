@@ -4,7 +4,6 @@ import Quickshell
 import Quickshell.Services.SystemTray
 import QtQuick.Layouts
 import Quickshell.Wayland
-import "Pixel.js" as Pixel
 
 Row {
   id: trayRoot

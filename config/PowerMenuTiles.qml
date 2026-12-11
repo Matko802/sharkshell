@@ -2,7 +2,6 @@ import QtQuick
 import Quickshell
 import QtQuick.Window
 import Quickshell.Io
-import "Pixel.js" as Pixel
 
 Rectangle {
   id: root

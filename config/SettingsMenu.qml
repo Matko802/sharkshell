@@ -313,16 +313,6 @@ Item {
         }
 
         Item { Layout.fillHeight: true }
-
-        Text {
-          Layout.fillWidth: true
-          Layout.leftMargin: 12
-          text: "Esc to close"
-          color: M3.surfaceVariantOn
-          opacity: 0.7
-          font.family: root.fontFamily
-          font.pixelSize: 9
-        }
       }
     }
 
