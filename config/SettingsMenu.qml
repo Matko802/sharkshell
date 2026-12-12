@@ -30,13 +30,13 @@ Item {
   readonly property int pagePadding: 20
 
   readonly property var tabs: [
-    { name: "Appearance", glyph: "wallpaper", desc: "Theme, blur and transparency" },
-    { name: "Sound", glyph: "audio-volume-high", desc: "Input and output devices" },
-    { name: "Account", glyph: "user-circle", desc: "Profile picture" },
-    { name: "Visualizer", glyph: "equalizer", desc: "Audio visualization" },
-    { name: "Power", glyph: "suspend", desc: "Performance and idle" },
-    { name: "Apps", glyph: "settings", desc: "Default applications" },
-    { name: "About", glyph: "info", desc: "System information" }
+    { name: "Appearance", glyph: "wallpaper" },
+    { name: "Sound", glyph: "audio-volume-high" },
+    { name: "Account", glyph: "user-circle" },
+    { name: "Visualizer", glyph: "equalizer" },
+    { name: "Power", glyph: "suspend", },
+    { name: "Apps", glyph: "settings", },
+    { name: "About", glyph: "info", }
   ]
 
   function fmtDur(s) {
@@ -427,7 +427,7 @@ Item {
                   width: pageFlick.width
                   viewHeight: pageFlick.height
 
-                  SectionTitle { text: "APPEARANCE" }
+                  SectionTitle { text: "Appearance" }
 
                   Group {
                     ActionRow {
@@ -449,7 +449,7 @@ Item {
                     }
                   }
 
-                  SectionTitle { text: "EFFECTS" }
+                  SectionTitle { text: "Effects" }
 
                   Group {
                     SliderRow {
@@ -496,7 +496,7 @@ Item {
                   width: pageFlick.width
                   viewHeight: pageFlick.height
 
-                  SectionTitle { text: "OUTPUT" }
+                  SectionTitle { text: "Output" }
 
                   Group {
                     Repeater {
@@ -528,7 +528,7 @@ Item {
                     }
                   }
 
-                  SectionTitle { text: "INPUT" }
+                  SectionTitle { text: "Input" }
 
                   Group {
                     Repeater {
@@ -565,7 +565,7 @@ Item {
                   width: pageFlick.width
                   viewHeight: pageFlick.height
 
-                  SectionTitle { text: "PROFILE" }
+                  SectionTitle { text: "Profile" }
 
                   Group {
                     Item {
@@ -864,7 +864,7 @@ Item {
                   width: pageFlick.width
                   viewHeight: pageFlick.height
 
-                  SectionTitle { text: "PERFORMANCE" }
+                  SectionTitle { text: "Performance" }
 
                   Group {
                     Repeater {
@@ -916,7 +916,7 @@ Item {
                     }
                   }
 
-                  SectionTitle { text: "IDLE" }
+                  SectionTitle { text: "Screen Behavior" }
 
                   Group {
                     SliderRow {
@@ -967,7 +967,7 @@ Item {
                   width: pageFlick.width
                   viewHeight: pageFlick.height
 
-                  SectionTitle { text: "DEFAULT APPLICATIONS" }
+                  SectionTitle { text: "Default Apllications" }
 
                   Group {
                     Repeater {

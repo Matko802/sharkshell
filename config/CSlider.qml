@@ -15,7 +15,8 @@ Item {
   readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
   readonly property real sliderHeight: Math.max(1, root.height > 0 ? root.height : root.implicitHeight)
   readonly property real trackHeight: Pixel.even(root.sliderHeight / 6, root.dpr)
-  readonly property real handleWidth: Pixel.even(root.sliderHeight / 4.5, root.dpr)
+  readonly property real handleWidth: Pixel.even(root.sliderHeight / 9, root.dpr)
+  readonly property real handleHeight: Pixel.even(root.sliderHeight / 2, root.dpr)
   readonly property real gap: Pixel.snap(root.sliderHeight / 6, root.dpr)
 
   readonly property real clamped: Math.max(0, Math.min(1, value))
@@ -151,7 +152,7 @@ Item {
     anchors.verticalCenter: parent.verticalCenter
     x: root.handleX
     width: root.handleWidth
-    height: root.sliderHeight
+    height: root.handleHeight
     radius: M3.shapeFull
     color: M3.primary
 
