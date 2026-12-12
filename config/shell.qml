@@ -50,7 +50,7 @@ ShellRoot {
         implicitHeight: 31
         color: "transparent"
         exclusionMode: ExclusionMode.Auto
-        exclusiveZone: root.barShown && !OverviewState.open ? 31 : 0
+        exclusiveZone: root.barShown ? 31 : 0
         WlrLayershell.namespace: "quickshell-exclusion"
         WlrLayershell.layer: WlrLayer.Overlay
         mask: Region {}
@@ -470,17 +470,15 @@ ShellRoot {
 
       anchors.fill: parent
       clip: true
-      property real effectBlur: OverviewState.open ? 0.8 : 0.0
-      property real effectBrightness: OverviewState.open ? -0.1 : 0.0
-      Behavior on effectBlur { NumberAnimation { duration: 350; easing.type: Easing.OutCubic } }
-      Behavior on effectBrightness { NumberAnimation { duration: 350; easing.type: Easing.OutCubic } }
-      layer.enabled: OverviewState.open || bg.effectBlur > 0.001
+      layer.enabled: OverviewState.open
+      layer.smooth: true
+      layer.textureSize: Qt.size(Math.max(1, Math.round(bg.width * 0.5)), Math.max(1, Math.round(bg.height * 0.5)))
       layer.effect: MultiEffect {
         blurEnabled: true
         blurMax: 50
         blurMultiplier: 1.2
-        brightness: bg.effectBrightness
-        blur: bg.effectBlur
+        brightness: -0.1
+        blur: 0.8
       }
 
       WallpaperBackground {
