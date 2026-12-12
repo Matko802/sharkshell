@@ -287,14 +287,14 @@ Item {
           ColumnLayout {
             Layout.fillWidth: true
             spacing: 0
-            Text {
+            NativeText {
               text: "Settings"
               color: M3.surfaceOn
               font.family: root.fontFamily
               font.pixelSize: 15
               font.weight: Font.DemiBold
             }
-            Text {
+            NativeText {
               text: "SharkShell"
               color: M3.surfaceVariantOn
               font.family: root.fontFamily
@@ -340,7 +340,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 1
 
-            Text {
+            NativeText {
               Layout.fillWidth: true
               text: root.tabs[root.activeTab].name
               color: M3.surfaceOn
@@ -349,7 +349,7 @@ Item {
               font.weight: Font.DemiBold
               elide: Text.ElideRight
             }
-            Text {
+            NativeText {
               Layout.fillWidth: true
               text: root.tabs[root.activeTab].desc
               color: M3.surfaceVariantOn
@@ -514,7 +514,7 @@ Item {
                       }
                     }
 
-                    Text {
+                    NativeText {
                       Layout.fillWidth: true
                       Layout.leftMargin: 16
                       Layout.rightMargin: 16
@@ -546,7 +546,7 @@ Item {
                       }
                     }
 
-                    Text {
+                    NativeText {
                       Layout.fillWidth: true
                       Layout.leftMargin: 16
                       Layout.rightMargin: 16
@@ -596,7 +596,7 @@ Item {
                             smooth: true
                           }
 
-                          Text {
+                          NativeText {
                             anchors.centerIn: parent
                             visible: AvatarState.path === ""
                             text: "?"
@@ -610,7 +610,7 @@ Item {
                           Layout.fillWidth: true
                           spacing: 1
 
-                          Text {
+                          NativeText {
                             Layout.fillWidth: true
                             text: AvatarState.path !== "" ? AvatarState.path.split("/").pop() : "No profile picture"
                             color: M3.surfaceOn
@@ -620,7 +620,7 @@ Item {
                             elide: Text.ElideMiddle
                           }
 
-                          Text {
+                          NativeText {
                             Layout.fillWidth: true
                             text: AvatarState.path !== "" ? "Custom avatar" : "Add a picture for your account"
                             color: M3.surfaceVariantOn
@@ -639,7 +639,7 @@ Item {
                           border.width: 1 / root.dpr
                           Behavior on color { CAnim {} }
 
-                          Text {
+                          NativeText {
                             anchors.centerIn: parent
                             text: "Choose"
                             color: chooseMa.containsMouse ? M3.primaryOn : M3.surfaceOn
@@ -689,7 +689,7 @@ Item {
                           Layout.fillWidth: true
                           spacing: 1
 
-                          Text {
+                          NativeText {
                             Layout.fillWidth: true
                             text: "Avatar file"
                             color: M3.surfaceOn
@@ -698,7 +698,7 @@ Item {
                             font.weight: Font.DemiBold
                           }
 
-                          Text {
+                          NativeText {
                             Layout.fillWidth: true
                             text: AvatarState.path !== "" ? AvatarState.path : "No file selected"
                             color: M3.surfaceVariantOn
@@ -718,7 +718,7 @@ Item {
                           border.width: 1 / root.dpr
                           Behavior on color { CAnim {} }
 
-                          Text {
+                          NativeText {
                             anchors.centerIn: parent
                             text: "Remove"
                             color: clearMa.containsMouse ? M3.primaryOn : M3.surfaceVariantOn
@@ -768,7 +768,7 @@ Item {
                         }
                       }
 
-                      Text {
+                      NativeText {
                         Layout.alignment: Qt.AlignHCenter
                         text: "Install sharkvis or cava to use this feature"
                         color: M3.surfaceVariantOn
@@ -905,7 +905,7 @@ Item {
                         color: M3.errorOn
                       }
 
-                      Text {
+                      NativeText {
                         Layout.fillWidth: true
                         text: "System reports degraded performance"
                         color: M3.errorOn
@@ -1015,7 +1015,7 @@ Item {
                               Layout.fillWidth: true
                               spacing: 1
 
-                              Text {
+                              NativeText {
                                 Layout.fillWidth: true
                                 text: modelData.label
                                 color: M3.surfaceOn
@@ -1024,7 +1024,7 @@ Item {
                                 font.weight: Font.DemiBold
                               }
 
-                              Text {
+                              NativeText {
                                 Layout.fillWidth: true
                                 text: modelData.current
                                 color: M3.surfaceVariantOn
@@ -1043,7 +1043,7 @@ Item {
                               border.width: 1 / root.dpr
                               Behavior on color { CAnim {} }
 
-                              Text {
+                              NativeText {
                                 anchors.centerIn: parent
                                 text: root.expandedApp === rowIdx ? "Hide" : "Change"
                                 color: root.expandedApp === rowIdx || appMa.containsMouse ? M3.primaryOn : M3.surfaceOn
@@ -1081,7 +1081,7 @@ Item {
                             }
                           }
 
-                          Text {
+                          NativeText {
                             Layout.fillWidth: true
                             Layout.topMargin: 4
                             Layout.bottomMargin: 4
@@ -1129,7 +1129,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 3
 
-                        Text {
+                        NativeText {
                           text: "SharkShell"
                           color: M3.surfaceOn
                           font.family: root.fontFamily
@@ -1137,14 +1137,14 @@ Item {
                           font.weight: Font.DemiBold
                         }
 
-                        Text {
+                        NativeText {
                           text: "v" + shellVersion
                           color: M3.surfaceVariantOn
                           font.family: root.fontFamily
                           font.pixelSize: 11
                         }
 
-                        Text {
+                        NativeText {
                           text: "Quickshell desktop shell"
                           color: M3.surfaceVariantOn
                           font.family: root.fontFamily
@@ -1256,7 +1256,7 @@ Item {
         color: nav.active ? M3.secondaryContainerOn : M3.surfaceVariantOn
       }
 
-      Text {
+      NativeText {
         Layout.fillWidth: true
         text: nav.label
         color: nav.active ? M3.secondaryContainerOn : M3.surfaceVariantOn
@@ -1275,9 +1275,12 @@ Item {
     }
   }
 
-  component SectionTitle: Text {
+  component NativeText: Text {
+    renderType: Text.NativeRendering
+  }
+
+  component SectionTitle: NativeText {
     Layout.fillWidth: true
-    Layout.leftMargin: 4
     Layout.topMargin: 2
     color: M3.surfaceVariantOn
     font.family: root.fontFamily
@@ -1323,19 +1326,14 @@ Item {
 
     default property alias contentData: pageCol.data
 
-    implicitHeight: Math.max(pageCol.implicitHeight + page.padding * 2, page.viewHeight)
+    implicitHeight: Math.max(pageCol.implicitHeight, page.viewHeight)
     height: implicitHeight
-
-    readonly property int padding: root.pagePadding
 
     ColumnLayout {
       id: pageCol
       anchors.left: parent.left
       anchors.right: parent.right
       anchors.top: parent.top
-      anchors.leftMargin: page.padding
-      anchors.rightMargin: page.padding
-      anchors.topMargin: page.padding
       spacing: 13
     }
   }
@@ -1392,7 +1390,7 @@ Item {
         Layout.fillWidth: true
         spacing: 1
 
-        Text {
+        NativeText {
           Layout.fillWidth: true
           text: row.label
           color: row.active ? M3.primaryOn : M3.surfaceOn
@@ -1402,7 +1400,7 @@ Item {
           elide: Text.ElideRight
         }
 
-        Text {
+        NativeText {
           Layout.fillWidth: true
           visible: row.subtitle !== ""
           text: row.subtitle
@@ -1481,7 +1479,7 @@ Item {
         Layout.fillWidth: true
         spacing: 1
 
-        Text {
+        NativeText {
           Layout.fillWidth: true
           text: row.label
           color: row.active ? M3.primaryOn : M3.surfaceOn
@@ -1491,7 +1489,7 @@ Item {
           elide: Text.ElideRight
         }
 
-        Text {
+        NativeText {
           Layout.fillWidth: true
           visible: row.subtitle !== ""
           text: row.subtitle
@@ -1541,7 +1539,7 @@ Item {
           color: M3.surfaceVariantOn
         }
 
-        Text {
+        NativeText {
           Layout.fillWidth: true
           text: row.label
           color: M3.surfaceOn
@@ -1551,7 +1549,7 @@ Item {
           elide: Text.ElideRight
         }
 
-        Text {
+        NativeText {
           text: row.text
           color: M3.surfaceVariantOn
           font.family: root.fontFamily
@@ -1626,7 +1624,7 @@ Item {
         Layout.fillWidth: true
         spacing: 1
 
-        Text {
+        NativeText {
           Layout.fillWidth: true
           text: row.label
           color: row.active || row.selected ? M3.primaryOn : M3.surfaceOn
@@ -1636,7 +1634,7 @@ Item {
           elide: Text.ElideRight
         }
 
-        Text {
+        NativeText {
           Layout.fillWidth: true
           visible: row.subtitle !== ""
           text: row.subtitle
@@ -1704,7 +1702,7 @@ Item {
         }
       }
 
-      Text {
+      NativeText {
         Layout.fillWidth: true
         text: row.label
         color: row.active ? M3.primaryOn : M3.surfaceOn
@@ -1714,7 +1712,7 @@ Item {
         elide: Text.ElideRight
       }
 
-      Text {
+      NativeText {
         text: row.valueText
         color: row.active ? M3.primaryOn : M3.surfaceVariantOn
         font.family: root.fontFamily
@@ -1766,7 +1764,7 @@ Item {
         color: M3.primary
       }
 
-      Text {
+      NativeText {
         Layout.fillWidth: true
         text: row.label
         color: M3.surfaceOn
@@ -1799,7 +1797,7 @@ Item {
       anchors.rightMargin: 18
       spacing: 12
 
-      Text {
+      NativeText {
         Layout.preferredWidth: 110
         text: row.label
         color: M3.surfaceVariantOn
@@ -1807,7 +1805,7 @@ Item {
         font.pixelSize: 11
       }
 
-      Text {
+      NativeText {
         Layout.fillWidth: true
         text: row.value
         color: M3.surfaceOn

@@ -24,8 +24,14 @@ Rectangle {
   transformOrigin: Item.Bottom
   visible: opacity > 0.01
 
-  Behavior on opacity { NumberAnimation { duration: M3.motionMedium2; easing.type: Easing.OutCubic } }
-  Behavior on scale { NumberAnimation { duration: M3.motionMedium2; easing.type: Easing.OutCubic } }
+  Behavior on opacity {
+    enabled: !TransparencyState.transparent
+    NumberAnimation { duration: M3.motionMedium2; easing.type: Easing.OutCubic }
+  }
+  Behavior on scale {
+    enabled: !TransparencyState.transparent
+    NumberAnimation { duration: M3.motionMedium2; easing.type: Easing.OutCubic }
+  }
   Behavior on anchors.bottomMargin { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
   Behavior on color { ColorAnimation { duration: M3.motionShort2 } }
 

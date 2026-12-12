@@ -259,7 +259,7 @@ ShellRoot {
     color: "transparent"
     WlrLayershell.namespace: "quickshell-modal"
     BackgroundEffect.blurRegion: Region {
-      item: TransparencyState.transparent ? osdBlur : null
+      item: TransparencyState.transparent && bar.visible ? osdBlur : null
       radius: osdBlur.radius
     }
     WlrLayershell.layer: WlrLayer.Overlay
@@ -387,6 +387,16 @@ ShellRoot {
         onClicked: PowerState.requestClose()
       }
 
+      Rectangle {
+        id: powerBlur
+        x: panel.x + 1
+        y: panel.y + 1
+        width: Math.max(0, panel.width - 2)
+        height: Math.max(0, panel.height - 2)
+        radius: Math.max(0, tiles.radius - 1)
+        color: "transparent"
+      }
+
       Item {
         id: panel
         readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
@@ -398,14 +408,6 @@ ShellRoot {
         opacity: TransparencyState.transparent ? 1 : 1 - offsetScale
         focus: true
         Behavior on offsetScale { Anim {} }
-
-        Rectangle {
-          id: powerBlur
-          anchors.fill: parent
-          anchors.margins: 1
-          color: "transparent"
-          radius: Math.max(0, tiles.radius - 1)
-        }
 
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: function(event) {

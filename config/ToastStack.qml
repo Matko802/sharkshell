@@ -114,8 +114,8 @@ Scope {
       color: "transparent"
       WlrLayershell.namespace: "quickshell-modal"
       BackgroundEffect.blurRegion: Region {
-        item: TransparencyState.transparent && toastWin.blurReady ? card.blurItem : null
-        radius: card.blurItem.radius
+        item: TransparencyState.transparent && toastWin.blurReady ? toastBlur : null
+        radius: toastBlur ? toastBlur.radius : 0
       }
       WlrLayershell.layer: WlrLayer.Overlay
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
@@ -125,7 +125,7 @@ Scope {
 
       mask: Region { item: card }
 
-      readonly property bool blurReady: card.entered && card.dragOff === 0
+      readonly property bool blurReady: card.entered
       readonly property int cardHeight: card.implicitHeight
       onCardHeightChanged: toastScope.scheduleReposition()
 
@@ -182,6 +182,16 @@ Scope {
         onCardClicked: NotificationServer.focusPopup(toastWin.notifId)
       }
 
+      Rectangle {
+        id: toastBlur
+        x: card.x + 1
+        y: card.y + 1
+        width: Math.max(0, card.width - 2)
+        height: Math.max(0, card.height - 2)
+        radius: Math.max(0, card.radius - 1)
+        color: "transparent"
+      }
+
       Timer {
         id: dismissTimer
         interval: toastWin.lifetime
@@ -234,16 +244,6 @@ Scope {
     property bool dismissing: false
     property real dragOff: 0
 
-    readonly property Item blurItem: cardBlur
-
-    Rectangle {
-      id: cardBlur
-      anchors.fill: parent
-      anchors.margins: 1
-      color: "transparent"
-      radius: Math.max(0, root.radius - 1)
-    }
-
     Timer { id: enterTimer; interval: 16; running: true; repeat: false; onTriggered: root.entered = true }
 
     readonly property bool slidingOut: !entered || dismissing
@@ -251,8 +251,11 @@ Scope {
     Behavior on x { NumberAnimation { duration: root.slidingOut ? 150 : 220; easing.type: root.slidingOut ? Easing.InCubic : Easing.OutCubic } }
 
     readonly property real dragFade: 1 - Math.min(0.8, Math.abs(root.dragOff) / root.width)
-    opacity: root.dismissing ? 0 : (root.entered ? root.dragFade : 0)
-    Behavior on opacity { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
+    opacity: TransparencyState.transparent ? 1 : (root.dismissing ? 0 : (root.entered ? root.dragFade : 0))
+    Behavior on opacity {
+      enabled: !TransparencyState.transparent
+      NumberAnimation { duration: 130; easing.type: Easing.OutCubic }
+    }
 
     onDismissingChanged: if (root.dismissing) dismissTimer.start()
     Timer { id: dismissTimer; interval: 200; repeat: false; onTriggered: root.dismissed() }
