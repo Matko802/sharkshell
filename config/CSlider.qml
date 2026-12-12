@@ -13,15 +13,15 @@ Item {
   implicitHeight: 30
 
   readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
-  readonly property real trackHeight: Pixel.even(6, root.dpr)
-  readonly property real handleWidth: Pixel.even(4, root.dpr)
-  readonly property real gap: Pixel.even(2, root.dpr)
+  readonly property real sliderHeight: Math.max(1, root.height > 0 ? root.height : root.implicitHeight)
+  readonly property real trackHeight: Pixel.even(root.sliderHeight / 3, root.dpr)
+  readonly property real handleWidth: Pixel.even(root.sliderHeight / 4.5, root.dpr)
+  readonly property real gap: Pixel.snap(root.sliderHeight / 6, root.dpr)
 
   readonly property real clamped: Math.max(0, Math.min(1, value))
   property bool dragging: false
   property real dragValue: 0
   readonly property real shown: dragging ? root.clamp01(dragValue) : root.clamped
-  readonly property real handleHeight: dragging ? Pixel.even(20, root.dpr) : Pixel.even(14, root.dpr)
 
   onShownChanged: if (!root.dragging) root.pulse()
 
@@ -74,18 +74,12 @@ Item {
     onTriggered: root.waving = false
   }
 
-  WavyLine {
+  Item {
     id: activeTrack
 
     anchors.verticalCenter: parent.verticalCenter
     width: root.fill
     height: root.trackHeight + root.waveAmount * 8
-    lineWidth: root.trackHeight
-    amplitude: root.wavy ? root.waveAmount * 2.2 : 0
-    frequency: 5
-    phase: root.wavePhase
-    fullLength: root.width
-    color: M3.primary
 
     Behavior on width {
       enabled: !root.dragging
@@ -96,8 +90,28 @@ Item {
       }
     }
 
-    Behavior on color {
-      CAnim {}
+    Rectangle {
+      anchors.fill: parent
+      radius: M3.shapeFull
+      topRightRadius: root.sliderHeight / 15
+      bottomRightRadius: root.sliderHeight / 15
+      color: M3.primary
+      visible: root.waveAmount < 0.01
+
+      Behavior on color {
+        CAnim {}
+      }
+    }
+
+    WavyLine {
+      anchors.fill: parent
+      lineWidth: root.trackHeight
+      amplitude: root.wavy ? root.waveAmount * 2.2 : 0
+      frequency: 5
+      phase: root.wavePhase
+      fullLength: root.width
+      color: M3.primary
+      visible: root.waveAmount >= 0.01
     }
   }
 
@@ -118,6 +132,8 @@ Item {
       width: Math.max(0, root.width - root.remainingX)
       height: root.trackHeight
       radius: M3.shapeFull
+      topLeftRadius: root.sliderHeight / 15
+      bottomLeftRadius: root.sliderHeight / 15
       color: M3.secondaryContainer
       opacity: root.remainingOpacity
 
@@ -133,7 +149,7 @@ Item {
     anchors.verticalCenter: parent.verticalCenter
     x: root.handleX
     width: root.handleWidth
-    height: root.handleHeight
+    height: root.sliderHeight
     radius: M3.shapeFull
     color: M3.primary
 
@@ -141,15 +157,6 @@ Item {
       enabled: !root.dragging
       Anim {
         type: Anim.DefaultSpatial
-      }
-    }
-
-    Behavior on height {
-      SpringAnimation {
-        spring: 6
-        damping: 0.3
-        mass: 1
-        epsilon: 0.01
       }
     }
 
