@@ -16,7 +16,6 @@ Item {
   readonly property real trackHeight: Pixel.even(6, root.dpr)
   readonly property real handleWidth: Pixel.even(4, root.dpr)
   readonly property real gap: Pixel.even(2, root.dpr)
-  readonly property real travel: Math.max(0, width - root.handleWidth)
 
   readonly property real clamped: Math.max(0, Math.min(1, value))
   property bool dragging: false
@@ -26,7 +25,7 @@ Item {
 
   onShownChanged: if (!root.dragging) root.pulse()
 
-  readonly property real handleX: Pixel.snap(root.travel * root.shown, root.dpr)
+  readonly property real handleX: Pixel.snap(root.shown * root.width - root.handleWidth / 2, root.dpr)
   readonly property real fill: Math.max(0, root.handleX - root.gap)
   readonly property real remainingX: root.handleX + root.handleWidth + root.gap
   readonly property real remainingOpacity: Math.min(Math.max(0, width - remainingX), 16) / 16
@@ -181,12 +180,12 @@ Item {
     onPositionChanged: e => {
       if (!pressed)
         return
-      root.dragMovement = (e.x - root.pressStartX) / Math.max(1, root.travel)
+      root.dragMovement = (e.x - root.pressStartX) / Math.max(1, root.width)
       root.dragValue = root.clamp01(root.pressStartPos + root.dragMovement)
       root.userSet(root.dragValue)
     }
     onReleased: e => {
-      const finalPos = root.dragMovement !== 0 ? root.clamp01(root.pressStartPos + root.dragMovement) : root.clamp01((e.x - root.handleWidth / 2) / Math.max(1, root.travel))
+      const finalPos = root.dragMovement !== 0 ? root.clamp01(root.pressStartPos + root.dragMovement) : root.clamp01(e.x / Math.max(1, root.width))
       root.dragging = false
       root.dragMovement = 0
       if (ControlState.sliderDrags > 0)
