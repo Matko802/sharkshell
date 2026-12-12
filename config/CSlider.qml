@@ -14,7 +14,7 @@ Item {
 
   readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
   readonly property real sliderHeight: Math.max(1, root.height > 0 ? root.height : root.implicitHeight)
-  readonly property real trackHeight: Pixel.even(root.sliderHeight / 3, root.dpr)
+  readonly property real trackHeight: Pixel.even(root.sliderHeight / 6, root.dpr)
   readonly property real handleWidth: Pixel.even(root.sliderHeight / 4.5, root.dpr)
   readonly property real gap: Pixel.snap(root.sliderHeight / 6, root.dpr)
 
@@ -23,12 +23,23 @@ Item {
   property real dragValue: 0
   readonly property real shown: dragging ? root.clamp01(dragValue) : root.clamped
 
+  property real visual: root.shown
+
   onShownChanged: if (!root.dragging) root.pulse()
 
-  readonly property real handleX: Pixel.snap(root.shown * root.width - root.handleWidth / 2, root.dpr)
+  readonly property real handleX: Pixel.snap(Math.max(0, Math.min(root.width, root.visual * root.width)) - root.handleWidth / 2, root.dpr)
   readonly property real fill: Math.max(0, root.handleX - root.gap)
   readonly property real remainingX: root.handleX + root.handleWidth + root.gap
   readonly property real remainingOpacity: Math.min(Math.max(0, width - remainingX), 16) / 16
+
+  Behavior on visual {
+    enabled: !root.dragging
+    NumberAnimation {
+      duration: M3.motionExpressiveDefaultSpatial
+      easing.type: Easing.BezierSpline
+      easing.bezierCurve: M3.expressiveDefaultSpatial
+    }
+  }
 
   property real waveAmount: waving ? 1 : 0
   property real wavePhase: 0
@@ -80,15 +91,6 @@ Item {
     anchors.verticalCenter: parent.verticalCenter
     width: root.fill
     height: root.trackHeight + root.waveAmount * 8
-
-    Behavior on width {
-      enabled: !root.dragging
-      NumberAnimation {
-        duration: M3.motionExpressiveDefaultSpatial
-        easing.type: Easing.BezierSpline
-        easing.bezierCurve: M3.expressiveDefaultSpatial
-      }
-    }
 
     Rectangle {
       anchors.fill: parent
@@ -152,13 +154,6 @@ Item {
     height: root.sliderHeight
     radius: M3.shapeFull
     color: M3.primary
-
-    Behavior on x {
-      enabled: !root.dragging
-      Anim {
-        type: Anim.DefaultSpatial
-      }
-    }
 
     Behavior on color {
       CAnim {}
