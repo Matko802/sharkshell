@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 
 Item {
   id: root
@@ -9,21 +10,25 @@ Item {
   signal userSet(real v)
 
   implicitWidth: 120
-  implicitHeight: 28
+  implicitHeight: 30
+
+  readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
+  readonly property real sliderHeight: Math.max(1, root.height > 0 ? root.height : root.implicitHeight)
+  readonly property real trackHeight: Pixel.even(root.sliderHeight / 3, root.dpr)
+  readonly property real handleWidth: Pixel.even(root.sliderHeight / 4.5, root.dpr)
+  readonly property real gap: Pixel.snap(root.sliderHeight / 6, root.dpr)
+  readonly property real travel: Math.max(0, width - root.handleWidth)
 
   readonly property real clamped: Math.max(0, Math.min(1, value))
   property bool dragging: false
   property real dragValue: 0
-  readonly property real shown: dragging ? Math.max(0, Math.min(1, dragValue)) : clamped
+  readonly property real shown: dragging ? root.clamp01(dragValue) : root.clamped
 
   onShownChanged: if (!root.dragging) root.pulse()
 
-  readonly property real trackHeight: 6
-  readonly property real handleMargin: 2
-  readonly property real handleWidth: 4
-  readonly property real fill: Math.max(0, (width - handleWidth - handleMargin) * shown)
-  property real handleHeight: dragging ? 20 : 14
-  readonly property real remainingX: root.fill + root.handleMargin + root.handleWidth
+  readonly property real handleX: Pixel.snap(root.travel * root.shown, root.dpr)
+  readonly property real fill: Math.max(0, root.handleX - root.gap)
+  readonly property real remainingX: root.handleX + root.handleWidth + root.gap
   readonly property real remainingOpacity: Math.min(Math.max(0, width - remainingX), 16) / 16
 
   property real waveAmount: waving ? 1 : 0
@@ -49,14 +54,6 @@ Item {
     NumberAnimation {
       duration: 180
       easing.type: Easing.OutCubic
-    }
-  }
-
-  Behavior on handleHeight {
-    NumberAnimation {
-      duration: M3.motionExpressiveFastSpatial
-      easing.type: Easing.BezierSpline
-      easing.bezierCurve: M3.expressiveFastSpatial
     }
   }
 
@@ -109,7 +106,7 @@ Item {
     id: inactiveClip
 
     anchors.verticalCenter: parent.verticalCenter
-    x: handle.x + root.handleWidth
+    x: root.remainingX
     width: Math.max(0, root.width - x)
     height: root.trackHeight
 
@@ -118,8 +115,8 @@ Item {
     Rectangle {
       id: inactiveTrack
 
-      x: -inactiveClip.x
-      width: Math.max(0, root.width - 2)
+      x: 0
+      width: Math.max(0, root.width - root.remainingX)
       height: root.trackHeight
       radius: M3.shapeFull
       color: M3.secondaryContainer
@@ -132,23 +129,12 @@ Item {
   }
 
   Rectangle {
-    anchors.right: parent.right
-    anchors.verticalCenter: parent.verticalCenter
-    anchors.rightMargin: 2
-    width: 4
-    height: 4
-    radius: M3.shapeFull
-    color: M3.primary
-    opacity: root.remainingOpacity
-  }
-
-  Rectangle {
     id: handle
 
     anchors.verticalCenter: parent.verticalCenter
-    x: root.fill + root.handleMargin
+    x: root.handleX
     width: root.handleWidth
-    height: root.handleHeight
+    height: root.sliderHeight
     radius: M3.shapeFull
     color: M3.primary
 
@@ -175,9 +161,9 @@ Item {
       root.dragging = true
       ControlState.sliderDrags++
       root.pressStartX = e.x
-      root.pressStartPos = root.clamped
+      root.pressStartPos = root.shown
       root.dragMovement = 0
-      root.dragValue = root.clamped
+      root.dragValue = root.shown
       if (root.wavy) {
         waveTimer.stop()
         root.waving = true
@@ -186,12 +172,12 @@ Item {
     onPositionChanged: e => {
       if (!pressed)
         return
-      root.dragMovement = (e.x - root.pressStartX) / root.width
+      root.dragMovement = (e.x - root.pressStartX) / Math.max(1, root.travel)
       root.dragValue = root.clamp01(root.pressStartPos + root.dragMovement)
       root.userSet(root.dragValue)
     }
     onReleased: e => {
-      const finalPos = root.dragMovement !== 0 ? root.clamp01(root.pressStartPos + root.dragMovement) : root.clamp01(e.x / root.width)
+      const finalPos = root.dragMovement !== 0 ? root.clamp01(root.pressStartPos + root.dragMovement) : root.clamp01((e.x - root.handleWidth / 2) / Math.max(1, root.travel))
       root.dragging = false
       root.dragMovement = 0
       if (ControlState.sliderDrags > 0)

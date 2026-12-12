@@ -55,8 +55,16 @@ Rectangle {
     }
   }
 
+  component Label: Text {
+    renderType: Text.QtRendering
+    textFormat: Text.PlainText
+    font.family: Theme.fontFamily
+  }
+
   component QuickSettings: ColumnLayout {
     id: root
+
+    spacing: M3.paddingSmall
 
     property string pwFor: ""
     property bool appsExpanded: false
@@ -93,10 +101,11 @@ Rectangle {
 
     RowLayout {
       Layout.fillWidth: true
-      Text {
+      Label {
         text: "Quick Settings"
-        color: M3.surfaceOn
-        font.pixelSize: 12
+        color: M3.surfaceVariantOn
+        font.pixelSize: 11
+        font.weight: Font.Medium
         font.letterSpacing: 1
       }
       Item {
@@ -132,10 +141,12 @@ Rectangle {
         value: Audio.vol < 0 ? 0 : Audio.vol / 100
         onUserSet: v => Audio.setVol(v * 100)
       }
-      Text {
+      Label {
         text: Math.round(volSlider.shown * 100) + "%"
         color: M3.surfaceOn
         font.pixelSize: 11
+        font.weight: Font.Medium
+        font.features: ({ "tnum": 1 })
         Layout.preferredWidth: 40
         Layout.minimumWidth: 40
         Layout.maximumWidth: 40
@@ -171,10 +182,12 @@ Rectangle {
         value: Audio.micVol < 0 ? 0 : Audio.micVol / 100
         onUserSet: v => Audio.setMicVol(v * 100)
       }
-      Text {
+      Label {
         text: Math.round(micSlider.shown * 100) + "%"
         color: M3.surfaceOn
         font.pixelSize: 11
+        font.weight: Font.Medium
+        font.features: ({ "tnum": 1 })
         Layout.preferredWidth: 40
         Layout.minimumWidth: 40
         Layout.maximumWidth: 40
@@ -204,10 +217,12 @@ Rectangle {
         value: BrightnessState.bright < 0 ? 0 : BrightnessState.bright
         onUserSet: v => BrightnessState.set(v)
       }
-      Text {
+      Label {
         text: BrightnessState.bright < 0 ? "" : Math.round(brightSlider.shown * 100) + "%"
         color: M3.surfaceOn
         font.pixelSize: 11
+        font.weight: Font.Medium
+        font.features: ({ "tnum": 1 })
         Layout.preferredWidth: 40
         Layout.minimumWidth: 40
         Layout.maximumWidth: 40
@@ -250,7 +265,7 @@ Rectangle {
             required property var modelData
             Layout.fillWidth: true
             spacing: 8
-            Text {
+            Label {
               Layout.fillWidth: true
               Layout.maximumWidth: 110
               text: {
@@ -283,7 +298,7 @@ Rectangle {
               value: modelData.audio ? modelData.audio.volume : 0
               onUserSet: v => { if (modelData.audio) modelData.audio.volume = Math.max(0, Math.min(1.5, v)) }
             }
-            Text {
+            Label {
               text: modelData.audio ? Math.round(modelData.audio.volume * 100) + "%" : ""
               color: M3.surfaceOn
               font.pixelSize: 10
@@ -317,10 +332,11 @@ Rectangle {
               color: Network.ethChecked(modelData.name) ? M3.surfaceOn : M3.surfaceVariantOn
             }
           }
-          Text {
+          Label {
             text: modelData.name
             color: Network.ethChecked(modelData.name) ? M3.surfaceOn : M3.surfaceVariantOn
             font.pixelSize: 12
+            font.weight: Font.Medium
             elide: Text.ElideRight
             Layout.maximumWidth: 220
             Layout.fillWidth: true
@@ -365,10 +381,11 @@ Rectangle {
               color: Network.wifiToggleChecked ? M3.surfaceOn : M3.surfaceVariantOn
             }
           }
-          Text {
+          Label {
             text: Network.kind === "wifi" ? Network.ssid : (Network.wifiToggleChecked ? "Wi-Fi on" : "Wi-Fi off")
             color: Network.wifiToggleChecked ? M3.surfaceOn : M3.surfaceVariantOn
             font.pixelSize: 12
+            font.weight: Font.Medium
             elide: Text.ElideRight
             Layout.maximumWidth: 220
             Layout.fillWidth: true
@@ -409,13 +426,13 @@ Rectangle {
 
           RowLayout {
             Layout.fillWidth: true
-            Text {
+            Label {
               text: "Networks"
               color: M3.surfaceVariantOn
               font.pixelSize: 10
               font.letterSpacing: 1
             }
-            Text {
+            Label {
               text: Network.connecting !== "" ? "connecting to " + Network.connecting : (Network.scanning ? "scanning" : "")
               color: M3.surfaceVariantOn
               font.pixelSize: 10
@@ -427,7 +444,7 @@ Rectangle {
             Item {
               Layout.fillWidth: true
             }
-            Text {
+            Label {
               text: Network.lastError
               color: M3.error
               font.pixelSize: 10
@@ -448,7 +465,7 @@ Rectangle {
             visible: root.pwFor !== ""
             Layout.fillWidth: true
             spacing: 4
-            Text {
+            Label {
               text: "password for " + root.pwFor
               color: M3.surfaceVariantOn
               font.pixelSize: 10
@@ -464,6 +481,7 @@ Rectangle {
                 id: pwInput
                 anchors.fill: parent
                 anchors.margins: 4
+                renderType: TextInput.QtRendering
                 echoMode: TextInput.Password
                 color: M3.surfaceOn
                 selectionColor: M3.alpha(M3.primary, 0.4)
@@ -494,7 +512,7 @@ Rectangle {
                 color: pwOkMa.pressed ? M3.primary : M3.secondaryContainer
                 border.color: M3.outlineVariant
                 border.width: Pixel.hairline(root.dpr)
-                Text {
+                Label {
                   anchors.centerIn: parent
                   text: "connect"
                   color: pwOkMa.pressed ? M3.primaryOn : M3.secondaryContainerOn
@@ -514,7 +532,7 @@ Rectangle {
                 color: pwNoMa.pressed ? M3.surfaceContainerHighest : "transparent"
                 border.color: M3.outlineVariant
                 border.width: Pixel.hairline(root.dpr)
-                Text {
+                Label {
                   anchors.centerIn: parent
                   text: "cancel"
                   color: M3.primary
@@ -582,7 +600,7 @@ Rectangle {
                         color: (isActive || isConnecting) ? M3.surfaceOn : M3.surfaceVariantOn
                       }
                     }
-                    Text {
+                    Label {
                       text: modelData.ssid
                       color: (isActive || isConnecting) ? M3.surfaceOn : M3.surfaceVariantOn
                       font.pixelSize: 11

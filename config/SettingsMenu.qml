@@ -1276,7 +1276,7 @@ Item {
   }
 
   component NativeText: Text {
-    renderType: Text.NativeRendering
+    renderType: Text.QtRendering
   }
 
   component SectionTitle: NativeText {
