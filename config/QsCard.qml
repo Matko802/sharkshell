@@ -249,7 +249,14 @@ Rectangle {
       Layout.fillWidth: true
       Layout.preferredHeight: root.appsExpanded ? Math.min(appsCol.implicitHeight, 150) : 0
       visible: root.appsExpanded || height > 0.5
-      Behavior on Layout.preferredHeight { NumberAnimation { duration: Theme.animFast; easing.type: Theme.easingOut } }
+      Behavior on Layout.preferredHeight {
+        SpringAnimation {
+          spring: 6
+          damping: 0.3
+          mass: 1
+          epsilon: 0.01
+        }
+      }
       contentWidth: width
       contentHeight: appsCol.height
       clip: true
@@ -266,7 +273,8 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 8
             Label {
-              Layout.fillWidth: true
+              Layout.preferredWidth: 110
+              Layout.minimumWidth: 110
               Layout.maximumWidth: 110
               text: {
                 const p = modelData.properties || {}
@@ -349,6 +357,12 @@ Rectangle {
             enabled: modelData.state !== "unavailable" && modelData.state !== "unmanaged"
             onToggled: c => Network.setEthernet(modelData.name, c)
           }
+          Item {
+            Layout.preferredWidth: 18
+            Layout.minimumWidth: 18
+            Layout.maximumWidth: 18
+            Layout.preferredHeight: 18
+          }
         }
       }
 
@@ -414,7 +428,14 @@ Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: shown ? Math.min(wifiInner.implicitHeight, 220) : 0
         visible: shown || height > 0.5
-        Behavior on Layout.preferredHeight { NumberAnimation { duration: Theme.animFast; easing.type: Theme.easingOut } }
+        Behavior on Layout.preferredHeight {
+          SpringAnimation {
+            spring: 6
+            damping: 0.3
+            mass: 1
+            epsilon: 0.01
+          }
+        }
         clip: true
 
         ColumnLayout {
