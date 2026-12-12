@@ -1334,6 +1334,8 @@ Item {
       anchors.left: parent.left
       anchors.right: parent.right
       anchors.top: parent.top
+      anchors.leftMargin: root.pagePadding
+      anchors.rightMargin: root.pagePadding
       spacing: 13
     }
   }

@@ -32,16 +32,6 @@ Rectangle {
   y: root.restY - (root.height + root.restY + 8) * root.offsetScale
   opacity: TransparencyState.transparent ? 1 : 1 - root.offsetScale
 
-  readonly property Item blurItem: blurTracker
-
-  Rectangle {
-    id: blurTracker
-    anchors.fill: parent
-    anchors.margins: 1
-    color: "transparent"
-    radius: Math.max(0, root.radius - 1)
-  }
-
   MouseArea {
     anchors.fill: parent
     enabled: root.swallowClicks

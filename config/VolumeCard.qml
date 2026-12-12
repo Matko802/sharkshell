@@ -18,21 +18,23 @@ Rectangle {
   color: M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
   border.width: Pixel.hairline(root.dpr)
   border.color: M3.borderInactive
-  opacity: root.shown ? 1 : 0
-  scale: root.shown ? 1 : 0.94
+  opacity: TransparencyState.transparent ? 1 : (root.shown ? 1 : 0)
+  scale: TransparencyState.transparent ? 1 : (root.shown ? 1 : 0.94)
   anchors.bottomMargin: root.shown ? Pixel.snap(64, root.dpr) : -(root.height + 20)
   transformOrigin: Item.Bottom
   visible: opacity > 0.01
 
   Behavior on opacity {
     enabled: !TransparencyState.transparent
-    NumberAnimation { duration: M3.motionMedium2; easing.type: Easing.OutCubic }
+    Anim {}
   }
   Behavior on scale {
     enabled: !TransparencyState.transparent
-    NumberAnimation { duration: M3.motionMedium2; easing.type: Easing.OutCubic }
+    Anim {}
   }
-  Behavior on anchors.bottomMargin { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
+  Behavior on anchors.bottomMargin {
+    Anim {}
+  }
   Behavior on color { ColorAnimation { duration: M3.motionShort2 } }
 
   RowLayout {

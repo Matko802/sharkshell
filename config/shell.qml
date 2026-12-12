@@ -318,7 +318,7 @@ ShellRoot {
     readonly property bool shown: card.shown
     property int maxCardHeight: Math.max(320, Math.min(640, (ccCard.targetScreen?.height ?? 900) - 80))
     readonly property real cardHeight: Pixel.snap(Math.min(card.contentHeight + 32, maxCardHeight), ccCard.dpr)
-    readonly property Item blurItem: card.blurItem
+    readonly property Item blurItem: controlBlur
 
     visible: ccCard.shown && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
 
@@ -343,6 +343,16 @@ ShellRoot {
         swallowClicks: true
         restY: 10
         open: ControlState.open && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
+      }
+
+      Rectangle {
+        id: controlBlur
+        x: card.x + 1
+        y: card.y + 1
+        width: Math.max(0, card.width - 2)
+        height: Math.max(0, card.height - 2)
+        radius: Math.max(0, card.radius - 1)
+        color: "transparent"
       }
     }
   }

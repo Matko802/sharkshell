@@ -10,9 +10,6 @@ Item {
   signal toggled(bool checked)
 
   readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
-  readonly property point scenePos: root.mapToItem(null, 0, 0)
-  readonly property real snapX: Pixel.snap(scenePos.x, root.dpr) - scenePos.x
-  readonly property real snapY: Pixel.snap(scenePos.y, root.dpr) - scenePos.y
 
   implicitWidth: track.implicitWidth
   implicitHeight: track.implicitHeight
@@ -20,8 +17,6 @@ Item {
   Rectangle {
     id: track
 
-    x: root.snapX
-    y: root.snapY
     implicitWidth: Pixel.even(implicitHeight * 1.7, root.dpr)
     implicitHeight: Pixel.even(M3.bodyMedium + M3.paddingSmall * 2, root.dpr)
     radius: M3.shapeFull
