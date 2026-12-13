@@ -10,6 +10,7 @@ Item {
   property real phase: 0
   property real fullLength: Math.max(1, width)
   property color color: "white"
+  property bool roundCaps: true
 
   readonly property var points: {
     const pts = []
@@ -39,7 +40,7 @@ Item {
       strokeColor: root.color
       strokeWidth: root.lineWidth
       fillColor: "transparent"
-      capStyle: ShapePath.RoundCap
+      capStyle: root.roundCaps ? ShapePath.RoundCap : ShapePath.SquareCap
       joinStyle: ShapePath.RoundJoin
       PathPolyline {
         path: root.points

@@ -11,6 +11,7 @@ Scope {
   property var hiddenToasts: []
 
   property int meaningfulCount: 0
+  property int revision: 0
 
   function isMeaningful(n) {
     if (!n) return false
@@ -34,7 +35,10 @@ Scope {
 
   function centerRemove(id) {
     const i = centerIndex(id)
-    if (i >= 0) centerModel.remove(i)
+    if (i >= 0) {
+      centerModel.remove(i)
+      root.revision++
+    }
   }
 
   function centerInsert(notif) {
@@ -52,6 +56,7 @@ Scope {
       image: notif.image || "",
       time: root.stamp()
     })
+    root.revision++
   }
 
   function stamp() {
@@ -196,6 +201,7 @@ Scope {
     root.notifications = []
     root.meaningfulCount = 0
     root.centerModel.clear()
+    root.revision++
     root.hiddenToasts = []
     popupModel.clear()
   }

@@ -1,21 +1,17 @@
 import QtQuick
-import Quickshell
 import QtQuick.Shapes
+import QtQuick.Templates
+import QtQuick.Window
 
-Item {
+Switch {
   id: root
 
-  property bool checked: false
-  signal toggled(bool checked)
+  readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
 
-  implicitWidth: track.implicitWidth
-  implicitHeight: track.implicitHeight
+  implicitWidth: implicitIndicatorWidth
+  implicitHeight: implicitIndicatorHeight
 
-  Rectangle {
-    id: track
-
-    implicitWidth: implicitHeight * 1.7
-    implicitHeight: M3.bodyMedium + M3.paddingSmall * 2
+  indicator: StyledRect {
     radius: M3.shapeFull
     color: {
       if (!root.enabled)
@@ -23,16 +19,11 @@ Item {
       return root.checked ? M3.primary : M3.surfaceContainerHighest
     }
 
-    Behavior on color {
-      CAnim {}
-    }
+    implicitWidth: Pixel.even(implicitHeight * 1.7, root.dpr)
+    implicitHeight: Pixel.even(M3.bodyMedium + M3.paddingSmall * 2, root.dpr)
 
-    Rectangle {
-      id: handle
-
-      readonly property real baseSize: parent.implicitHeight - M3.paddingExtraSmall
-      readonly property real inset: M3.paddingExtraSmall / 2
-      readonly property real nonAnimWidth: mouse.pressed ? baseSize * 1.2 : baseSize
+    StyledRect {
+      readonly property real nonAnimWidth: root.pressed ? implicitHeight * 1.2 : implicitHeight
 
       radius: M3.shapeFull
       color: {
@@ -41,20 +32,17 @@ Item {
         return root.checked ? M3.primaryOn : M3.outline
       }
 
-      x: root.checked ? parent.implicitWidth - nonAnimWidth - inset : inset
-      implicitWidth: nonAnimWidth
-      implicitHeight: baseSize
+      x: Pixel.snap(root.checked ? parent.implicitWidth - implicitWidth - M3.paddingExtraSmall / 2 : M3.paddingExtraSmall / 2, root.dpr)
+      implicitWidth: Pixel.even(nonAnimWidth, root.dpr)
+      implicitHeight: Pixel.even(parent.implicitHeight - M3.paddingExtraSmall, root.dpr)
       anchors.verticalCenter: parent.verticalCenter
 
-      Behavior on color {
-        CAnim {}
-      }
-
-      Rectangle {
+      StyledRect {
         anchors.fill: parent
         radius: parent.radius
+
         color: root.checked ? M3.primary : M3.surfaceOn
-        opacity: mouse.pressed ? 0.1 : mouse.containsMouse ? 0.08 : 0
+        opacity: root.pressed ? 0.1 : root.hovered ? 0.08 : 0
 
         Behavior on opacity {
           Anim {
@@ -67,14 +55,14 @@ Item {
         id: icon
 
         property point start1: {
-          if (mouse.pressed)
+          if (root.pressed)
             return Qt.point(width * 0.2, height / 2)
           if (root.checked)
             return Qt.point(width * 0.15, height / 2)
           return Qt.point(width * 0.15, height * 0.15)
         }
         property point end1: {
-          if (mouse.pressed) {
+          if (root.pressed) {
             if (root.checked)
               return Qt.point(width * 0.4, height / 2)
             return Qt.point(width * 0.8, height / 2)
@@ -84,7 +72,7 @@ Item {
           return Qt.point(width * 0.85, height * 0.85)
         }
         property point start2: {
-          if (mouse.pressed) {
+          if (root.pressed) {
             if (root.checked)
               return Qt.point(width * 0.4, height / 2)
             return Qt.point(width * 0.2, height / 2)
@@ -94,7 +82,7 @@ Item {
           return Qt.point(width * 0.15, height * 0.85)
         }
         property point end2: {
-          if (mouse.pressed)
+          if (root.pressed)
             return Qt.point(width * 0.8, height / 2)
           if (root.checked)
             return Qt.point(width * 0.85, height * 0.2)
@@ -115,7 +103,7 @@ Item {
             return root.checked ? M3.primary : M3.surfaceContainerHighest
           }
           fillColor: "transparent"
-          capStyle: ShapePath.RoundCap
+          capStyle: M3.shapeFull === 0 ? ShapePath.SquareCap : ShapePath.RoundCap
 
           startX: icon.start1.x
           startY: icon.start1.y
@@ -167,12 +155,9 @@ Item {
   }
 
   MouseArea {
-    id: mouse
-
     anchors.fill: parent
-    hoverEnabled: true
     cursorShape: Qt.PointingHandCursor
-    onClicked: root.toggled(!root.checked)
+    enabled: false
   }
 
   component PropAnim: PropertyAnimation {

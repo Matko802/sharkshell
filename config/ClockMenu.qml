@@ -23,16 +23,58 @@ Item {
   property int tabRepeatDir: 1
   property int swipeDuration: Theme.animSwipe
   property real lastTabSwitch: 0
-  readonly property var weekdayLabels: {
-    const loc = Qt.locale()
-    const first = loc.firstDayOfWeek
-    const labels = []
-    for (let i = 0; i < 7; i++) {
-      const day = (first + i) % 7
-      const name = loc.dayName(day === 0 ? 7 : day, Locale.ShortFormat)
-      labels.push(name.charAt(0).toUpperCase() + name.slice(1))
+  property var expandedGroups: []
+
+  readonly property var notifGroups: {
+    NotificationServer.revision
+    const model = NotificationServer.centerModel
+    const map = {}
+    const order = []
+    for (let i = 0; i < model.count; i++) {
+      const n = model.get(i)
+      const app = n.appName || n.desktopEntry || n.app || "Notification"
+      let g = map[app]
+      if (!g) {
+        g = { app: app, appIcon: "", desktopEntry: "", image: "", urgency: 0, notifs: [] }
+        map[app] = g
+        order.push(app)
+      }
+      if (!g.appIcon && n.appIcon)
+        g.appIcon = n.appIcon
+      if (!g.desktopEntry && n.desktopEntry)
+        g.desktopEntry = n.desktopEntry
+      if (!g.image && root.fileArt(n))
+        g.image = root.fileArt(n)
+      if ((n.urgency || 0) > g.urgency)
+        g.urgency = n.urgency || 0
+      g.notifs.push({
+        notifId: n.notifId,
+        summary: n.summary || "",
+        body: n.body || "",
+        time: n.time || "",
+        urgency: n.urgency || 0
+      })
     }
-    return labels
+    return order.map(a => map[a])
+  }
+
+  function groupExpanded(app) {
+    return root.expandedGroups.indexOf(app) >= 0
+  }
+
+  function toggleGroup(app) {
+    const list = root.expandedGroups.slice()
+    const i = list.indexOf(app)
+    if (i >= 0)
+      list.splice(i, 1)
+    else
+      list.push(app)
+    root.expandedGroups = list
+  }
+
+  function clearNotifications() {
+    root.expandedGroups = []
+    NotificationServer.clearAll()
   }
   property int mediaIdx: 0
   onMediaIdxChanged: {
@@ -268,26 +310,38 @@ Item {
         }
         Item { Layout.fillWidth: true }
         IconBtn {
-          Layout.preferredWidth: 28
-          Layout.preferredHeight: 28
+          Layout.preferredWidth: 34
+          Layout.preferredHeight: 34
+          Layout.leftMargin: 4
+          type: IconButton.Tonal
+          radiusMorph: false
+          radius: M3.shapeFull
           icon: NotificationServer.dnd ? "notifications-disabled" : "notifications"
-          iconSize: 16
+          iconSize: 18
           onClicked: NotificationServer.setDnd(!NotificationServer.dnd)
         }
-          IconBtn {
-            Layout.preferredWidth: 28
-            Layout.preferredHeight: 28
-            icon: IdleManager.stayAwake ? "coffee" : "coffee-off"
-            iconSize: 16
-            onClicked: IdleManager.stayAwake = !IdleManager.stayAwake
-          }
-          IconBtn {
-            Layout.preferredWidth: 28
-            Layout.preferredHeight: 28
-            icon: "settings"
-            iconSize: 16
-            onClicked: SettingsState.openFromClock({ screen: root.targetScreen })
-          }
+        IconBtn {
+          Layout.preferredWidth: 34
+          Layout.preferredHeight: 34
+          Layout.leftMargin: 4
+          type: IconButton.Tonal
+          radiusMorph: false
+          radius: M3.shapeFull
+          icon: IdleManager.stayAwake ? "coffee" : "coffee-off"
+          iconSize: 18
+          onClicked: IdleManager.stayAwake = !IdleManager.stayAwake
+        }
+        IconBtn {
+          Layout.preferredWidth: 34
+          Layout.preferredHeight: 34
+          Layout.leftMargin: 4
+          type: IconButton.Tonal
+          radiusMorph: false
+          radius: M3.shapeFull
+          icon: "settings"
+          iconSize: 18
+          onClicked: SettingsState.openFromClock({ screen: root.targetScreen })
+        }
       }
 
       Item {
@@ -307,7 +361,7 @@ Item {
             width: swipeContainer.width
             height: swipeContainer.height
 
-            ColumnLayout {
+            Group {
               anchors.left: parent.left
               anchors.leftMargin: 12
               anchors.right: parent.horizontalCenter
@@ -315,11 +369,28 @@ Item {
               anchors.top: parent.top
               anchors.topMargin: 8
               anchors.bottom: parent.bottom
-              spacing: 4
+              anchors.bottomMargin: 8
+
+              WheelHandler {
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                onWheel: event => {
+                  const d = root.calDate
+                  if (event.angleDelta.y > 0)
+                    root.calDate = new Date(d.getFullYear(), d.getMonth() - 1, 1)
+                  else if (event.angleDelta.y < 0)
+                    root.calDate = new Date(d.getFullYear(), d.getMonth() + 1, 1)
+                  event.accepted = true
+                }
+              }
+
+              ColumnLayout {
+                anchors.fill: parent
+                spacing: 4
 
                 RowLayout {
                   Layout.fillWidth: true
-                  spacing: 0
+                  spacing: 4
+
                   IconBtn {
                     Layout.preferredWidth: 28
                     Layout.preferredHeight: 28
@@ -330,16 +401,21 @@ Item {
                       root.calDate = new Date(d.getFullYear(), d.getMonth() - 1, 1)
                     }
                   }
-                  Item { Layout.fillWidth: true; Layout.preferredHeight: 28
+
+                  Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 28
+
                     Text {
                       anchors.centerIn: parent
-                      text: root.numericMonth
-                        ? root.calDate.toLocaleDateString(Qt.locale(), "MM yyyy")
-                        : root.calDate.toLocaleDateString(Qt.locale(), "MMMM yyyy")
-                      color: M3.surfaceOn
+                      text: root.numericMonth ? root.calDate.toLocaleDateString(Qt.locale(), "MM yyyy") : grid.title
+                      color: M3.primary
                       font.family: Theme.fontFamily
                       font.pixelSize: 12
+                      font.weight: Font.Medium
+                      font.capitalization: root.numericMonth ? Font.MixedCase : Font.Capitalize
                     }
+
                     MouseArea {
                       anchors.fill: parent
                       acceptedButtons: Qt.LeftButton | Qt.RightButton
@@ -352,6 +428,7 @@ Item {
                       }
                     }
                   }
+
                   IconBtn {
                     Layout.preferredWidth: 28
                     Layout.preferredHeight: 28
@@ -364,247 +441,491 @@ Item {
                   }
                 }
 
-                RowLayout {
+                DayOfWeekRow {
+                  id: daysRow
                   Layout.fillWidth: true
-                  spacing: 0
-                  Repeater {
-                    model: root.weekdayLabels
-                    delegate: Text {
-                      text: modelData
-                      color: M3.surfaceVariantOn
-                      font.family: Theme.fontFamily
-                      font.pixelSize: 9
-                      Layout.fillWidth: true
-                      Layout.preferredHeight: 20
-                      horizontalAlignment: Text.AlignHCenter
-                      verticalAlignment: Text.AlignVCenter
-                    }
-                  }
-                }
+                  locale: grid.locale
 
-                MonthGrid {
-                  id: grid
-                  Layout.fillWidth: true
-                  Layout.preferredHeight: implicitHeight
-                  month: root.calDate.getMonth()
-                  year: root.calDate.getFullYear()
-                  locale: Qt.locale()
-                  spacing: 0
-                  delegate: Item {
+                  delegate: Text {
                     required property var model
-                    implicitWidth: 32
-                    implicitHeight: 30
-                    Rectangle {
-                      anchors.centerIn: parent
-                      width: 24; height: 24
-                      radius: M3.shapeFull
-                      color: model.today ? M3.primary : "transparent"
-                    }
-                    Text {
-                      anchors.centerIn: parent
-                      text: grid.locale.toString(model.date, "d")
-                      color: model.today ? M3.primaryOn : (model.month === grid.month ? M3.surfaceOn : M3.surfaceVariantOn)
-                      font.family: Theme.fontFamily
-                      font.pixelSize: 11
+                    text: model.shortName.charAt(0).toUpperCase() + model.shortName.slice(1)
+                    color: model.day === 0 || model.day === 6 ? M3.tertiary : M3.surfaceOn
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 10
+                    font.weight: Font.Medium
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                  }
+                }
+
+                Item {
+                  Layout.fillWidth: true
+                  Layout.fillHeight: true
+
+                  MonthGrid {
+                    id: grid
+                    anchors.fill: parent
+
+                    month: root.calDate.getMonth()
+                    year: root.calDate.getFullYear()
+                    locale: Qt.locale()
+                    spacing: 3
+
+                    delegate: Item {
+                      id: dayItem
+                      required property var model
+                      implicitWidth: implicitHeight
+                      implicitHeight: dayText.implicitHeight + M3.paddingSmall
+
+                      Rectangle {
+                        anchors.centerIn: parent
+                        width: 24
+                        height: 24
+                        radius: M3.shapeFull
+                        color: M3.primary
+                        visible: dayItem.model.today
+                      }
+
+                      Text {
+                        id: dayText
+                        anchors.centerIn: parent
+                        text: dayItem.model.day
+                        color: dayItem.model.today ? M3.primaryOn : ((dayItem.model.date.getDay() === 0 || dayItem.model.date.getDay() === 6) ? M3.tertiary : M3.surfaceVariantOn)
+                        opacity: dayItem.model.today || dayItem.model.month === grid.month ? 1 : 0.4
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 11
+                      }
                     }
                   }
                 }
-              }
 
-              Item {
+              }
+            }
+
+              Group {
                 anchors.left: parent.horizontalCenter
                 anchors.leftMargin: 8
                 anchors.right: parent.right
                 anchors.rightMargin: 12
                 anchors.top: parent.top
+                anchors.topMargin: 8
                 anchors.bottom: parent.bottom
+                anchors.bottomMargin: 8
 
                 ColumnLayout {
                   anchors.fill: parent
                   spacing: 8
 
-                RowLayout {
-                  Layout.fillWidth: true
-                  spacing: 8
-                  Text {
-                    text: "Notifications"
-                    color: M3.surfaceOn
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 11
-                  }
-                  Item { Layout.fillWidth: true; height: 1 }
-                  Text {
-                    text: NotificationServer.meaningfulCount > 0
-                          ? String(NotificationServer.meaningfulCount) : ""
-                    color: M3.surfaceVariantOn
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 10
-                  }
-                  Text {
-                    id: clearBtn
-                    text: "Clear"
-                    color: clearBtnMa.containsMouse ? M3.surfaceOn : M3.surfaceVariantOn
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 9
-                    visible: NotificationServer.meaningfulCount > 0
-                    MouseArea {
-                      id: clearBtnMa
-                      anchors.fill: parent
-                      hoverEnabled: true
-                      cursorShape: Qt.PointingHandCursor
-                      onClicked: NotificationServer.clearAll()
-                    }
-                  }
-                }
+                  Item {
+                    Layout.fillWidth: true
+                    implicitHeight: Math.max(notifCount.implicitHeight, notifTitle.implicitHeight)
 
-                ListView {
-                  id: notifList
-                  Layout.fillWidth: true
-                  Layout.fillHeight: true
-                  clip: true
-                  spacing: 4
-                  interactive: true
-                  boundsBehavior: Flickable.StopAtBounds
-                  model: NotificationServer.centerModel
+                    Text {
+                      id: notifCount
 
-                  add: Transition {
-                    Anim { property: "opacity"; from: 0; to: 1; type: Anim.FastEffects }
-                    Anim { property: "x"; from: 40; to: 0; type: Anim.FastSpatial }
-                  }
-                  populate: Transition {
-                    Anim { property: "opacity"; from: 0; to: 1; type: Anim.FastEffects }
-                    Anim { property: "x"; from: 40; to: 0; type: Anim.FastSpatial }
-                  }
-                  remove: Transition {
-                    Anim { property: "opacity"; from: 1; to: 0; type: Anim.FastEffects }
-                    Anim { property: "x"; from: 0; to: 40; type: Anim.FastSpatial }
-                  }
-                  displaced: Transition {
-                    Anim { property: "y"; type: Anim.DefaultSpatial }
-                  }
-                  delegate: Rectangle {
-                    id: dCard
-                    width: notifList.width
-                    height: nRow.implicitHeight + 20
-                    property real dragOff: 0
-                    color: M3.surfaceContainerHighest
-                    border.color: M3.outlineVariant
-                    radius: M3.shapeMedium
-                    border.width: 1 / root.dpr
-                    opacity: 1 - Math.min(0.8, Math.abs(dCard.dragOff) / dCard.width)
-                    transform: Translate { x: dCard.dragOff }
-                    RowLayout {
-                      id: nRow
+                      anchors.verticalCenter: parent.verticalCenter
                       anchors.left: parent.left
+                      anchors.leftMargin: NotificationServer.centerModel.count > 0 ? 0 : -width - notifTitle.anchors.leftMargin
+                      opacity: NotificationServer.centerModel.count > 0 ? 1 : 0
+                      text: NotificationServer.centerModel.count > 0 ? String(NotificationServer.centerModel.count) : ""
+                      color: M3.outline
+                      font.family: Theme.fontFamily
+                      font.pixelSize: 12
+
+                      Behavior on anchors.leftMargin { Anim { type: Anim.FastSpatial } }
+                      Behavior on opacity { Anim { type: Anim.DefaultEffects } }
+                    }
+
+                    Text {
+                      id: notifTitle
+
+                      anchors.verticalCenter: parent.verticalCenter
+                      anchors.left: notifCount.right
+                      anchors.right: clearAll.left
+                      anchors.leftMargin: 4
+                      anchors.rightMargin: 4
+                      text: "Notifications"
+                      color: M3.outline
+                      font.family: Theme.fontFamily
+                      font.pixelSize: 12
+                      elide: Text.ElideRight
+                    }
+
+                    IconBtn {
+                      id: clearAll
+
                       anchors.right: parent.right
-                      anchors.top: parent.top
-                      anchors.margins: 10
-                      spacing: 10
-                      Item {
-                        Layout.preferredWidth: 22; Layout.preferredHeight: 22; Layout.alignment: Qt.AlignTop
-                        visible: {
-                          const ic = model.appIcon || ""
-                          const de = model.desktopEntry || ""
-                          const im = model.image ? String(model.image) : ""
-                          return im !== "" || ic !== "" || de !== ""
-                        }
-                        IconImage {
-                          anchors.fill: parent; anchors.margins: 3
-                          visible: { const im = model.image ? String(model.image) : ""; return !(im !== "" && (im.startsWith("/") || im.startsWith("file://") || im.startsWith("image://"))) }
-                          source: root.iconSrc(model)
-                          implicitSize: 16
-                        }
-                        Image {
-                          anchors.fill: parent; anchors.margins: 3
-                          visible: { const im = model.image ? String(model.image) : ""; return im !== "" && (im.startsWith("/") || im.startsWith("file://") || im.startsWith("image://")) }
-                          source: model.image ? String(model.image) : ""
-                          fillMode: Image.PreserveAspectCrop
-                          sourceSize.width: 44; sourceSize.height: 44; asynchronous: true
-                        }
-                      }
-                      ColumnLayout {
-                        Layout.fillWidth: true
-                        Layout.alignment: Qt.AlignTop
-                        spacing: 3
-                        RowLayout {
-                          Layout.fillWidth: true
-                          spacing: 6
-                          Text {
-                            text: (model.appName || model.desktopEntry || "").toUpperCase()
-                            color: M3.surfaceVariantOn; font.pixelSize: 8; font.letterSpacing: 1
-                            elide: Text.ElideRight; Layout.fillWidth: true; visible: text !== ""
+                      anchors.verticalCenter: parent.verticalCenter
+                      implicitWidth: 22
+                      implicitHeight: 22
+                      icon: "clear_all"
+                      iconSize: 15
+                      opacity: NotificationServer.centerModel.count > 0 ? 1 : 0
+                      enabled: opacity > 0
+                      onClicked: root.clearNotifications()
+
+                      Behavior on opacity { Anim { type: Anim.DefaultEffects } }
+                    }
+                  }
+
+                  Item {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+
+                    Flickable {
+                      id: notifView
+                      anchors.fill: parent
+                      clip: true
+                      contentWidth: width
+                      contentHeight: notifColumn.implicitHeight
+                      boundsBehavior: Flickable.StopAtBounds
+
+                      Column {
+                        id: notifColumn
+                        width: notifView.width
+                        spacing: 6
+
+                        Repeater {
+                          model: root.notifGroups
+
+                          delegate: Item {
+                            id: groupItem
+                            required property var modelData
+
+                            width: notifColumn.width
+                            height: implicitHeight
+                            implicitHeight: groupCol.implicitHeight + 16
+
+                            readonly property bool expanded: root.groupExpanded(groupItem.modelData.app)
+
+                            clip: true
+
+                            Rectangle {
+                              anchors.fill: parent
+                              radius: M3.shapeLarge
+                              color: groupItem.modelData.urgency === 2 ? M3.alpha(M3.error, 0.14) : M3.surfaceContainerHigh
+                            }
+
+                            ColumnLayout {
+                              id: groupCol
+                              anchors.left: parent.left
+                              anchors.right: parent.right
+                              anchors.top: parent.top
+                              anchors.margins: 8
+                              spacing: 6
+
+                              RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                Rectangle {
+                                  Layout.preferredWidth: 34
+                                  Layout.preferredHeight: 34
+                                  radius: M3.shapeFull
+                                  clip: true
+                                  color: groupItem.modelData.urgency === 2 ? M3.error : M3.secondaryContainer
+
+                                  IconImage {
+                                    anchors.fill: parent
+                                    anchors.margins: 7
+                                    visible: !groupItem.modelData.image
+                                    source: root.iconSrc(groupItem.modelData)
+                                    implicitSize: 20
+                                  }
+
+                                  Image {
+                                    anchors.fill: parent
+                                    visible: !!groupItem.modelData.image
+                                    source: groupItem.modelData.image || ""
+                                    fillMode: Image.PreserveAspectCrop
+                                    asynchronous: true
+                                    sourceSize.width: 68
+                                    sourceSize.height: 68
+                                  }
+                                }
+
+                                ColumnLayout {
+                                  Layout.fillWidth: true
+                                  spacing: 1
+
+                                  Text {
+                                    Layout.fillWidth: true
+                                    text: groupItem.modelData.app
+                                    color: M3.surfaceVariantOn
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                  }
+
+                                  Text {
+                                    Layout.fillWidth: true
+                                    text: groupItem.modelData.notifs.length > 0 ? groupItem.modelData.notifs[0].summary : ""
+                                    color: M3.surfaceOn
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                  }
+
+                                  Text {
+                                    Layout.fillWidth: true
+                                    visible: !groupItem.expanded && text !== ""
+                                    text: groupItem.modelData.notifs.length > 0 ? groupItem.modelData.notifs[0].body : ""
+                                    color: M3.outline
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 9
+                                    elide: Text.ElideRight
+                                    maximumLineCount: 1
+                                  }
+                                }
+
+                                Text {
+                                  Layout.alignment: Qt.AlignTop
+                                  Layout.topMargin: 2
+                                  text: groupItem.modelData.notifs.length > 0 ? groupItem.modelData.notifs[0].time : ""
+                                  color: M3.outline
+                                  font.family: Theme.fontFamily
+                                  font.pixelSize: 9
+                                }
+
+                                Rectangle {
+                                  Layout.alignment: Qt.AlignTop
+                                  implicitWidth: countPill.implicitWidth + 14
+                                  implicitHeight: 22
+                                  radius: M3.shapeFull
+                                  color: countMa.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : M3.surfaceContainerHighest
+
+                                  Behavior on color { CAnim {} }
+
+                                  RowLayout {
+                                    id: countPill
+                                    anchors.centerIn: parent
+                                    spacing: 1
+
+                                    Text {
+                                      text: groupItem.modelData.notifs.length
+                                      color: M3.surfaceVariantOn
+                                      font.family: Theme.fontFamily
+                                      font.pixelSize: 10
+                                    }
+
+                                    QIcon {
+                                      name: "expand_more"
+                                      size: 14
+                                      color: M3.surfaceVariantOn
+                                      rotation: groupItem.expanded ? 180 : 0
+                                      Behavior on rotation { Anim { type: Anim.FastEffects } }
+                                    }
+                                  }
+
+                                  MouseArea {
+                                    id: countMa
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.toggleGroup(groupItem.modelData.app)
+                                  }
+                                }
+                              }
+
+                              Item {
+                                Layout.fillWidth: true
+                                Layout.topMargin: -2
+                                implicitHeight: groupItem.expanded ? expandedCol.implicitHeight : 0
+                                clip: true
+                                opacity: groupItem.expanded ? 1 : 0
+                                visible: opacity > 0.001
+
+                                Behavior on implicitHeight { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+                                Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+
+                                ColumnLayout {
+                                  id: expandedCol
+                                  anchors.left: parent.left
+                                  anchors.right: parent.right
+                                  anchors.top: parent.top
+                                  spacing: 6
+
+                                  Repeater {
+                                    model: groupItem.modelData.notifs
+
+                                    delegate: Rectangle {
+                                      id: rowCard
+                                      required property var modelData
+
+                                      Layout.fillWidth: true
+                                      implicitHeight: rowCol.implicitHeight + 16
+                                      radius: M3.shapeMedium
+                                      color: M3.surfaceContainerHighest
+                                      transform: Translate { x: rowDrag.dragOff }
+                                      property bool leaving: false
+                                      readonly property real dragFade: 1 - Math.min(0.8, Math.abs(rowDrag.dragOff) / Math.max(1, rowCard.width))
+                                      opacity: rowCard.leaving ? 0 : rowCard.dragFade
+                                      scale: rowCard.leaving ? 0.92 : 1
+
+                                      function dismiss() {
+                                        if (rowCard.leaving)
+                                          return
+                                        rowCard.leaving = true
+                                        dismissTimer.start()
+                                      }
+
+                                      Timer {
+                                        id: dismissTimer
+                                        interval: 150
+                                        repeat: false
+                                        onTriggered: NotificationServer.dismissById(rowCard.modelData.notifId)
+                                      }
+
+                                      Behavior on opacity { enabled: rowCard.leaving; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                                      Behavior on scale { enabled: rowCard.leaving; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+
+                                      ColumnLayout {
+                                        id: rowCol
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.margins: 8
+                                        spacing: 2
+
+                                        Text {
+                                          Layout.fillWidth: true
+                                          Layout.rightMargin: 18
+                                          text: rowCard.modelData.summary
+                                          color: M3.surfaceOn
+                                          font.family: Theme.fontFamily
+                                          font.pixelSize: 11
+                                          wrapMode: Text.WordWrap
+                                          maximumLineCount: 2
+                                          elide: Text.ElideRight
+                                        }
+
+                                        Text {
+                                          Layout.fillWidth: true
+                                          visible: text !== ""
+                                          text: rowCard.modelData.body
+                                          color: M3.outline
+                                          font.family: Theme.fontFamily
+                                          font.pixelSize: 10
+                                          wrapMode: Text.WordWrap
+                                          maximumLineCount: 5
+                                          elide: Text.ElideRight
+                                        }
+
+                                        Text {
+                                          text: rowCard.modelData.time
+                                          color: M3.outline
+                                          font.family: Theme.fontFamily
+                                          font.pixelSize: 9
+                                        }
+                                      }
+
+                                      Rectangle {
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.margins: 6
+                                        width: 16
+                                        height: 16
+                                        radius: M3.shapeFull
+                                        color: rowClose.containsMouse ? M3.overlay(M3.surfaceOn, 0.12) : "transparent"
+
+                                        Text {
+                                          anchors.centerIn: parent
+                                          text: "✕"
+                                          color: M3.surfaceVariantOn
+                                          font.pixelSize: 8
+                                        }
+
+                                        MouseArea {
+                                          id: rowClose
+                                          anchors.fill: parent
+                                          hoverEnabled: true
+                                          cursorShape: Qt.PointingHandCursor
+                                          onClicked: rowCard.dismiss()
+                                        }
+                                      }
+
+                                      MouseArea {
+                                        id: rowDrag
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        z: -1
+                                        property real pressX: 0
+                                        property real dragOff: 0
+                                        property bool moved: false
+
+                                        onPressed: mouse => {
+                                          rowDrag.pressX = mouse.x
+                                          rowDrag.moved = false
+                                          rowDrag.dragOff = 0
+                                        }
+                                        onPositionChanged: mouse => {
+                                          if (!pressed)
+                                            return
+                                          const dx = mouse.x - rowDrag.pressX
+                                          if (!rowDrag.moved && Math.abs(dx) > 6) {
+                                            rowDrag.moved = true
+                                            notifView.interactive = false
+                                          }
+                                          if (rowDrag.moved)
+                                            rowDrag.dragOff = Math.max(-rowCard.width, Math.min(rowCard.width, dx))
+                                        }
+                                        onReleased: {
+                                          notifView.interactive = true
+                                          if (rowDrag.moved && Math.abs(rowDrag.dragOff) > rowCard.width * 0.3)
+                                            rowCard.dismiss()
+                                          else
+                                            rowDrag.dragOff = 0
+                                          if (!rowDrag.moved) {
+                                            NotificationServer.activate(rowCard.modelData.notifId)
+                                            ClockState.close()
+                                            rowCard.dismiss()
+                                          }
+                                          rowDrag.moved = false
+                                        }
+                                        onCanceled: {
+                                          notifView.interactive = true
+                                          rowDrag.dragOff = 0
+                                          rowDrag.moved = false
+                                        }
+                                      }
+                                    }
+                                  }
+
+                                }
+                              }
+                            }
                           }
-                          Text {
-                            text: model.time || ""
-                            color: M3.surfaceVariantOn; font.pixelSize: 8
-                            visible: text !== ""
-                          }
                         }
-                        Text { text: model.summary || ""; color: M3.surfaceOn; font.pixelSize: 11; Layout.fillWidth: true; wrapMode: Text.WordWrap }
-                        Text { text: model.body || ""; color: M3.surfaceVariantOn; font.pixelSize: 9; Layout.fillWidth: true; wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight; visible: (model.body || "") !== "" }
-                      }
-                      Rectangle {
-                        Layout.preferredWidth: 16; Layout.preferredHeight: 16; Layout.alignment: Qt.AlignTop
-                        color: dMa.containsMouse || dMa.pressed ? M3.primary : "transparent"
-                        Text { anchors.centerIn: parent; text: "x"; color: dMa.containsMouse || dMa.pressed ? M3.primaryOn : M3.surfaceVariantOn; font.pixelSize: 9; font.bold: true }
-                        MouseArea { id: dMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: NotificationServer.dismissById(model.notifId) }
                       }
                     }
-                    MouseArea {
-                      id: dHover
-                      hoverEnabled: true
-                      anchors.fill: parent; cursorShape: Qt.PointingHandCursor; z: -1
-                      property real pressX: 0
-                      property bool moved: false
-                      onPressed: mouse => {
-                        pressX = mouse.x
-                        moved = false
-                        dCard.dragOff = 0
+
+                    Column {
+                      anchors.centerIn: parent
+                      spacing: 8
+                      visible: NotificationServer.centerModel.count === 0
+
+                      QIcon {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        name: "notifications-disabled"
+                        size: 34
+                        color: M3.outlineVariant
                       }
-                      onPositionChanged: mouse => {
-                        if (!pressed)
-                          return
-                        const dx = mouse.x - pressX
-                        if (!moved && Math.abs(dx) > 6) {
-                          moved = true
-                          notifList.interactive = false
-                        }
-                        if (moved)
-                          dCard.dragOff = Math.max(-dCard.width, Math.min(dCard.width, dx))
-                      }
-                      onReleased: {
-                        notifList.interactive = true
-                        if (moved && Math.abs(dCard.dragOff) > dCard.width * 0.3)
-                          NotificationServer.dismissById(model.notifId)
-                        else
-                          dCard.dragOff = 0
-                        if (!moved) {
-                          NotificationServer.activate(model.notifId)
-                          ClockState.close()
-                          NotificationServer.dismissById(model.notifId)
-                        }
-                        moved = false
-                      }
-                      onCanceled: {
-                        notifList.interactive = true
-                        dCard.dragOff = 0
-                        moved = false
+
+                      Text {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: "All up to date!"
+                        color: M3.outlineVariant
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 13
+                        font.weight: Font.Medium
                       }
                     }
                   }
-                }
-                }
-
-                Text {
-                  anchors.centerIn: parent
-                  text: "no notifications"
-                  color: M3.surfaceVariantOn
-                  font.family: Theme.fontFamily
-                  font.pixelSize: 10
-                   visible: NotificationServer.meaningfulCount === 0
                 }
               }
-            }
+          }
 
           Item {
             width: swipeContainer.width
@@ -1196,6 +1517,24 @@ Item {
 
         }
       }
+    }
+  }
+
+  component Group: Rectangle {
+    id: group
+
+    default property alias contentData: content.data
+
+    color: "transparent"
+    radius: M3.shapeLarge
+    border.width: 1 / root.dpr
+    border.color: M3.outlineVariant
+    clip: true
+
+    Item {
+      id: content
+      anchors.fill: parent
+      anchors.margins: 10
     }
   }
 }

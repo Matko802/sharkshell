@@ -7,6 +7,7 @@ Item {
   property real value: 0
   property real wheelStep: 0.04
   property bool wavy: false
+  property bool wheelEnabled: true
   signal userSet(real v)
 
   implicitWidth: 120
@@ -106,8 +107,6 @@ Item {
     Rectangle {
       anchors.fill: parent
       radius: M3.shapeFull
-      topRightRadius: root.sliderHeight / 15
-      bottomRightRadius: root.sliderHeight / 15
       color: M3.primary
       visible: root.waveAmount < 0.01
 
@@ -118,6 +117,7 @@ Item {
 
     WavyLine {
       anchors.fill: parent
+      roundCaps: M3.shapeFull > 0
       lineWidth: root.trackHeight
       amplitude: root.wavy ? root.waveAmount * 2.2 : 0
       frequency: 5
@@ -145,8 +145,6 @@ Item {
       width: Math.max(0, root.width - root.remainingX)
       height: root.trackHeight
       radius: M3.shapeFull
-      topLeftRadius: root.sliderHeight / 15
-      bottomLeftRadius: root.sliderHeight / 15
       color: M3.secondaryContainer
       opacity: root.remainingOpacity
 
@@ -218,6 +216,10 @@ Item {
       root.pulse()
     }
     onWheel: wheel => {
+      if (!root.wheelEnabled) {
+        wheel.accepted = false
+        return
+      }
       wheel.accepted = true
       const delta = wheel.angleDelta.y > 0 ? root.wheelStep : -root.wheelStep
       const base = root.held ? root.heldValue : (root.dragging ? root.dragValue : root.clamped)

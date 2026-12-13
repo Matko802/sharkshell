@@ -56,7 +56,7 @@ Rectangle {
   }
 
   component Label: Text {
-    renderType: Text.QtRendering
+    renderType: Text.NativeRendering
     textFormat: Text.PlainText
     font.family: Theme.fontFamily
   }
@@ -99,18 +99,14 @@ Rectangle {
       onTriggered: Network.scan()
     }
 
-    RowLayout {
+    Label {
       Layout.fillWidth: true
-      Label {
-        text: "Quick Settings"
-        color: M3.surfaceVariantOn
-        font.pixelSize: 11
-        font.weight: Font.Medium
-        font.letterSpacing: 1
-      }
-      Item {
-        Layout.fillWidth: true
-      }
+      text: "Quick Settings"
+      color: M3.surfaceOn
+      font.pixelSize: 11
+      font.weight: Font.Medium
+      font.letterSpacing: 1
+      horizontalAlignment: Text.AlignHCenter
     }
 
     RowLayout {
@@ -353,9 +349,11 @@ Rectangle {
             Layout.fillWidth: true
           }
           CToggle {
+            id: ethToggle
+
             checked: Network.ethChecked(modelData.name)
             enabled: modelData.state !== "unavailable" && modelData.state !== "unmanaged"
-            onToggled: c => Network.setEthernet(modelData.name, c)
+            onToggled: Network.setEthernet(modelData.name, ethToggle.checked)
           }
           Item {
             Layout.preferredWidth: 18
@@ -408,8 +406,10 @@ Rectangle {
             Layout.fillWidth: true
           }
           CToggle {
+            id: wifiToggle
+
             checked: Network.wifiToggleChecked
-            onToggled: c => Network.toggleWifi()
+            onToggled: Network.toggleWifi()
           }
           IconBtn {
             implicitWidth: 18

@@ -332,31 +332,34 @@ Item {
           Layout.fillWidth: true
           Layout.preferredHeight: 64
 
-          ColumnLayout {
+          NativeText {
+            id: headerTitle
+
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.leftMargin: root.pagePadding
             anchors.rightMargin: 56
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 1
+            text: root.tabs[root.activeTab].name
+            color: M3.surfaceOn
+            font.family: root.fontFamily
+            font.pixelSize: 21
+            font.weight: Font.DemiBold
+            elide: Text.ElideRight
+          }
 
-            NativeText {
-              Layout.fillWidth: true
-              text: root.tabs[root.activeTab].name
-              color: M3.surfaceOn
-              font.family: root.fontFamily
-              font.pixelSize: 21
-              font.weight: Font.DemiBold
-              elide: Text.ElideRight
-            }
-            NativeText {
-              Layout.fillWidth: true
-              text: root.tabs[root.activeTab].desc
-              color: M3.surfaceVariantOn
-              font.family: root.fontFamily
-              font.pixelSize: 11
-              elide: Text.ElideRight
-            }
+          NativeText {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: root.pagePadding
+            anchors.rightMargin: 56
+            anchors.top: headerTitle.bottom
+            anchors.topMargin: 1
+            text: root.tabs[root.activeTab].desc
+            color: M3.surfaceVariantOn
+            font.family: root.fontFamily
+            font.pixelSize: 11
+            elide: Text.ElideRight
           }
 
           IconBtn {
@@ -1268,7 +1271,7 @@ Item {
   }
 
   component NativeText: Text {
-    renderType: Text.QtRendering
+    renderType: Text.NativeRendering
   }
 
   component SectionTitle: NativeText {
@@ -1496,8 +1499,10 @@ Item {
       }
 
       CToggle {
+        id: toggle
+
         checked: row.checked
-        onToggled: v => row.toggled(v)
+        onToggled: row.toggled(toggle.checked)
       }
     }
   }
@@ -1564,6 +1569,7 @@ Item {
         Layout.fillWidth: true
         Layout.leftMargin: 31
         Layout.preferredHeight: 26
+        wheelEnabled: false
         value: row.value
         onUserSet: v => row.userSet(v)
       }
