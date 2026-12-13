@@ -1,7 +1,6 @@
 import QtQuick
 import Quickshell
 import QtQuick.Shapes
-import QtQuick.Window
 
 Item {
   id: root
@@ -9,16 +8,14 @@ Item {
   property bool checked: false
   signal toggled(bool checked)
 
-  readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
-
   implicitWidth: track.implicitWidth
   implicitHeight: track.implicitHeight
 
   Rectangle {
     id: track
 
-    implicitWidth: Pixel.even(implicitHeight * 1.7, root.dpr)
-    implicitHeight: Pixel.even(M3.bodyMedium + M3.paddingSmall * 2, root.dpr)
+    implicitWidth: implicitHeight * 1.7
+    implicitHeight: M3.bodyMedium + M3.paddingSmall * 2
     radius: M3.shapeFull
     color: {
       if (!root.enabled)
@@ -33,9 +30,9 @@ Item {
     Rectangle {
       id: handle
 
-      readonly property real baseSize: Pixel.even(parent.implicitHeight - M3.paddingExtraSmall, root.dpr)
-      readonly property real inset: Pixel.even(M3.paddingExtraSmall / 2, root.dpr)
-      readonly property real nonAnimWidth: Pixel.even(mouse.pressed ? baseSize * 1.2 : baseSize, root.dpr)
+      readonly property real baseSize: parent.implicitHeight - M3.paddingExtraSmall
+      readonly property real inset: M3.paddingExtraSmall / 2
+      readonly property real nonAnimWidth: mouse.pressed ? baseSize * 1.2 : baseSize
 
       radius: M3.shapeFull
       color: {
@@ -106,7 +103,7 @@ Item {
 
         anchors.centerIn: parent
         width: height
-        height: Pixel.even(parent.implicitHeight - M3.paddingMedium, root.dpr)
+        height: parent.implicitHeight - M3.paddingMedium
         preferredRendererType: Shape.CurveRenderer
         asynchronous: true
 

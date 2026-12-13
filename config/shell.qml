@@ -50,7 +50,7 @@ ShellRoot {
         implicitHeight: 31
         color: "transparent"
         exclusionMode: ExclusionMode.Auto
-        exclusiveZone: root.barShown ? 31 : 0
+        exclusiveZone: root.barShown && !OverviewState.open ? 31 : 0
         WlrLayershell.namespace: "quickshell-exclusion"
         WlrLayershell.layer: WlrLayer.Overlay
         mask: Region {}

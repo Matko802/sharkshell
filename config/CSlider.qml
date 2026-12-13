@@ -19,14 +19,28 @@ Item {
   readonly property real handleHeight: Pixel.even(root.sliderHeight / 2, root.dpr)
   readonly property real gap: Pixel.snap(root.sliderHeight / 6, root.dpr)
 
-  readonly property real clamped: Math.max(0, Math.min(1, value))
+  readonly property real clamped: isNaN(value) ? 0 : Math.max(0, Math.min(1, value))
   property bool dragging: false
   property real dragValue: 0
-  readonly property real shown: dragging ? root.clamp01(dragValue) : root.clamped
+  property bool held: false
+  property real heldValue: 0
+  readonly property real shown: root.dragging ? root.clamp01(root.dragValue)
+    : (root.held ? root.heldValue : root.clamped)
 
   property real visual: root.shown
 
   onShownChanged: if (!root.dragging) root.pulse()
+
+  onValueChanged: {
+    if (root.held && Math.abs(root.clamped - root.heldValue) <= 0.01)
+      root.held = false
+  }
+
+  Timer {
+    id: holdTimer
+    interval: 2500
+    onTriggered: root.held = false
+  }
 
   readonly property real handleX: Pixel.snap(Math.max(0, Math.min(root.width, root.visual * root.width)) - root.handleWidth / 2, root.dpr)
   readonly property real fill: Math.max(0, root.handleX - root.gap)
@@ -45,10 +59,6 @@ Item {
   property real waveAmount: waving ? 1 : 0
   property real wavePhase: 0
   property bool waving: false
-
-  property real pressStartX
-  property real pressStartPos
-  property real dragMovement
 
   function clamp01(v) {
     return Math.max(0, Math.min(1, v))
@@ -169,12 +179,12 @@ Item {
     preventStealing: true
 
     onPressed: e => {
+      root.dragValue = root.clamp01(e.x / Math.max(1, root.width))
+      root.held = false
+      holdTimer.stop()
       root.dragging = true
       ControlState.sliderDrags++
-      root.pressStartX = e.x
-      root.pressStartPos = root.shown
-      root.dragMovement = 0
-      root.dragValue = root.shown
+      root.userSet(root.dragValue)
       if (root.wavy) {
         waveTimer.stop()
         root.waving = true
@@ -183,22 +193,26 @@ Item {
     onPositionChanged: e => {
       if (!pressed)
         return
-      root.dragMovement = (e.x - root.pressStartX) / Math.max(1, root.width)
-      root.dragValue = root.clamp01(root.pressStartPos + root.dragMovement)
+      root.dragValue = root.clamp01(e.x / Math.max(1, root.width))
       root.userSet(root.dragValue)
     }
-    onReleased: e => {
-      const finalPos = root.dragMovement !== 0 ? root.clamp01(root.pressStartPos + root.dragMovement) : root.clamp01(e.x / Math.max(1, root.width))
+    onReleased: {
+      if (Math.abs(root.clamped - root.dragValue) > 0.01) {
+        root.heldValue = root.clamp01(root.dragValue)
+        root.held = true
+        holdTimer.restart()
+      } else {
+        root.held = false
+      }
       root.dragging = false
-      root.dragMovement = 0
       if (ControlState.sliderDrags > 0)
         ControlState.sliderDrags--
-      root.userSet(finalPos)
       root.pulse()
     }
     onCanceled: {
       root.dragging = false
-      root.dragMovement = 0
+      root.held = false
+      holdTimer.stop()
       if (ControlState.sliderDrags > 0)
         ControlState.sliderDrags--
       root.pulse()
@@ -206,7 +220,12 @@ Item {
     onWheel: wheel => {
       wheel.accepted = true
       const delta = wheel.angleDelta.y > 0 ? root.wheelStep : -root.wheelStep
-      root.userSet(root.clamp01(root.shown + delta))
+      const base = root.held ? root.heldValue : (root.dragging ? root.dragValue : root.clamped)
+      const next = root.clamp01(base + delta)
+      root.heldValue = next
+      root.held = true
+      holdTimer.restart()
+      root.userSet(next)
       root.pulse()
     }
   }

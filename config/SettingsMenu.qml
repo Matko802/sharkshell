@@ -1143,14 +1143,6 @@ Item {
                           font.family: root.fontFamily
                           font.pixelSize: 11
                         }
-
-                        NativeText {
-                          text: "Quickshell desktop shell"
-                          color: M3.surfaceVariantOn
-                          font.family: root.fontFamily
-                          font.pixelSize: 10
-                          opacity: 0.8
-                        }
                       }
                     }
 
