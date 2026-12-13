@@ -26,7 +26,8 @@ ButtonBase {
   implicitHeight: iconSize + padding * 2
 
   QIcon {
-    anchors.centerIn: parent
+    x: (parent.width - width) / 2
+    y: (parent.height - height) / 2
     name: root.icon
     size: root.iconSize
     color: root.onColour

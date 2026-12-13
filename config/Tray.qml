@@ -116,7 +116,8 @@ Row {
         Layout.alignment: Qt.AlignVCenter
 
         QIcon {
-          anchors.centerIn: parent
+          x: (parent.width - width) / 2
+          y: (parent.height - height) / 2
           visible: root.checkable && root.checked
           name: "check"
           size: 14
@@ -162,7 +163,8 @@ Row {
         Layout.alignment: Qt.AlignVCenter
         visible: root.showArrow
         QIcon {
-          anchors.centerIn: parent
+          x: (parent.width - width) / 2
+          y: (parent.height - height) / 2
           name: "chevron-right"
           size: 14
           color: M3.surfaceOn

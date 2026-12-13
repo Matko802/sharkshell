@@ -455,7 +455,8 @@ Scope {
               Layout.preferredHeight: 16
               Layout.alignment: Qt.AlignVCenter
               QIcon {
-                anchors.centerIn: parent
+                x: (parent.width - width) / 2
+                y: (parent.height - height) / 2
                 name: "search"
                 size: 16
                 color: M3.surfaceVariantOn

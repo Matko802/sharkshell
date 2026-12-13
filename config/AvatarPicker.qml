@@ -435,7 +435,8 @@ Scope {
                 Layout.preferredWidth: 26
                 Layout.preferredHeight: 26
                 QIcon {
-                  anchors.centerIn: parent
+                  x: (parent.width - width) / 2
+                  y: (parent.height - height) / 2
                   visible: modelData.isDir
                   name: "folder"
                   size: 20

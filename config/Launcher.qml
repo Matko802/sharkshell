@@ -628,7 +628,8 @@ Scope {
               Layout.preferredHeight: 16
               Layout.alignment: Qt.AlignVCenter
               QIcon {
-                anchors.centerIn: parent
+                x: (parent.width - width) / 2
+                y: (parent.height - height) / 2
                 name: "search"
                 size: 16
                 color: M3.surfaceVariantOn
@@ -778,7 +779,8 @@ Scope {
                 Layout.alignment: Qt.AlignVCenter
                 visible: pinned
                 QIcon {
-                  anchors.centerIn: parent
+                  x: (parent.width - width) / 2
+                  y: (parent.height - height) / 2
                   name: "push_pin"
                   size: 14
                   color: isKeyboardSelected ? M3.secondaryContainerOn : M3.surfaceOn

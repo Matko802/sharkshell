@@ -1242,7 +1242,8 @@ Item {
                                 color: mPrevMa.pressed ? M3.primary : "transparent"
                               }
                               QIcon {
-                                anchors.centerIn: parent
+                                x: (parent.width - width) / 2
+                                y: (parent.height - height) / 2
                                 name: "player-skip-back"
                                 size: 18
                                 color: mPrevMa.pressed ? M3.primaryOn : M3.surfaceOn
@@ -1264,7 +1265,8 @@ Item {
                                 color: mPlayMa.pressed ? M3.primary : "transparent"
                               }
                               QIcon {
-                                anchors.centerIn: parent
+                                x: (parent.width - width) / 2
+                                y: (parent.height - height) / 2
                                 name: mediaSingle.cur && mediaSingle.cur.isPlaying ? "player-pause" : "player-play"
                                 size: 22
                                 color: mPlayMa.pressed ? M3.primaryOn : M3.surfaceOn
@@ -1290,7 +1292,8 @@ Item {
                                 color: mNextMa.pressed ? M3.primary : "transparent"
                               }
                               QIcon {
-                                anchors.centerIn: parent
+                                x: (parent.width - width) / 2
+                                y: (parent.height - height) / 2
                                 name: "player-skip-forward"
                                 size: 18
                                 color: mNextMa.pressed ? M3.primaryOn : M3.surfaceOn
@@ -1456,7 +1459,8 @@ Item {
                           color: M3.surfaceContainerHighest
                           visible: !artImg.visible
                           QIcon {
-                            anchors.centerIn: parent
+                            x: (parent.width - width) / 2
+                            y: (parent.height - height) / 2
                             name: "music"
                             size: 48
                             color: M3.surfaceVariantOn

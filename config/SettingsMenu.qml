@@ -277,7 +277,8 @@ Item {
             radius: M3.shapeFull
             color: M3.secondaryContainer
             QIcon {
-              anchors.centerIn: parent
+              x: (parent.width - width) / 2
+              y: (parent.height - height) / 2
               name: "settings"
               size: 20
               color: M3.secondaryContainerOn
@@ -681,7 +682,8 @@ Item {
                           color: M3.surfaceContainerHighest
 
                           QIcon {
-                            anchors.centerIn: parent
+                            x: (parent.width - width) / 2
+                            y: (parent.height - height) / 2
                             name: "camera-photo"
                             size: 18
                             color: M3.surfaceVariantOn
@@ -764,7 +766,8 @@ Item {
                         color: M3.surfaceContainerHighest
 
                         QIcon {
-                          anchors.centerIn: parent
+                          x: (parent.width - width) / 2
+                          y: (parent.height - height) / 2
                           name: "error"
                           size: 26
                           color: M3.surfaceVariantOn
@@ -1007,7 +1010,8 @@ Item {
                               color: M3.surfaceContainerHighest
 
                               QIcon {
-                                anchors.centerIn: parent
+                                x: (parent.width - width) / 2
+                                y: (parent.height - height) / 2
                                 name: modelData.icon
                                 size: 18
                                 color: M3.surfaceVariantOn
@@ -1376,7 +1380,8 @@ Item {
         Behavior on color { CAnim {} }
 
         QIcon {
-          anchors.centerIn: parent
+          x: (parent.width - width) / 2
+          y: (parent.height - height) / 2
           name: row.icon
           size: 19
           color: row.active ? M3.primary : M3.surfaceVariantOn
@@ -1465,7 +1470,8 @@ Item {
         color: row.active ? M3.primaryOn : M3.surfaceContainerHighest
 
         QIcon {
-          anchors.centerIn: parent
+          x: (parent.width - width) / 2
+          y: (parent.height - height) / 2
           name: row.icon
           size: 19
           color: row.active ? M3.primary : M3.surfaceVariantOn
@@ -1613,7 +1619,8 @@ Item {
         Behavior on color { CAnim {} }
 
         QIcon {
-          anchors.centerIn: parent
+          x: (parent.width - width) / 2
+          y: (parent.height - height) / 2
           name: row.icon
           size: 19
           color: row.active || row.selected ? M3.primary : M3.surfaceVariantOn
@@ -1695,7 +1702,8 @@ Item {
         Behavior on color { CAnim {} }
 
         QIcon {
-          anchors.centerIn: parent
+          x: (parent.width - width) / 2
+          y: (parent.height - height) / 2
           name: row.icon
           size: 19
           color: row.active ? M3.primary : M3.surfaceVariantOn

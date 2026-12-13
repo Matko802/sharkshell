@@ -118,7 +118,8 @@ Rectangle {
         Layout.maximumWidth: 20
         Layout.preferredHeight: 20
         QIcon {
-          anchors.centerIn: parent
+          x: (parent.width - width) / 2
+          y: (parent.height - height) / 2
           name: Audio.icon
           size: 20
           color: M3.surfaceOn
@@ -159,7 +160,8 @@ Rectangle {
         Layout.maximumWidth: 20
         Layout.preferredHeight: 20
         QIcon {
-          anchors.centerIn: parent
+          x: (parent.width - width) / 2
+          y: (parent.height - height) / 2
           name: Audio.micIcon
           size: 20
           color: M3.surfaceOn
@@ -201,7 +203,8 @@ Rectangle {
         Layout.maximumWidth: 20
         Layout.preferredHeight: 20
         QIcon {
-          anchors.centerIn: parent
+          x: (parent.width - width) / 2
+          y: (parent.height - height) / 2
           name: BrightnessState.bright < 0.25 ? "brightness-low" : "brightness"
           size: 20
           color: M3.surfaceOn
@@ -284,7 +287,8 @@ Rectangle {
               Layout.preferredWidth: 16
               Layout.preferredHeight: 16
               QIcon {
-                anchors.centerIn: parent
+                x: (parent.width - width) / 2
+                y: (parent.height - height) / 2
                 name: modelData.audio && modelData.audio.muted ? "audio-volume-muted" : "audio-volume-high"
                 size: 16
                 color: M3.surfaceOn
@@ -330,7 +334,8 @@ Rectangle {
             Layout.maximumWidth: 20
             Layout.preferredHeight: 20
             QIcon {
-              anchors.centerIn: parent
+              x: (parent.width - width) / 2
+              y: (parent.height - height) / 2
               name: "network-wired"
               size: 20
               color: Network.ethChecked(modelData.name) ? M3.surfaceOn : M3.surfaceVariantOn
@@ -387,7 +392,8 @@ Rectangle {
             Layout.maximumWidth: 20
             Layout.preferredHeight: 20
             QIcon {
-              anchors.centerIn: parent
+              x: (parent.width - width) / 2
+              y: (parent.height - height) / 2
               name: Network.wifiToggleChecked ? Network.sigIcon(Network.sig) : "wifi-off"
               size: 20
               color: Network.wifiToggleChecked ? M3.surfaceOn : M3.surfaceVariantOn
@@ -615,7 +621,8 @@ Rectangle {
                       Layout.preferredWidth: 13
                       Layout.preferredHeight: 13
                       QIcon {
-                        anchors.centerIn: parent
+                        x: (parent.width - width) / 2
+                        y: (parent.height - height) / 2
                         name: isConnecting ? Network.sigIcon(connAnim.step * 25) : Network.sigIcon(modelData.sig)
                         size: 13
                         color: (isActive || isConnecting) ? M3.surfaceOn : M3.surfaceVariantOn
@@ -633,7 +640,8 @@ Rectangle {
                       Layout.preferredHeight: 12
                       visible: isActive || needsPw
                       QIcon {
-                        anchors.centerIn: parent
+                        x: (parent.width - width) / 2
+                        y: (parent.height - height) / 2
                         name: isActive ? "check" : (needsPw ? "wifi-lock" : "")
                         size: 12
                         color: isActive ? M3.surfaceOn : M3.surfaceVariantOn
@@ -672,7 +680,8 @@ Rectangle {
         Layout.preferredWidth: 20
         Layout.preferredHeight: 20
         QIcon {
-          anchors.centerIn: parent
+          x: (parent.width - width) / 2
+          y: (parent.height - height) / 2
           name: "shutdown"
           size: 20
           color: M3.surfaceOn

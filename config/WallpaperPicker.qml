@@ -828,7 +828,8 @@ Scope {
               Layout.preferredWidth: 26
               Layout.preferredHeight: 26
               QIcon {
-                anchors.centerIn: parent
+                x: (parent.width - width) / 2
+                y: (parent.height - height) / 2
                 name: "folder"
                 size: 20
                 color: root.browseSel === index ? M3.primaryOn : M3.surfaceOn

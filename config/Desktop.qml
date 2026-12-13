@@ -728,7 +728,8 @@ Item {
           border.color: root.withAlpha(M3.surfaceOn, 0.5)
 
           QIcon {
-            anchors.centerIn: parent
+            x: (parent.width - width) / 2
+            y: (parent.height - height) / 2
             name: "player-play"
             size: 11
             color: M3.surfaceOn

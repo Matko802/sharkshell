@@ -14,13 +14,27 @@ Item {
   onNameChanged: root.glyph = Material.resolve(root.name)
   readonly property bool useMaterialOutlined: Material.isOutlined(root.name)
 
+  TextMetrics {
+    id: glyphMetrics
+    font: glyphText.font
+    text: glyphText.text
+  }
+
   Text {
-    anchors.centerIn: parent
+    id: glyphText
+
+    width: glyphMetrics.advanceWidth
+    height: root.height
+
     text: root.glyph
     color: root.color
     font.family: root.useMaterialOutlined ? Theme.outlinedFontFamily : Theme.materialFontFamily
     font.pixelSize: root.size
     font.hintingPreference: Font.PreferNoHinting
     renderType: Text.NativeRendering
+    horizontalAlignment: Text.AlignLeft
+    verticalAlignment: Text.AlignVCenter
+
+    x: (root.width - glyphMetrics.tightBoundingRect.width) / 2 - glyphMetrics.tightBoundingRect.x
   }
 }

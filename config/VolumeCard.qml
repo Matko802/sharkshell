@@ -56,7 +56,8 @@ Rectangle {
       Behavior on color { ColorAnimation { duration: M3.motionShort2 } }
 
       QIcon {
-        anchors.centerIn: parent
+        x: (parent.width - width) / 2
+        y: (parent.height - height) / 2
         name: Audio.icon
         size: 20
         color: root.muted ? M3.errorContainerOn : M3.secondaryContainerOn

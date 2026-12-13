@@ -635,7 +635,8 @@ ShellRoot {
               Layout.alignment: Qt.AlignVCenter
 
               QIcon {
-                anchors.centerIn: parent
+                x: (parent.width - width) / 2
+                y: (parent.height - height) / 2
                 name: "lock"
                 size: 22
                 color: M3.surfaceOn

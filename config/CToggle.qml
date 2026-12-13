@@ -35,7 +35,7 @@ Switch {
       x: Pixel.snap(root.checked ? parent.implicitWidth - implicitWidth - M3.paddingExtraSmall / 2 : M3.paddingExtraSmall / 2, root.dpr)
       implicitWidth: Pixel.even(nonAnimWidth, root.dpr)
       implicitHeight: Pixel.even(parent.implicitHeight - M3.paddingExtraSmall, root.dpr)
-      anchors.verticalCenter: parent.verticalCenter
+      y: Pixel.snap((parent.height - implicitHeight) / 2, root.dpr)
 
       StyledRect {
         anchors.fill: parent
