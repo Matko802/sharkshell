@@ -272,7 +272,8 @@ Item {
       RowLayout {
         Layout.fillWidth: true
         Layout.leftMargin: 12
-        Layout.rightMargin: root.width - Pixel.snap(root.width - 12, root.dpr)
+        Layout.rightMargin: 12
+        Layout.preferredHeight: Pixel.snap(34, root.dpr)
         spacing: 0
         Repeater {
           model: [
@@ -309,39 +310,6 @@ Item {
           }
         }
         Item { Layout.fillWidth: true }
-        IconBtn {
-          Layout.preferredWidth: Pixel.snap(34, root.dpr)
-          Layout.preferredHeight: Pixel.snap(34, root.dpr)
-          Layout.leftMargin: Pixel.snap(4, root.dpr)
-          type: IconButton.Tonal
-          radiusMorph: false
-          radius: M3.shapeFull
-          icon: NotificationServer.dnd ? "notifications-disabled" : "notifications"
-          iconSize: 18
-          onClicked: NotificationServer.setDnd(!NotificationServer.dnd)
-        }
-        IconBtn {
-          Layout.preferredWidth: Pixel.snap(34, root.dpr)
-          Layout.preferredHeight: Pixel.snap(34, root.dpr)
-          Layout.leftMargin: Pixel.snap(4, root.dpr)
-          type: IconButton.Tonal
-          radiusMorph: false
-          radius: M3.shapeFull
-          icon: IdleManager.stayAwake ? "coffee" : "coffee-off"
-          iconSize: 18
-          onClicked: IdleManager.stayAwake = !IdleManager.stayAwake
-        }
-        IconBtn {
-          Layout.preferredWidth: Pixel.snap(34, root.dpr)
-          Layout.preferredHeight: Pixel.snap(34, root.dpr)
-          Layout.leftMargin: Pixel.snap(4, root.dpr)
-          type: IconButton.Tonal
-          radiusMorph: false
-          radius: M3.shapeFull
-          icon: "settings"
-          iconSize: 18
-          onClicked: SettingsState.openFromClock({ screen: root.targetScreen })
-        }
       }
 
       Item {
@@ -1520,6 +1488,48 @@ Item {
           }
 
         }
+      }
+    }
+
+    Row {
+      id: actionsRow
+      anchors.top: parent.top
+      anchors.topMargin: 12
+      anchors.right: parent.right
+      anchors.rightMargin: root.width - Pixel.snap(root.width - 12, root.dpr)
+      width: 3 * Pixel.snap(34, root.dpr) + 2 * spacing
+      height: Pixel.snap(34, root.dpr)
+      spacing: Pixel.snap(4, root.dpr)
+
+      IconBtn {
+        width: Pixel.snap(34, root.dpr)
+        height: width
+        type: IconButton.Tonal
+        radiusMorph: false
+        radius: M3.shapeFull
+        icon: NotificationServer.dnd ? "notifications-disabled" : "notifications"
+        iconSize: 18
+        onClicked: NotificationServer.setDnd(!NotificationServer.dnd)
+      }
+      IconBtn {
+        width: Pixel.snap(34, root.dpr)
+        height: width
+        type: IconButton.Tonal
+        radiusMorph: false
+        radius: M3.shapeFull
+        icon: IdleManager.stayAwake ? "coffee" : "coffee-off"
+        iconSize: 18
+        onClicked: IdleManager.stayAwake = !IdleManager.stayAwake
+      }
+      IconBtn {
+        width: Pixel.snap(34, root.dpr)
+        height: width
+        type: IconButton.Tonal
+        radiusMorph: false
+        radius: M3.shapeFull
+        icon: "settings"
+        iconSize: 18
+        onClicked: SettingsState.openFromClock({ screen: root.targetScreen })
       }
     }
   }
