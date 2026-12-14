@@ -24,6 +24,7 @@ Item {
   property int swipeDuration: Theme.animSwipe
   property real lastTabSwitch: 0
   property var expandedGroups: []
+  property bool clearingAll: false
 
   readonly property var notifGroups: {
     NotificationServer.revision
@@ -73,8 +74,21 @@ Item {
   }
 
   function clearNotifications() {
-    root.expandedGroups = []
-    NotificationServer.clearAll()
+    if (root.clearingAll)
+      return
+    root.clearingAll = true
+    clearAllTimer.start()
+  }
+
+  Timer {
+    id: clearAllTimer
+    interval: 230
+    repeat: false
+    onTriggered: {
+      root.expandedGroups = []
+      root.clearingAll = false
+      NotificationServer.clearAll()
+    }
   }
   property int mediaIdx: 0
   onMediaIdxChanged: {
@@ -553,6 +567,12 @@ Item {
                             readonly property bool expanded: root.groupExpanded(groupItem.modelData.app)
 
                             clip: true
+                            opacity: root.clearingAll ? 0 : 1
+                            transform: Translate {
+                              x: root.clearingAll ? groupItem.width : 0
+                              Behavior on x { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                            }
+                            Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
 
                             Rectangle {
                               anchors.fill: parent
@@ -689,8 +709,8 @@ Item {
                                 opacity: groupItem.expanded ? 1 : 0
                                 visible: opacity > 0.001
 
-                                Behavior on implicitHeight { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
-                                Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                Behavior on implicitHeight { Anim { type: Anim.DefaultSpatial } }
+                                Behavior on opacity { Anim { type: Anim.FastEffects } }
 
                                 ColumnLayout {
                                   id: expandedCol
@@ -707,31 +727,37 @@ Item {
                                       required property var modelData
 
                                       Layout.fillWidth: true
-                                      implicitHeight: rowCol.implicitHeight + 16
+                                      implicitHeight: rowCard.leaving ? 0 : rowCol.implicitHeight + 16
                                       radius: M3.shapeMedium
                                       color: M3.surfaceContainerHighest
-                                      transform: Translate { x: rowDrag.dragOff }
+                                      clip: true
                                       property bool leaving: false
-                                      readonly property real dragFade: 1 - Math.min(0.8, Math.abs(rowDrag.dragOff) / Math.max(1, rowCard.width))
+                                      property bool dragging: false
+                                      property real shift: 0
+                                      readonly property real dragFade: 1 - Math.min(0.8, Math.abs(rowCard.shift) / Math.max(1, rowCard.width))
                                       opacity: rowCard.leaving ? 0 : rowCard.dragFade
                                       scale: rowCard.leaving ? 0.92 : 1
+                                      transform: Translate { x: rowCard.shift }
 
-                                      function dismiss() {
+                                      function dismiss(dir) {
                                         if (rowCard.leaving)
                                           return
                                         rowCard.leaving = true
+                                        rowCard.shift = (dir === undefined || dir >= 0) ? rowCard.width + 24 : -rowCard.width - 24
                                         dismissTimer.start()
                                       }
 
                                       Timer {
                                         id: dismissTimer
-                                        interval: 150
+                                        interval: 240
                                         repeat: false
                                         onTriggered: NotificationServer.dismissById(rowCard.modelData.notifId)
                                       }
 
-                                      Behavior on opacity { enabled: rowCard.leaving; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-                                      Behavior on scale { enabled: rowCard.leaving; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                                      Behavior on implicitHeight { enabled: rowCard.leaving; NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                                      Behavior on shift { enabled: !rowCard.dragging; NumberAnimation { duration: rowCard.leaving ? 220 : 200; easing.type: Easing.OutCubic } }
+                                      Behavior on opacity { enabled: rowCard.leaving; NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                      Behavior on scale { enabled: rowCard.leaving; NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
 
                                       ColumnLayout {
                                         id: rowCol
@@ -805,13 +831,13 @@ Item {
                                         cursorShape: Qt.PointingHandCursor
                                         z: -1
                                         property real pressX: 0
-                                        property real dragOff: 0
                                         property bool moved: false
 
                                         onPressed: mouse => {
                                           rowDrag.pressX = mouse.x
                                           rowDrag.moved = false
-                                          rowDrag.dragOff = 0
+                                          rowCard.dragging = true
+                                          rowCard.shift = 0
                                         }
                                         onPositionChanged: mouse => {
                                           if (!pressed)
@@ -822,14 +848,15 @@ Item {
                                             notifView.interactive = false
                                           }
                                           if (rowDrag.moved)
-                                            rowDrag.dragOff = Math.max(-rowCard.width, Math.min(rowCard.width, dx))
+                                            rowCard.shift = Math.max(-rowCard.width, Math.min(rowCard.width, dx))
                                         }
                                         onReleased: {
                                           notifView.interactive = true
-                                          if (rowDrag.moved && Math.abs(rowDrag.dragOff) > rowCard.width * 0.3)
-                                            rowCard.dismiss()
+                                          rowCard.dragging = false
+                                          if (rowDrag.moved && Math.abs(rowCard.shift) > rowCard.width * 0.3)
+                                            rowCard.dismiss(rowCard.shift)
                                           else
-                                            rowDrag.dragOff = 0
+                                            rowCard.shift = 0
                                           if (!rowDrag.moved) {
                                             NotificationServer.activate(rowCard.modelData.notifId)
                                             ClockState.close()
@@ -839,7 +866,8 @@ Item {
                                         }
                                         onCanceled: {
                                           notifView.interactive = true
-                                          rowDrag.dragOff = 0
+                                          rowCard.dragging = false
+                                          rowCard.shift = 0
                                           rowDrag.moved = false
                                         }
                                       }
