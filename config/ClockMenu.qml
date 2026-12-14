@@ -272,7 +272,7 @@ Item {
       RowLayout {
         Layout.fillWidth: true
         Layout.leftMargin: 12
-        Layout.rightMargin: 12
+        Layout.rightMargin: root.width - Pixel.snap(root.width - 12, root.dpr)
         spacing: 0
         Repeater {
           model: [
@@ -310,9 +310,9 @@ Item {
         }
         Item { Layout.fillWidth: true }
         IconBtn {
-          Layout.preferredWidth: 34
-          Layout.preferredHeight: 34
-          Layout.leftMargin: 4
+          Layout.preferredWidth: Pixel.snap(34, root.dpr)
+          Layout.preferredHeight: Pixel.snap(34, root.dpr)
+          Layout.leftMargin: Pixel.snap(4, root.dpr)
           type: IconButton.Tonal
           radiusMorph: false
           radius: M3.shapeFull
@@ -321,9 +321,9 @@ Item {
           onClicked: NotificationServer.setDnd(!NotificationServer.dnd)
         }
         IconBtn {
-          Layout.preferredWidth: 34
-          Layout.preferredHeight: 34
-          Layout.leftMargin: 4
+          Layout.preferredWidth: Pixel.snap(34, root.dpr)
+          Layout.preferredHeight: Pixel.snap(34, root.dpr)
+          Layout.leftMargin: Pixel.snap(4, root.dpr)
           type: IconButton.Tonal
           radiusMorph: false
           radius: M3.shapeFull
@@ -332,9 +332,9 @@ Item {
           onClicked: IdleManager.stayAwake = !IdleManager.stayAwake
         }
         IconBtn {
-          Layout.preferredWidth: 34
-          Layout.preferredHeight: 34
-          Layout.leftMargin: 4
+          Layout.preferredWidth: Pixel.snap(34, root.dpr)
+          Layout.preferredHeight: Pixel.snap(34, root.dpr)
+          Layout.leftMargin: Pixel.snap(4, root.dpr)
           type: IconButton.Tonal
           radiusMorph: false
           radius: M3.shapeFull
