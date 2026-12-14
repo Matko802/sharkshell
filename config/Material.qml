@@ -112,6 +112,7 @@ Singleton {
     "brightness-low": 0xE1C6,
     "info": 0xE88E,
     "close": 0xE5CD,
+    "check": 0xE5CA,
     "dark-mode": 0xE51C,
     "light-mode": 0xE518,
     "bar-chart": 0xE26B,

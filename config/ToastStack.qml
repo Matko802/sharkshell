@@ -86,6 +86,7 @@ Scope {
       required property string image
       required property string desktopEntry
       required property string appName
+      required property string time
       required property var actions
       required property double expireTimeout
       required property bool leaving
@@ -114,8 +115,8 @@ Scope {
       color: "transparent"
       WlrLayershell.namespace: "quickshell-modal"
       BackgroundEffect.blurRegion: Region {
-        item: TransparencyState.transparent && toastWin.blurReady ? toastBlur : null
-        radius: toastBlur ? toastBlur.radius : 0
+        item: TransparencyState.transparent && toastWin.blurReady ? card : null
+        radius: card ? card.radius : 0
       }
       WlrLayershell.layer: WlrLayer.Overlay
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
@@ -171,6 +172,7 @@ Scope {
         image: toastWin.image
         desktopEntry: toastWin.desktopEntry
         appName: toastWin.appName
+        time: toastWin.time
         actions: toastWin.actions
         onHoveredChanged: {
           if (card.hovered) toastWin.pause()
@@ -182,16 +184,6 @@ Scope {
         onCardClicked: NotificationServer.focusPopup(toastWin.notifId)
       }
 
-      Rectangle {
-        id: toastBlur
-        x: card.x + 1
-        y: card.y + 1
-        width: Math.max(0, card.width - 2)
-        height: Math.max(0, card.height - 2)
-        radius: Math.max(0, card.radius - 1)
-        color: "transparent"
-      }
-
       Timer {
         id: dismissTimer
         interval: toastWin.lifetime
@@ -199,6 +191,46 @@ Scope {
         running: true
         onTriggered: toastWin.dismissCard()
       }
+    }
+  }
+
+  component ActionButton: Rectangle {
+    id: btn
+
+    property var actionData: null
+
+    signal triggered(string actionId)
+
+    visible: !!actionData
+    implicitWidth: Math.min(150, actMetrics.advanceWidth + 20)
+    implicitHeight: 22
+    radius: M3.shapeFull
+    color: actMa.containsMouse ? M3.secondary : M3.secondaryContainer
+    Behavior on color { CAnim {} }
+
+    TextMetrics {
+      id: actMetrics
+      font.family: Theme.fontFamily
+      font.pixelSize: 9
+      text: btn.actionData ? btn.actionData.text : ""
+    }
+
+    Text {
+      anchors.centerIn: parent
+      width: Math.min(130, actMetrics.advanceWidth)
+      text: btn.actionData ? btn.actionData.text : ""
+      color: M3.secondaryContainerOn
+      font.family: Theme.fontFamily
+      font.pixelSize: 9
+      elide: Text.ElideRight
+    }
+
+    MouseArea {
+      id: actMa
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: if (btn.actionData) btn.triggered(btn.actionData.id)
     }
   }
 
@@ -213,6 +245,7 @@ Scope {
     property string image: ""
     property string desktopEntry: ""
     property string appName: ""
+    property string time: ""
     property string fontFamily: Theme.fontFamily
     property var actions: []
 
@@ -233,22 +266,44 @@ Scope {
       return Quickshell.iconPath("dialog-information", "dialog-information")
     }
 
-    color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
+    readonly property bool imageFile: {
+      const im = root.image ? String(root.image) : ""
+      return im !== "" && (im.startsWith("/") || im.startsWith("file://") || im.startsWith("image://"))
+    }
+
+    readonly property var visibleActions: {
+      const a = root.actions
+      if (!a)
+        return []
+      const n = a.count !== undefined ? a.count : (a.length || 0)
+      const out = []
+      for (let i = 0; i < Math.min(n, 3); i++) {
+        const v = a.get ? a.get(i) : a[i]
+        if (v)
+          out.push(v)
+      }
+      return out
+    }
+
+    color: root.urgency === 2 ? M3.secondaryContainer : M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
     radius: M3.shapeLarge
-    border.color: root.urgency === 2 ? M3.error : M3.borderInactive
-    border.width: (root.urgency === 2 ? 2 : 1) / (Window.window ? Window.window.devicePixelRatio : 1)
     implicitWidth: 340
-    implicitHeight: col.implicitHeight + Theme.paddingS * 2 + 4
+    implicitHeight: content.implicitHeight + 20
 
     property bool entered: false
     property bool dismissing: false
+    property bool expanded: false
+    property bool dragging: false
     property real dragOff: 0
 
     Timer { id: enterTimer; interval: 16; running: true; repeat: false; onTriggered: root.entered = true }
 
     readonly property bool slidingOut: !entered || dismissing
     x: (slidingOut ? 360 : 0) + dragOff
-    Behavior on x { NumberAnimation { duration: root.slidingOut ? 150 : 220; easing.type: root.slidingOut ? Easing.InCubic : Easing.OutCubic } }
+    Behavior on x {
+      enabled: !root.dragging
+      NumberAnimation { duration: root.slidingOut ? 150 : 220; easing.type: root.slidingOut ? Easing.InCubic : Easing.OutCubic }
+    }
 
     readonly property real dragFade: 1 - Math.min(0.8, Math.abs(root.dragOff) / root.width)
     opacity: TransparencyState.transparent ? 1 : (root.dismissing ? 0 : (root.entered ? root.dragFade : 0))
@@ -260,205 +315,256 @@ Scope {
     onDismissingChanged: if (root.dismissing) dismissTimer.start()
     Timer { id: dismissTimer; interval: 200; repeat: false; onTriggered: root.dismissed() }
 
-    function dismiss() { root.dragOff = 0; root.dismissing = true }
+    function dismiss() { root.dragging = false; root.dragOff = 0; root.dismissing = true }
     readonly property bool hovered: ma.containsMouse
 
     property real pressX: 0
+    property real pressY: 0
+    property bool moved: false
+    property bool verticalDrag: false
+
     MouseArea {
       id: ma
       anchors.fill: parent
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
-      acceptedButtons: Qt.LeftButton | Qt.RightButton
-      onPressed: mouse => { root.pressX = mouse.x; root.dragOff = 0 }
+      acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+      onPressed: mouse => {
+        root.pressX = mouse.x
+        root.pressY = mouse.y
+        root.moved = false
+        root.verticalDrag = false
+        root.dragging = true
+        root.dragOff = 0
+        if (mouse.button === Qt.MiddleButton) root.closeRequested()
+      }
       onPositionChanged: mouse => {
-        if (pressed) {
-          const dx = mouse.x - root.pressX
-          root.dragOff = Math.max(-width, Math.min(width, dx))
+        if (!pressed)
+          return
+        const dx = mouse.x - root.pressX
+        const dy = mouse.y - root.pressY
+        if (!root.moved && Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 8) {
+          root.moved = true
+          root.verticalDrag = true
+        } else if (!root.moved && Math.abs(dx) > 8) {
+          root.moved = true
+          root.verticalDrag = false
         }
+        if (!root.moved)
+          return
+        if (root.verticalDrag)
+          root.expanded = dy > 0
+        else
+          root.dragOff = Math.max(-root.width, Math.min(root.width, dx))
       }
       onReleased: {
-        if (Math.abs(root.dragOff) > width * 0.3) root.closeRequested()
-        else root.dragOff = 0
+        root.dragging = false
+        if (Math.abs(root.dragOff) > root.width * 0.3)
+          root.closeRequested()
+        else
+          root.dragOff = 0
+      }
+      onCanceled: {
+        root.dragging = false
+        root.dragOff = 0
+        root.moved = false
       }
       onClicked: mouse => {
-        if (closeMa.containsMouse) return
-        if (Math.abs(root.dragOff) > 10) return
+        if (root.moved)
+          return
         if (mouse.button === Qt.RightButton) root.closeRequested()
-        else root.cardClicked()
+        else if (mouse.button === Qt.LeftButton) root.cardClicked()
       }
     }
 
-    Rectangle {
-      id: urgentBar
+    ColumnLayout {
+      id: content
       anchors.left: parent.left
-      anchors.leftMargin: root.urgency === 2 ? 0 : root.border.width
+      anchors.right: parent.right
       anchors.top: parent.top
-      anchors.bottom: parent.bottom
-      width: root.urgency === 2 ? 3 : 0
-      color: M3.error
-      visible: root.urgency === 2
-    }
-
-    Column {
-      id: col
+      anchors.margins: 10
       spacing: 6
-      anchors {
-        left: parent.left
-        right: parent.right
-        top: parent.top
-        leftMargin: 10
-        rightMargin: 10
-        topMargin: Theme.paddingS + 2
-      }
 
       RowLayout {
-        width: parent.width
+        Layout.fillWidth: true
         spacing: 10
 
-        Item {
-          id: iconBox
+        Rectangle {
           Layout.preferredWidth: 34
           Layout.preferredHeight: 34
           Layout.alignment: Qt.AlignTop
-          visible: {
-            const im = root.image ? String(root.image) : ""
-            return im !== "" || root.appIcon !== "" || root.desktopEntry !== ""
-          }
+          radius: M3.shapeFull
+          clip: true
+          color: root.urgency === 2 ? M3.error : M3.secondaryContainer
 
           IconImage {
-            id: iconImg
             anchors.fill: parent
-            anchors.margins: 5
-            visible: {
-              const im = root.image ? String(root.image) : ""
-              return !(im !== "" && (im.startsWith("/") || im.startsWith("file://") || im.startsWith("image://")))
-            }
+            anchors.margins: 7
+            visible: !root.imageFile
             source: root.iconSource
-            implicitSize: 24
-            onStatusChanged: if (status === Image.Error) console.log("[toast] icon failed:", root.iconSource, "appIcon:", root.appIcon, "entry:", root.desktopEntry)
+            implicitSize: 20
           }
 
           Image {
             anchors.fill: parent
-            anchors.margins: 5
-            visible: {
-              const im = root.image ? String(root.image) : ""
-              return im !== "" && (im.startsWith("/") || im.startsWith("file://") || im.startsWith("image://"))
-            }
+            visible: root.imageFile
             source: root.image ? String(root.image) : ""
-            fillMode: Image.PreserveAspectFit
-            smooth: true
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            sourceSize.width: 68
+            sourceSize.height: 68
           }
         }
 
         ColumnLayout {
           Layout.fillWidth: true
-          spacing: 3
+          spacing: 2
 
           RowLayout {
             Layout.fillWidth: true
-            spacing: 8
+            spacing: 4
+            visible: root.expanded
             Text {
               Layout.fillWidth: true
-              text: root.app.toUpperCase()
+              text: root.app
               color: M3.surfaceVariantOn
-              font.pixelSize: 9
-              font.letterSpacing: 1.5
+              font.family: Theme.fontFamily
+              font.pixelSize: 10
+              font.letterSpacing: 0.5
               elide: Text.ElideRight
             }
             Text {
-              visible: root.urgency === 2
-              text: "!"
-              color: M3.error
-              font.pixelSize: 10
-              font.bold: true
+              visible: root.time !== ""
+              text: root.time
+              color: M3.surfaceVariantOn
+              font.family: Theme.fontFamily
+              font.pixelSize: 9
             }
-            Rectangle {
-              implicitWidth: 20
-              implicitHeight: 20
-              radius: M3.shapeFull
-              color: closeMa.containsMouse || closeMa.pressed ? M3.overlay(M3.surfaceOn, 0.12) : "transparent"
+          }
+
+          RowLayout {
+            Layout.fillWidth: true
+            spacing: 4
+            Item {
+              Layout.fillWidth: true
+              Layout.preferredHeight: summaryText.implicitHeight
+              Behavior on Layout.preferredHeight { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+
               Text {
-                anchors.centerIn: parent
-                text: "✕"
+                id: summaryText
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                text: root.summary
                 color: M3.surfaceOn
-                font.pixelSize: 10
+                font.family: Theme.fontFamily
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+                wrapMode: root.expanded ? Text.WordWrap : Text.NoWrap
+                maximumLineCount: root.expanded ? 3 : 1
+                elide: root.expanded ? Text.ElideNone : Text.ElideRight
               }
-              MouseArea {
-                id: closeMa
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.closeRequested()
-              }
+            }
+            Text {
+              Layout.alignment: Qt.AlignTop
+              visible: !root.expanded && root.time !== ""
+              text: root.time
+              color: M3.surfaceVariantOn
+              font.family: Theme.fontFamily
+              font.pixelSize: 9
             }
           }
 
-          Text {
+          Item {
             Layout.fillWidth: true
-            text: root.summary
-            color: M3.surfaceOn
-            font.pixelSize: 12
-            font.bold: true
-            wrapMode: Text.WordWrap
-            visible: root.summary.length > 0
-          }
+            Layout.preferredHeight: root.body !== "" ? bodyText.implicitHeight : 0
+            visible: root.body !== ""
+            clip: true
+            Behavior on Layout.preferredHeight { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
-          Text {
-            Layout.fillWidth: true
-            text: root.body
-            color: M3.surfaceVariantOn
-            font.pixelSize: 10
-            wrapMode: Text.WordWrap
-            maximumLineCount: 5
-            elide: Text.ElideRight
-            visible: root.body.length > 0
+            Text {
+              id: bodyText
+              width: parent.width
+              text: root.body
+              color: M3.surfaceVariantOn
+              font.family: Theme.fontFamily
+              font.pixelSize: 10
+              wrapMode: root.expanded ? Text.WordWrap : Text.NoWrap
+              maximumLineCount: root.expanded ? 6 : 1
+              elide: root.expanded ? Text.ElideNone : Text.ElideRight
+            }
           }
+        }
+
+        IconBtn {
+          Layout.alignment: Qt.AlignTop
+          implicitWidth: 22
+          implicitHeight: 22
+          icon: "expand_more"
+          iconSize: 15
+          rotation: root.expanded ? 180 : 0
+          onClicked: root.expanded = !root.expanded
+
+          Behavior on rotation { Anim { type: Anim.FastEffects } }
         }
       }
 
-      Row {
-        id: actionRow
-        spacing: 6
-        visible: root.actions.length > 0
+      Item {
+        id: actionBar
+        Layout.fillWidth: true
+        Layout.preferredHeight: root.expanded ? 22 : 0
+        visible: root.expanded || Layout.preferredHeight > 0.5
+        clip: true
+        opacity: root.expanded ? 1 : 0
+        Behavior on Layout.preferredHeight { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
 
-        Repeater {
-          model: root.actions.slice(0, 3)
+        RowLayout {
+          id: actionRow
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          spacing: 6
 
-          delegate: Rectangle {
-            required property var modelData
-            implicitWidth: Math.min(150, actMetrics.implicitWidth + 20)
+          IconBtn {
+            implicitWidth: 22
             implicitHeight: 22
-            radius: M3.shapeFull
-            color: actMa.containsMouse ? M3.secondary : M3.secondaryContainer
+            icon: "close"
+            iconSize: 13
+            onClicked: root.closeRequested()
+          }
 
-            TextMetrics {
-              id: actMetrics
-              font.pixelSize: 9
-              text: modelData.text
-            }
+          ActionButton {
+            actionData: root.visibleActions.length > 0 ? root.visibleActions[0] : null
+            onTriggered: actionId => root.actionClicked(actionId)
+          }
 
-            Text {
-              id: actText
-              anchors.centerIn: parent
-              width: Math.min(130, actMetrics.implicitWidth)
-              text: modelData.text
-              color: actMa.containsMouse ? M3.secondaryOn : M3.secondaryContainerOn
-              font.pixelSize: 9
-              elide: Text.ElideRight
-            }
-            MouseArea {
-              id: actMa
-              width: parent.width
-              height: parent.height
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.actionClicked(modelData.id)
+          ActionButton {
+            actionData: root.visibleActions.length > 1 ? root.visibleActions[1] : null
+            onTriggered: actionId => root.actionClicked(actionId)
+          }
+
+          ActionButton {
+            actionData: root.visibleActions.length > 2 ? root.visibleActions[2] : null
+            onTriggered: actionId => root.actionClicked(actionId)
+          }
+
+          Item { Layout.fillWidth: true }
+
+          IconBtn {
+            implicitWidth: 22
+            implicitHeight: 22
+            icon: copyTimer.running ? "check" : "content-copy"
+            iconSize: 14
+            onClicked: {
+              Quickshell.clipboardText = root.body !== "" ? root.body : root.summary
+              copyTimer.restart()
             }
           }
         }
       }
     }
+
+    Timer { id: copyTimer; interval: 3000; repeat: false }
   }
 }

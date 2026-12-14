@@ -133,6 +133,7 @@ Scope {
       urgency: notif.urgency ?? 1,
       expireTimeout: notif.expireTimeout ?? 0,
       image: notif.image || "",
+      time: root.stamp(),
       actions: root.collectActions(notif),
       leaving: false
     })
