@@ -486,14 +486,14 @@ Item {
 
                   Item {
                     Layout.fillWidth: true
-                    implicitHeight: Math.max(notifCount.implicitHeight, notifTitle.implicitHeight)
+                    implicitHeight: notifCount.implicitHeight
 
                     Text {
                       id: notifCount
 
                       anchors.verticalCenter: parent.verticalCenter
                       anchors.left: parent.left
-                      anchors.leftMargin: NotificationServer.centerModel.count > 0 ? 0 : -width - notifTitle.anchors.leftMargin
+                      anchors.leftMargin: NotificationServer.centerModel.count > 0 ? 0 : -width - 4
                       opacity: NotificationServer.centerModel.count > 0 ? 1 : 0
                       text: NotificationServer.centerModel.count > 0 ? String(NotificationServer.centerModel.count) : ""
                       color: M3.outline
@@ -502,21 +502,6 @@ Item {
 
                       Behavior on anchors.leftMargin { Anim { type: Anim.FastSpatial } }
                       Behavior on opacity { Anim { type: Anim.DefaultEffects } }
-                    }
-
-                    Text {
-                      id: notifTitle
-
-                      anchors.verticalCenter: parent.verticalCenter
-                      anchors.left: notifCount.right
-                      anchors.right: clearAll.left
-                      anchors.leftMargin: 4
-                      anchors.rightMargin: 4
-                      text: "Notifications"
-                      color: M3.outline
-                      font.family: Theme.fontFamily
-                      font.pixelSize: 12
-                      elide: Text.ElideRight
                     }
 
                     IconBtn {

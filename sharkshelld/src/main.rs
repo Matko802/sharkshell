@@ -1099,19 +1099,20 @@ fn net_loop(clients: Clients, state: Arc<Mutex<SharedState>>) {
                         }
                     }
                 } else if path.join("device").exists() {
-                    let mut connection = "disconnected";
-                    if let Ok(index) = read_text(path.join("ifindex")).trim().parse::<u32>() {
-                        let uuid = read_text(format!("/run/NetworkManager/devices/{}", index));
-                        for line in uuid.lines() {
-                            if let Some(value) = line.strip_prefix("connection-uuid=") {
-                                if !value.is_empty() {
-                                    connection = "connected";
+                    let carrier = read_text(path.join("carrier"));
+                    let link_up = oper == "up" || carrier.trim() == "1";
+                    let mut connection = if link_up { "disconnected" } else { "unavailable" };
+                    if link_up {
+                        if let Ok(index) = read_text(path.join("ifindex")).trim().parse::<u32>() {
+                            let uuid = read_text(format!("/run/NetworkManager/devices/{}", index));
+                            for line in uuid.lines() {
+                                if let Some(value) = line.strip_prefix("connection-uuid=") {
+                                    if !value.is_empty() {
+                                        connection = "connected";
+                                    }
                                 }
                             }
                         }
-                    }
-                    if oper != "up" && connection != "connected" {
-                        connection = "unavailable";
                     }
                     if connection == "connected" {
                         kind = "eth";

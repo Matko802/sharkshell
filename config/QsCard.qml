@@ -400,7 +400,7 @@ Rectangle {
             }
           }
           Label {
-            text: Network.kind === "wifi" ? Network.ssid : (Network.wifiToggleChecked ? "Wi-Fi on" : "Wi-Fi off")
+            text: Network.ssid !== "" ? Network.ssid : (Network.wifiToggleChecked ? "Wi-Fi on" : "Wi-Fi off")
             color: Network.wifiToggleChecked ? M3.surfaceOn : M3.surfaceVariantOn
             font.pixelSize: 12
             font.weight: Font.Medium
