@@ -2,7 +2,6 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
-import Quickshell.Services.Mpris
 import Quickshell.Wayland
 
 Item {
@@ -36,32 +35,14 @@ Item {
     property real _dimBase: -1
     property real _dimTarget: -1
 
-    property bool mediaPlaying: {
-        const ps = Mpris.players ? Mpris.players.values : []
-        for (let i = 0; i < ps.length; i++) {
-            if (ps[i] && ps[i].isPlaying) return true
-        }
-        return false
-    }
-    property bool mediaPaused: {
-        const ps = Mpris.players ? Mpris.players.values : []
-        let any = false
-        for (let i = 0; i < ps.length; i++) {
-            if (!ps[i]) continue
-            any = true
-            if (ps[i].isPlaying) return false
-        }
-        return any
-    }
     property bool audioActive: false
     property bool gameMode: false
     property bool fullscreenActive: false
     readonly property bool gaming: gameMode || fullscreenActive
     property bool stayAwake: false
     property bool taskRunning: false
-    property bool opencodeRunning: false
-    readonly property bool inhibited: stayAwake || gaming || mediaPlaying || (audioActive && !mediaPaused)
-    readonly property bool sessionInhibited: inhibited || taskRunning || opencodeRunning
+    readonly property bool inhibited: stayAwake || gaming || audioActive
+    readonly property bool sessionInhibited: inhibited || taskRunning
 
     onInhibitedChanged: {
         root._restartTimers()
@@ -261,8 +242,7 @@ Item {
         triggeredOnStart: true
         onTriggered: {
             gameCheck.running = true
-            if (!root.mediaPlaying)
-                audioCheck.running = true
+            audioCheck.running = true
             procCheck.running = true
         }
     }
@@ -283,7 +263,7 @@ Item {
 
     Process {
         id: audioCheck
-        command: ["sh", "-c", "pw-dump 2>/dev/null | awk '/^  \\{$/ { b=\"\"; f=1; next } /^  \\},?$/ { if (f && b ~ /\"media.class\"[[:space:]]*:[[:space:]]*\"Stream\\/Output\\/Audio\"/ && b ~ /\"state\"[[:space:]]*:[[:space:]]*\"running\"/ && b !~ /\"pulse.corked\"[[:space:]]*:[[:space:]]*true/ && b !~ /\"node.name\"[[:space:]]*:[[:space:]]*\"alsa_(playback|capture)\\./) { print \"P\"; exit } f=0; next } f { b = b \"\\n\" $0 }' | grep -q P"]
+        command: ["sh", "-c", "pw-dump 2>/dev/null | awk '/^  \\{$/ { b=\"\"; f=1; next } /^  \\},?$/ { if (f && b ~ /\"media.class\"[[:space:]]*:[[:space:]]*\"Stream\\/Output\\/Audio\"/ && b ~ /\"state\"[[:space:]]*:[[:space:]]*\"running\"/ && b !~ /\"pulse.corked\"[[:space:]]*:[[:space:]]*true/ && b !~ /\"node.name\"[[:space:]]*:[[:space:]]*\"alsa_(playback|capture)\\./ && b !~ /opencode/) { print \"P\"; exit } f=0; next } f { b = b \"\\n\" $0 }' | grep -q P"]
         onExited: (exitCode) => {
             root.audioActive = (exitCode === 0)
         }
@@ -291,12 +271,10 @@ Item {
 
     Process {
         id: procCheck
-        command: ["sh", "-c", "t=0; o=0; for f in /proc/[0-9]*/comm; do read -r c < \"$f\" 2>/dev/null || continue; case $c in nh|nix|nixos-rebuild) t=1;; opencode|.opencode*) o=1;; esac; done; echo \"$t $o\""]
+        command: ["sh", "-c", "t=0; for f in /proc/[0-9]*/comm; do read -r c < \"$f\" 2>/dev/null || continue; case $c in nh|nix|nixos-rebuild) t=1;; esac; done; echo \"$t\""]
         stdout: SplitParser {
             onRead: line => {
-                const p = String(line).trim().split(" ")
-                root.taskRunning = p[0] === "1"
-                root.opencodeRunning = p[1] === "1"
+                root.taskRunning = String(line).trim() === "1"
             }
         }
     }
