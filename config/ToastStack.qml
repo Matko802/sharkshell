@@ -33,7 +33,7 @@ Scope {
   }
 
   function repositionAll() {
-    var y = 38
+    var y = Theme.barHeight + Theme.spacingL
     for (var i = 0; i < toastScope.popupWindows.length; i++) {
       var w = toastScope.popupWindows[i]
       if (!w || !w.setStackPosition) continue
@@ -98,7 +98,7 @@ Scope {
       margins.top: 0
       margins.right: 8
       margins.bottom: 0
-      property int cardY: 38
+      property int cardY: Theme.barHeight + Theme.spacingL
       property int lastCardY: 0
       property real yOff: 0
       onCardYChanged: {
