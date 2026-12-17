@@ -19,6 +19,10 @@ Scope {
   property var thumbs: ({})
   readonly property string thumbDir: Quickshell.env("HOME") + "/.cache/quickshell/clipboard"
   readonly property string fontFamily: Theme.fontFamily
+  readonly property string gcbScript: {
+    const u = Qt.resolvedUrl("gamescope-clipboard.sh").toString()
+    return u.startsWith("file://") ? decodeURIComponent(u.slice(7)) : u
+  }
   readonly property color matchColor: M3.primary
 
   property bool closePending: false
@@ -136,7 +140,8 @@ Scope {
       return
     root.forceClose()
     pasteDelay.restart()
-    pasteProc.command = ["sh", "-c", "printf '%s\\n' " + root.shellEscape(entry) + " | cliphist decode | wl-copy"]
+    pasteProc.command = ["sh", "-c",
+      "printf '%s\\n' " + root.shellEscape(entry) + " | cliphist decode | wl-copy && " + root.gcbScript + " --push"]
   }
 
   function remove(i) {
@@ -168,6 +173,11 @@ Scope {
 
   Process {
     id: pasteProc
+  }
+  Process {
+    id: gcbProc
+    running: true
+    command: Daemon.guarded(["bash", root.gcbScript, "--start"])
   }
   Process {
     id: delProc
