@@ -27,6 +27,7 @@ Singleton {
     "settings": 0xE8B8,
     "preferences-system": 0xE8B8,
     "preferences-desktop-theme": 0xE40A,
+    "palette": 0xE40A,
     "player-skip-back": 0xE045,
     "player-skip-forward": 0xE044,
     "refresh": 0xE5D5,

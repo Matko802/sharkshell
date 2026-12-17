@@ -11,6 +11,7 @@ import Quickshell.Services.Polkit
 ShellRoot {
   id: root
   property bool barEnabled: true
+  readonly property bool rgbEnabled: OpenRgbState.enabled
   readonly property var activeTop: ToplevelManager.activeToplevel
   readonly property bool fsActive: root.activeTop != null && root.activeTop.fullscreen
   readonly property bool barShown: barEnabled && (!root.fsActive

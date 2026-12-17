@@ -30,14 +30,24 @@ Item {
   readonly property int pagePadding: 20
 
   readonly property var tabs: [
-    { name: "Appearance", glyph: "wallpaper" },
-    { name: "Sound", glyph: "audio-volume-high" },
-    { name: "Account", glyph: "user-circle" },
-    { name: "Visualizer", glyph: "equalizer" },
-    { name: "Power", glyph: "suspend", },
-    { name: "Apps", glyph: "settings", },
-    { name: "About", glyph: "info", }
+    { name: "Appearance", glyph: "wallpaper", key: "appearance" },
+    { name: "Sound", glyph: "audio-volume-high", key: "sound" },
+    { name: "Account", glyph: "user-circle", key: "account" },
+    { name: "Visualizer", glyph: "equalizer", key: "visualizer" },
+    { name: "OpenRGB", glyph: "palette", key: "openrgb" },
+    { name: "Power", glyph: "suspend", key: "power" },
+    { name: "Apps", glyph: "settings", key: "apps" },
+    { name: "About", glyph: "info", key: "about" }
   ]
+
+  function tabKey() {
+    const tab = root.tabs[root.activeTab]
+    return tab ? String(tab.key || "") : ""
+  }
+
+  function isTab(key) {
+    return root.tabKey() === key
+  }
 
   function fmtDur(s) {
     if (s <= 0) return "off"
@@ -73,8 +83,54 @@ Item {
     return arr
   }
 
-  readonly property var visualItems: !VisualizerState.visualizerAvailable ? [] : [{ kind: "mode" }, { kind: "bars" }, { kind: "topbar" }, { kind: "thickness" }, { kind: "fps" }, { kind: "smoothing" }, { kind: "width" }]
-  readonly property var currentItems: root.activeTab === 0 ? root.themeItems : (root.activeTab === 5 ? root.appsItems : (root.activeTab === 3 ? root.visualItems : (root.activeTab === 2 || root.activeTab === 4 || root.activeTab === 6 ? [] : root.audioModel)))
+  readonly property var visualItems: {
+    const arr = !VisualizerState.visualizerAvailable ? [] : [
+      { kind: "mode" }, { kind: "bars" }, { kind: "topbar" }, { kind: "thickness" },
+      { kind: "fps" }, { kind: "smoothing" }, { kind: "width" }
+    ]
+    arr.push({ kind: "rgbStatic" }, { kind: "rgbVisualizer" })
+    return arr
+  }
+  readonly property var openRgbItems: {
+    const arr = [
+      { kind: "enabled" },
+      { kind: "static" },
+      { kind: "visualizer" }
+    ]
+    if (OpenRgbState.deviceCount > 1)
+      arr.push({ kind: "device" })
+    return arr
+  }
+  readonly property var currentItems: {
+    const key = root.tabKey()
+    if (key === "appearance")
+      return root.themeItems
+    if (key === "sound")
+      return root.audioModel
+    if (key === "visualizer")
+      return root.visualItems
+    if (key === "openrgb")
+      return root.openRgbItems
+    if (key === "apps")
+      return root.appsItems
+    return []
+  }
+
+  function openRgbIndex(kind) {
+    for (let i = 0; i < root.openRgbItems.length; i++) {
+      if (root.openRgbItems[i].kind === kind)
+        return i
+    }
+    return -1
+  }
+
+  function visualIndex(kind) {
+    for (let i = 0; i < root.visualItems.length; i++) {
+      if (root.visualItems[i].kind === kind)
+        return i
+    }
+    return -1
+  }
 
   property int expandedApp: -1
   readonly property var appsItems: DefaultApps.rows
@@ -126,25 +182,42 @@ Item {
     const item = root.currentItems[i]
     if (!item || item.header)
       return
-    if (root.activeTab === 0) {
+    const key = root.tabKey()
+    if (key === "appearance") {
       SettingsState.close()
       root.choose(item.action)
-    } else if (root.activeTab === 5) {
+    } else if (key === "apps") {
       root.toggleApp(i)
-    } else if (root.activeTab === 3) {
+    } else if (key === "visualizer") {
       root.selIdx = i
-      if (i === 0) VisualizerState.cycleMode()
-      else if (i === 1) VisualizerState.cycleBars()
-      else if (i === 2) VisualizerState.toggleTopbar()
-      else if (i === 3) VisualizerState.cycleThickness()
-      else if (i === 4) VisualizerState.cycleFps()
-      else if (i === 5) VisualizerState.cycleWaveSmoothing()
-      else VisualizerState.cycleWidth()
+      if (item.kind === "mode") VisualizerState.cycleMode()
+      else if (item.kind === "bars") VisualizerState.cycleBars()
+      else if (item.kind === "topbar") VisualizerState.toggleTopbar()
+      else if (item.kind === "thickness") VisualizerState.cycleThickness()
+      else if (item.kind === "fps") VisualizerState.cycleFps()
+      else if (item.kind === "smoothing") VisualizerState.cycleWaveSmoothing()
+      else if (item.kind === "width") VisualizerState.cycleWidth()
+      else if (item.kind === "rgbStatic") OpenRgbState.setMode("static")
+      else if (item.kind === "rgbVisualizer") {
+        if (VisualizerState.visualizerAvailable)
+          OpenRgbState.setMode("visualizer")
+      }
+    } else if (key === "openrgb") {
+      root.selIdx = i
+      if (item.kind === "enabled")
+        OpenRgbState.setEnabled(!OpenRgbState.enabled)
+      else if (item.kind === "static")
+        OpenRgbState.setMode("static")
+      else if (item.kind === "visualizer") {
+        if (VisualizerState.visualizerAvailable)
+          OpenRgbState.setMode("visualizer")
+      } else if (item.kind === "device")
+        OpenRgbState.cycleDevice()
     } else {
       root.selIdx = i
       if (item.type === "source")
         Audio.setDefaultSource(item.id)
-      else
+      else if (item.type === "sink")
         Audio.setDefaultSink(item.id)
     }
   }
@@ -862,6 +935,212 @@ Item {
                       valueText: VisualizerState.widthLabel()
                       active: root.selIdx === 6
                       onActivated: root.activate(6)
+                    }
+                  }
+
+                  SectionTitle { text: "OPENRGB" }
+
+                  Group {
+                    ChoiceRow {
+                      icon: "palette"
+                      label: "Static"
+                      subtitle: "Wallpaper colors without audio reactivity"
+                      selected: OpenRgbState.mode === "static"
+                      active: root.selIdx === root.visualIndex("rgbStatic")
+                      onActivated: {
+                        root.selIdx = root.visualIndex("rgbStatic")
+                        OpenRgbState.setMode("static")
+                      }
+                    }
+
+                    Divider {}
+
+                    ChoiceRow {
+                      icon: "equalizer"
+                      label: "Visualizer"
+                      subtitle: VisualizerState.visualizerAvailable
+                        ? "React to audio with wallpaper colors"
+                        : "Install sharkvis or cava to enable"
+                      selected: OpenRgbState.mode === "visualizer"
+                      dimmed: !VisualizerState.visualizerAvailable
+                      active: root.selIdx === root.visualIndex("rgbVisualizer")
+                      onActivated: {
+                        root.selIdx = root.visualIndex("rgbVisualizer")
+                        if (VisualizerState.visualizerAvailable)
+                          OpenRgbState.setMode("visualizer")
+                      }
+                    }
+                  }
+                }
+
+                Page {
+                  width: pageFlick.width
+                  viewHeight: pageFlick.height
+
+                  SectionTitle { text: "OPENRGB" }
+
+                  Group {
+                    SwitchRow {
+                      icon: "brightness"
+                      label: "Enable lighting"
+                      subtitle: OpenRgbState.available
+                        ? "Control RGB lighting with wallpaper colors"
+                        : "OpenRGB server not detected"
+                      checked: OpenRgbState.enabled
+                      active: root.selIdx === root.openRgbIndex("enabled")
+                      onToggled: v => {
+                        root.selIdx = root.openRgbIndex("enabled")
+                        OpenRgbState.setEnabled(v)
+                      }
+                    }
+
+                    Divider {}
+
+                    ChoiceRow {
+                      icon: "palette"
+                      label: "Static"
+                      subtitle: "Fixed colors taken from the wallpaper"
+                      selected: OpenRgbState.mode === "static"
+                      active: root.selIdx === root.openRgbIndex("static")
+                      onActivated: {
+                        root.selIdx = root.openRgbIndex("static")
+                        OpenRgbState.setMode("static")
+                      }
+                    }
+
+                    Divider {}
+
+                    ChoiceRow {
+                      icon: "equalizer"
+                      label: "Visualizer"
+                      subtitle: VisualizerState.visualizerAvailable
+                        ? "Audio-reactive lighting with wallpaper colors"
+                        : "Install sharkvis or cava to enable"
+                      selected: OpenRgbState.mode === "visualizer"
+                      dimmed: !VisualizerState.visualizerAvailable
+                      active: root.selIdx === root.openRgbIndex("visualizer")
+                      onActivated: {
+                        root.selIdx = root.openRgbIndex("visualizer")
+                        if (VisualizerState.visualizerAvailable)
+                          OpenRgbState.setMode("visualizer")
+                      }
+                    }
+                  }
+
+                  SectionTitle { text: "Color" }
+
+                  Group {
+                    Item {
+                      Layout.fillWidth: true
+                      Layout.preferredHeight: 58
+
+                      RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 14
+                        spacing: 14
+
+                        Rectangle {
+                          Layout.preferredWidth: 34
+                          Layout.preferredHeight: 34
+                          radius: M3.shapeFull
+                          color: M3.surfaceContainerHighest
+
+                          QIcon {
+                            x: (parent.width - width) / 2
+                            y: (parent.height - height) / 2
+                            name: "palette"
+                            size: 19
+                            color: M3.surfaceVariantOn
+                          }
+                        }
+
+                        ColumnLayout {
+                          Layout.fillWidth: true
+                          spacing: 1
+
+                          NativeText {
+                            Layout.fillWidth: true
+                            text: "Wallpaper colors"
+                            color: M3.surfaceOn
+                            font.family: root.fontFamily
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                          }
+
+                          NativeText {
+                            Layout.fillWidth: true
+                            text: "Follows the active wallpaper's dynamic theme"
+                            color: M3.surfaceVariantOn
+                            font.family: root.fontFamily
+                            font.pixelSize: 11
+                            elide: Text.ElideRight
+                          }
+                        }
+
+                        Row {
+                          Layout.alignment: Qt.AlignVCenter
+                          spacing: 6
+
+                          Repeater {
+                            model: OpenRgbState.wallpaperColors
+                            delegate: Rectangle {
+                              required property var modelData
+                              width: 14
+                              height: 14
+                              radius: M3.shapeFull
+                              color: modelData
+                              border.color: M3.outlineVariant
+                              border.width: 1 / root.dpr
+                            }
+                          }
+                        }
+                      }
+                    }
+
+                    Divider {}
+
+                    SliderRow {
+                      icon: "brightness"
+                      label: "Brightness"
+                      value: OpenRgbState.brightness / 100
+                      text: OpenRgbState.brightness + "%"
+                      onUserSet: v => OpenRgbState.setBrightness(v * 100)
+                      onReset: OpenRgbState.resetBrightness()
+                    }
+                  }
+
+                  SectionTitle { text: "DEVICE" }
+
+                  Group {
+                    InfoRow {
+                      label: "Device"
+                      value: OpenRgbState.available ? OpenRgbState.deviceName : "Not detected"
+                    }
+
+                    Divider { Layout.leftMargin: 18 }
+
+                    InfoRow {
+                      label: "LEDs"
+                      value: OpenRgbState.available ? String(OpenRgbState.ledCount) : "—"
+                    }
+
+                    Divider {
+                      Layout.leftMargin: 18
+                      visible: OpenRgbState.deviceCount > 1
+                    }
+
+                    ValueRow {
+                      visible: OpenRgbState.deviceCount > 1
+                      icon: "device-desktop"
+                      label: "Switch device"
+                      valueText: String(OpenRgbState.deviceIndex + 1) + " / " + String(OpenRgbState.deviceCount)
+                      active: root.selIdx === root.openRgbIndex("device")
+                      onActivated: {
+                        root.selIdx = root.openRgbIndex("device")
+                        OpenRgbState.cycleDevice()
+                      }
                     }
                   }
                 }

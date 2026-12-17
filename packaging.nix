@@ -46,7 +46,7 @@ let
         --argv0 sharkshell \
         --set SHARKSHELL_DAEMON 1 \
         --set LIBVA_MESSAGING_LEVEL 1 \
-        --prefix PATH : "${lib.makeBinPath [ pkgs.imagemagick pkgs.ffmpeg-headless pkgs.networkmanager pkgs.cliphist pkgs.coreutils pkgs.xdg-utils pkgs.xclip pkgs.iproute2 sharkshelld ]}" \
+        --prefix PATH : "${lib.makeBinPath [ pkgs.imagemagick pkgs.ffmpeg-headless pkgs.networkmanager pkgs.cliphist pkgs.coreutils pkgs.xdg-utils pkgs.xclip pkgs.iproute2 pkgs.openrgb sharkshelld ]}" \
         --prefix XDG_DATA_DIRS : "$out/share" \
         --prefix QT_PLUGIN_PATH : "${pkgs.qt6.qtbase}/${pkgs.qt6.qtbase.qtPluginPrefix}" \
         --prefix QT_PLUGIN_PATH : "${pkgs.qt6Packages.qtdeclarative}/${pkgs.qt6.qtbase.qtPluginPrefix}" \
@@ -71,7 +71,7 @@ let
       rm -f "$out/bin/sharkshell"
       makeWrapper ${sharkshelld}/bin/sharkshelld "$out/bin/sharkshell" \
         --argv0 sharkshell \
-        --prefix PATH : "$out/libexec:$out/bin:${lib.makeBinPath [ pkgs.networkmanager pkgs.imagemagick pkgs.ffmpeg-headless pkgs.xclip pkgs.iproute2 ]}"
+        --prefix PATH : "$out/libexec:$out/bin:${lib.makeBinPath [ pkgs.networkmanager pkgs.imagemagick pkgs.ffmpeg-headless pkgs.xclip pkgs.iproute2 pkgs.openrgb ]}"
       rm -f "$out/bin/sharkshellctl"
       cp ${sharkshelld}/bin/sharkshellctl "$out/bin/sharkshellctl"
       for n in ${pkgs.lib.concatStringsSep " " ipcNames}; do
