@@ -16,7 +16,7 @@ Item {
   readonly property bool settingsOpen: SettingsState.open && (!SettingsState.screen || SettingsState.screen === root.targetScreen)
   readonly property bool open: root.clockOpen || root.settingsOpen
   readonly property real settingsHeight: settingsLoader.item && settingsLoader.item.desiredHeight
-    ? settingsLoader.item.desiredHeight : 424
+    ? settingsLoader.item.desiredHeight : 570
   readonly property real cardHeight: root.mode === 2 ? root.settingsHeight : 424
   readonly property Item blurItem: cardBlur
 

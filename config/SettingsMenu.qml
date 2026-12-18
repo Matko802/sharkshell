@@ -28,12 +28,7 @@ Item {
 
   readonly property int navWidth: 208
   readonly property int pagePadding: 20
-  readonly property real maxCardHeight: Math.max(424, Math.min(680, (Window.window ? Window.window.height : 900) - 80))
-  readonly property real desiredHeight: {
-    const page = swipeRow.children[root.activeTab]
-    const content = page && page.naturalHeight ? page.naturalHeight : 0
-    return Math.max(424, Math.min(root.maxCardHeight, 64 + 10 + content))
-  }
+  readonly property real desiredHeight: Math.max(424, Math.min(570, (Window.window ? Window.window.height : 900) - 80))
 
   readonly property var tabs: [
     { name: "Appearance", glyph: "wallpaper", key: "appearance" },
@@ -1594,7 +1589,6 @@ Item {
     id: page
 
     property real viewHeight: 0
-    readonly property real naturalHeight: pageCol.implicitHeight
 
     default property alias contentData: pageCol.data
 
