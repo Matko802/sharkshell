@@ -116,7 +116,7 @@ Scope {
       return
     if (root.navDir !== "")
       return
-    if (foldersProc.running || thumbProc.running)
+    if (root.listing)
       return
     root.rootDir = root.resolveImageDirs()
     root.selectedImage = WallpaperState.path
@@ -233,12 +233,8 @@ Scope {
     root.navDir = dir
     root.folderArray = []
     root.imageArray = []
-    foldersProc.requestDir = dir
-    thumbProc.requestDir = dir
-    foldersProc.output = ""
-    thumbProc.output = ""
-    foldersProc.running = true
-    thumbProc.running = true
+    root.listing = true
+    Daemon.send({ op: "wallpaper.list", dir: dir })
   }
 
   function navigate(dir) {
@@ -377,94 +373,19 @@ Scope {
     panel.forceActiveFocus()
   }
 
-  readonly property bool loadingDirs: foldersProc.running || thumbProc.running
+  property bool listing: false
+  readonly property bool loadingDirs: root.listing
 
-  Process {
-    id: foldersProc
-    property string requestDir: ""
-    property string output: ""
-    command: ["bash", "-c",
-      "dir=" + Util.shellQuote(root.navDir) + ";"
-      + " [[ -d \"$dir\" ]] || exit 0;"
-      + " find -L \"$dir\" -maxdepth 1 -mindepth 1 -type d -printf '%f\\n' 2>/dev/null | sort"]
-    stdout: SplitParser {
-      onRead: function(data) {
-        foldersProc.output += data + "\n"
-      }
-    }
-    onExited: {
-      if (foldersProc.requestDir !== root.navDir)
+  Connections {
+    target: Daemon
+    function onMessage(msg) {
+      if (!msg || msg.type !== "wallpapers")
         return
-      const entries = []
-      for (const row of foldersProc.output.split("\n")) {
-        if (!row || row.startsWith("."))
-          continue
-        const full = root.navDir + (root.navDir.endsWith("/") ? "" : "/") + row
-        entries.push({ name: row, fullPath: full })
-      }
-      entries.sort((a, b) => a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1)
-      root.folderArray = entries
-    }
-  }
-
-  Process {
-    id: thumbProc
-    property string requestDir: ""
-    property string output: ""
-    command: ["bash", "-c",
-      "cache_dir=\"$HOME/.cache/quickshell/image-selector\"; mkdir -p \"$cache_dir\";"
-      + " dir=" + Util.shellQuote(root.navDir) + "; [[ -d \"$dir\" ]] || exit 0;"
-      + " find -L \"$dir\" -maxdepth 1 -type f"
-      + " \\( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.bmp' -o -iname '*.webp'"
-      + " -o -iname '*.gif' -o -iname '*.apng'"
-      + " -o -iname '*.mp4' -o -iname '*.m4v' -o -iname '*.mkv' -o -iname '*.webm' -o -iname '*.mov' -o -iname '*.avi'"
-      + " -o -iname '*.ogv' -o -iname '*.mpg' -o -iname '*.mpeg' -o -iname '*.m2ts' -o -iname '*.mts' -o -iname '*.ts'"
-      + " -o -iname '*.3gp' -o -iname '*.3g2' -o -iname '*.flv' -o -iname '*.wmv' -o -iname '*.asf' -o -iname '*.vob' -o -iname '*.divx'"
-      + " -o -iname '*.f4v' -o -iname '*.rm' -o -iname '*.rmvb' -o -iname '*.mxf' -o -iname '*.m2v' -o -iname '*.m1v' \\) -print0"
-      + " | sort -z | while IFS= read -r -d '' image; do"
-      + " lower=${image,,};"
-      + " case \"$lower\" in"
-      + " *.mp4|*.m4v|*.mkv|*.webm|*.mov|*.avi|*.ogv|*.mpg|*.mpeg|*.m2ts|*.mts|*.ts|*.3gp|*.3g2|*.flv|*.wmv|*.asf|*.vob|*.divx|*.f4v|*.rm|*.rmvb|*.mxf|*.m2v|*.m1v|*.apng) kind=video ;;"
-      + " *.gif) kind=animated ;;"
-      + " *) kind=image ;;"
-      + " esac;"
-      + " hash=$(md5sum \"$image\" | cut -d ' ' -f 1); thumb=\"$cache_dir/$hash.jpg\";"
-      + " if [[ ! -f $thumb ]]; then"
-      + " if [[ \"$kind\" == \"video\" ]]; then"
-      + " tmp=\"$cache_dir/.$hash.tmp.$$.jpg\"; rm -f \"$tmp\";"
-      + " ffmpeg -v error -y -ss 1 -i \"$image\" -frames:v 1 -vf \"scale=768:475:force_original_aspect_ratio=increase,crop=768:475\" \"$tmp\" 2>/dev/null"
-      + " || ffmpeg -v error -y -i \"$image\" -frames:v 1 -vf \"scale=768:475:force_original_aspect_ratio=increase,crop=768:475\" \"$tmp\" 2>/dev/null"
-      + " || true;"
-      + " if [[ -s \"$tmp\" ]]; then mv -f \"$tmp\" \"$thumb\"; else rm -f \"$tmp\"; thumb=$image; fi;"
-      + " else"
-      + " magick \"$image\"[0] -auto-orient -thumbnail '768x475^' -gravity center -extent 768x475 \"$thumb\" 2>/dev/null || thumb=$image;"
-      + " fi;"
-      + " fi; printf '%s\\t%s\\t%s\\n' \"$image\" \"$thumb\" \"$kind\"; done"]
-    stdout: SplitParser {
-      onRead: function(data) {
-        thumbProc.output += data + "\n"
-      }
-    }
-    onExited: {
-      if (thumbProc.requestDir !== root.navDir)
+      if (msg.dir !== root.navDir)
         return
-      const rows = thumbProc.output
-      const newImages = []
-      const seen = {}
-      for (const row of rows.split("\n")) {
-        if (!row)
-          continue
-        const columns = row.split("\t")
-        const path = columns[0]
-        if (!path)
-          continue
-        const fileName = path.split("/").pop()
-        if (seen[fileName])
-          continue
-        seen[fileName] = true
-        newImages.push({ filePath: path, fileName: fileName, thumbnailPath: columns[1] || path, kind: columns[2] || "image" })
-      }
-      root.imageArray = newImages
+      root.folderArray = Array.isArray(msg.folders) ? msg.folders : []
+      root.imageArray = Array.isArray(msg.images) ? msg.images : []
+      root.listing = false
     }
   }
 

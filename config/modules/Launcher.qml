@@ -22,6 +22,7 @@ Scope {
   readonly property color matchColor: M3.primary
 
   property var pinnedIds: []
+  property var results: []
   property int holdIdx: -1
   property real holdProgress: 0
   property bool holdFired: false
@@ -30,6 +31,8 @@ Scope {
   property double holdStartMs: 0
   readonly property int pinHoldMsKbd: 1000
   readonly property int pinHoldMsMouse: 800
+  property string pendingHoldId: ""
+  property bool closePending: false
 
   function entryId(e) {
     if (!e)
@@ -44,7 +47,7 @@ Scope {
     return root.pinnedIds.indexOf(root.entryId(entry)) >= 0
   }
   function savePinned() {
-    pinFile.setText(JSON.stringify(root.pinnedIds))
+    Daemon.send({ op: "launcher.setPinned", ids: root.pinnedIds })
   }
   function togglePinAt(i) {
     const entry = root.results[i]
@@ -60,7 +63,7 @@ Scope {
     else
       arr.push(id)
     root.pinnedIds = arr
-    root.savePinned()
+    Daemon.send({ op: "launcher.togglePin", id: id })
     return at < 0
   }
   function startHold(idx, source, duration) {
@@ -100,14 +103,8 @@ Scope {
       const id = root.entryId(root.results[root.holdIdx])
       root.holdFired = true
       root.holdProgress = 1
+      root.pendingHoldId = id
       root.togglePinAt(root.holdIdx)
-      for (let i = 0; i < root.results.length; i++) {
-        if (root.entryId(root.results[i]) === id) {
-          root.holdIdx = i
-          root.selIdx = i
-          break
-        }
-      }
     }
   }
   Timer {
@@ -121,88 +118,18 @@ Scope {
     }
   }
 
-  FileView {
-    id: pinFile
-    path: Quickshell.env("HOME") + "/.cache/sharkshell/launcher-pinned.json"
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      try {
-        const v = JSON.parse(text())
-        if (Array.isArray(v))
-          root.pinnedIds = v.filter(x => typeof x === "string")
-        else
-          root.pinnedIds = []
-      } catch (e) {
-        root.pinnedIds = []
-      }
-    }
-    onFileChanged: reload()
-  }
-  Process {
-    id: pinMkdir
-    running: true
-    command: ["bash", "-c", "mkdir -p \"$HOME/.cache/sharkshell\""]
-  }
-
-  property var terminalCmd: ["kitty", "-e"]
-
-  Connections {
-    target: DefaultApps
-    function onTerminalCmdChanged() {
-      if (DefaultApps.hasTerminalChoice && DefaultApps.terminalCmd.length > 0)
-        root.terminalCmd = DefaultApps.terminalCmd
-    }
-  }
-  property int termProbeIdx: 0
-  readonly property var termCandidates: [
-    { bin: "xdg-terminal-exec", cmd: ["xdg-terminal-exec"] },
-    { bin: "kitty", cmd: ["kitty", "-e"] },
-    { bin: "alacritty", cmd: ["alacritty", "-e"] },
-    { bin: "foot", cmd: ["foot"] },
-    { bin: "wezterm", cmd: ["wezterm", "start", "--"] },
-    { bin: "gnome-terminal", cmd: ["gnome-terminal", "--"] },
-    { bin: "konsole", cmd: ["konsole", "-e"] },
-    { bin: "xfce4-terminal", cmd: ["xfce4-terminal", "-e"] },
-    { bin: "tilix", cmd: ["tilix", "-e"] },
-    { bin: "xterm", cmd: ["xterm", "-e"] }
-  ]
-  Component.onCompleted: {
-    if (DefaultApps.hasTerminalChoice && DefaultApps.terminalCmd.length > 0) {
-      root.terminalCmd = DefaultApps.terminalCmd
-      return
-    }
-
-    const envTerm = Quickshell.env("TERMINAL")
-    if (envTerm && envTerm.length > 0) {
-      const t = envTerm.trim().split(/\s+/)[0]
-      if (t === "foot") root.terminalCmd = ["foot"]
-      else if (t === "wezterm") root.terminalCmd = ["wezterm", "start", "--"]
-      else if (t === "gnome-terminal") root.terminalCmd = ["gnome-terminal", "--"]
-      else if (t === "xdg-terminal-exec") root.terminalCmd = ["xdg-terminal-exec"]
-      else root.terminalCmd = [t, "-e"]
-      return
-    }
-    termProbe.running = true
-  }
-  Process {
-    id: termProbe
-    running: false
-    onExited: exitCode => {
-      const cand = root.termCandidates[root.termProbeIdx]
-      if (exitCode === 0 && cand) {
-        root.terminalCmd = cand.cmd
-        return
-      }
-      root.termProbeIdx += 1
-      if (root.termProbeIdx < root.termCandidates.length) {
-        termProbe.command = ["sh", "-c", "command -v " + root.termCandidates[root.termProbeIdx].bin + " >/dev/null"]
-        termProbe.running = true
-      }
-    }
-    Component.onCompleted: {
-      if (root.termCandidates.length > 0) {
-        termProbe.command = ["sh", "-c", "command -v " + root.termCandidates[0].bin + " >/dev/null"]
+  function applySnapshot(msg) {
+    const pending = root.pendingHoldId
+    root.pinnedIds = Array.isArray(msg.pinnedIds) ? msg.pinnedIds : []
+    root.results = Array.isArray(msg.results) ? msg.results : []
+    if (pending !== "") {
+      root.pendingHoldId = ""
+      for (let i = 0; i < root.results.length; i++) {
+        if (root.entryId(root.results[i]) === pending) {
+          root.holdIdx = i
+          root.selIdx = i
+          break
+        }
       }
     }
   }
@@ -213,11 +140,18 @@ Scope {
     onTriggered: root.filterQuery = root.query
   }
 
-  Process {
-    id: cmdRunner
+  onFilterQueryChanged: Daemon.send({ op: "launcher.search", query: root.filterQuery })
+
+  Connections {
+    target: Daemon
+    function onMessage(msg) {
+      if (!msg || msg.type !== "launcher")
+        return
+      root.applySnapshot(msg)
+    }
   }
 
-  property bool closePending: false
+  Component.onCompleted: Daemon.send({ op: "launcher.search", query: root.query })
 
   function requestClose() {
     if (!root.open || root.closePending)
@@ -262,6 +196,7 @@ Scope {
     root.hoverIdx = -1
     root.cancelHold()
     root.open = true
+    Daemon.send({ op: "launcher.search", query: "" })
   }
 
   function launch(i) {
@@ -269,27 +204,14 @@ Scope {
     if (!entry)
       return
     root.forceClose()
-    if (entry.runInTerminal) {
-      if (entry.command && entry.command.length > 0) {
-        Quickshell.execDetached(root.terminalCmd.concat(entry.command))
-      } else {
-        let exec = entry.execString ?? ""
-        exec = exec.replace(/%[fFuUickdDnNvm]/g, "").trim()
-        if (exec === "") exec = entry.execString
-        Quickshell.execDetached(root.terminalCmd.concat(["sh", "-c", exec]))
-      }
-    } else {
-      entry.execute()
-    }
+    Daemon.send({ op: "launcher.launch", id: root.entryId(entry) })
   }
   function runCommand() {
     const cmd = root.query.trim()
     if (cmd === "")
       return
     root.forceClose()
-    cmdRunner.running = false
-    cmdRunner.command = ["setsid", "-f", "sh", "-c", cmd]
-    cmdRunner.running = true
+    Daemon.send({ op: "launcher.run", command: cmd })
   }
   function esc(s) {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
@@ -301,142 +223,18 @@ Scope {
     return name.length > root.maxNameChars ? name.slice(0, root.maxNameChars - 1) + "\u2026" : name
   }
 
-  function isBoundaryChar(c) {
-    return c === "" || c === " " || c === "-" || c === "_" || c === "." || c === "/" || c === ":" || c === "&" || c === "+" || c === "(" || c === "[" || c === "{"
-  }
-
-  function searchTokens(q) {
-    return q.trim().split(/\s+/).filter(t => t.length > 0)
-  }
-
-  function matchToken(q, t) {
-    const m = q.length
-    if (m === 0)
-      return null
-    const n = t.length
-    if (n < m)
-      return null
-    const at = t.indexOf(q)
-    if (at >= 0) {
-      const positions = []
-      for (let i = 0; i < m; i++)
-        positions.push(at + i)
-      if (n === m)
-        return { score: 100000, positions: positions }
-      return { score: 800 + m * 8 - at * 0.5 - (n - m) * 0.3 + (at === 0 ? 200 : isBoundaryChar(t.charAt(at - 1)) ? 160 : 0), positions: positions }
-    }
-    const wordStarts = []
-    for (let i = 0; i < n; i++) {
-      if (i === 0 || isBoundaryChar(t.charAt(i - 1))) {
-        if (!isBoundaryChar(t.charAt(i)))
-          wordStarts.push(i)
-      }
-    }
-    let initials = ""
-    for (let i = 0; i < wordStarts.length; i++)
-      initials += t.charAt(wordStarts[i])
-    const ia = initials.length > 0 ? initials.indexOf(q) : -1
-    if (ia >= 0)
-      return { score: 600 + m * 8 + (ia === 0 ? 120 : 60), positions: wordStarts.slice(ia, ia + m) }
-    let qi = 0
-    let prev = -2
-    let start = -1
-    let s = 0
-    const positions = []
-    for (let i = 0; i < n && qi < m; i++) {
-      if (t.charCodeAt(i) !== q.charCodeAt(qi))
-        continue
-      if (start < 0)
-        start = i
-      s += 6
-      if (i === prev + 1)
-        s += 8
-      if (i === 0 || isBoundaryChar(t.charAt(i - 1)))
-        s += 18
-      positions.push(i)
-      prev = i
-      qi++
-    }
-    if (qi < m)
-      return null
-    const span = positions[positions.length - 1] - start + 1
-    s -= (span - m) * 2
-    s -= (n - span) * 0.5
-    if (s < 60)
-      return null
-    return { score: s, positions: positions }
-  }
-
-  function scoreEntry(e, tokens) {
-    const name = (e.name ?? e.id ?? "").toLowerCase()
-    const gen = (e.genericName ?? "").toLowerCase()
-    const com = (e.comment ?? "").toLowerCase()
-    const ids = ((e.id ?? "") + " " + (e.execString ?? "")).toLowerCase()
-    const kw = Array.isArray(e.keywords) ? e.keywords : []
-    let total = 0
-    const positions = []
-    let nameHits = 0
-    for (let i = 0; i < tokens.length; i++) {
-      const tk = tokens[i]
-      const rn = matchToken(tk, name)
-      let best = rn ? rn.score : -1
-      for (let k = 0; k < kw.length; k++) {
-        const rk = matchToken(tk, String(kw[k]).toLowerCase())
-        if (rk && rk.score * 0.7 > best) {
-          best = rk.score * 0.7
-        }
-      }
-      const rg = gen.length > 0 ? matchToken(tk, gen) : null
-      if (rg && rg.score * 0.65 > best) {
-        best = rg.score * 0.65
-      }
-      const ri = ids.length > 0 ? matchToken(tk, ids) : null
-      if (ri && ri.score * 0.45 > best) {
-        best = ri.score * 0.45
-      }
-      const rc = com.length > 0 ? matchToken(tk, com) : null
-      if (rc && rc.score * 0.3 > best) {
-        best = rc.score * 0.3
-      }
-      if (best < 0)
-        return { score: -1, positions: [] }
-      total += best
-      if (rn) {
-        for (let p = 0; p < rn.positions.length; p++)
-          positions.push(rn.positions[p])
-      }
-      if (rn && best === rn.score)
-        nameHits++
-    }
-    if (nameHits === tokens.length && tokens.length > 1)
-      total += 150
-    return { score: total, positions: positions }
-  }
-
-  function matchPositionsFor(tokens, rawName) {
-    const nameLower = rawName.toLowerCase()
-    const positions = []
-    for (let i = 0; i < tokens.length; i++) {
-      const r = matchToken(tokens[i], nameLower)
-      if (r) {
-        for (let p = 0; p < r.positions.length; p++) {
-          if (r.positions[p] < rawName.length)
-            positions.push(r.positions[p])
-        }
-      }
-    }
-    return positions
-  }
-
   function hl(entry, selected) {
     const rawName = entry ? (entry.name || entry.id || "") : ""
     const name = root.fit(rawName)
-    const tokens = root.searchTokens(root.query.toLowerCase())
-    if (tokens.length === 0)
-      return esc(name)
-    const positions = root.matchPositionsFor(tokens, rawName)
+    const rawPositions = entry && Array.isArray(entry.positions) ? entry.positions : []
+    const positions = []
+    for (let i = 0; i < rawPositions.length; i++) {
+      const p = rawPositions[i]
+      if (p >= 0 && p < name.length)
+        positions.push(p)
+    }
     if (positions.length === 0)
-      return esc(name)
+      return root.esc(name)
     positions.sort((a, b) => a - b)
     const ranges = []
     for (let i = 0; i < positions.length; i++) {
@@ -466,54 +264,6 @@ Scope {
     }
   }
 
-  readonly property var sortedApps: {
-    const pins = root.pinnedIds
-    const all = DesktopEntries.applications.values.filter(e => !e.noDisplay)
-    const alpha = all.slice().sort((a, b) => a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1)
-    if (!pins || pins.length === 0)
-      return alpha
-    const byId = {}
-    for (let i = 0; i < alpha.length; i++) {
-      const id = root.entryId(alpha[i])
-      if (!(id in byId))
-        byId[id] = alpha[i]
-    }
-    const out = []
-    const seen = {}
-    for (let p = 0; p < pins.length; p++) {
-      const e = byId[pins[p]]
-      if (e && !seen[pins[p]]) {
-        out.push(e)
-        seen[pins[p]] = true
-      }
-    }
-    for (let i = 0; i < alpha.length; i++) {
-      const id = root.entryId(alpha[i])
-      if (!seen[id])
-        out.push(alpha[i])
-    }
-    return out
-  }
-
-  readonly property var results: {
-    const q = root.filterQuery.toLowerCase()
-    const tokens = root.searchTokens(q)
-    if (tokens.length === 0)
-      return root.sortedApps
-    const apps = root.sortedApps
-    const scored = []
-    for (let i = 0; i < apps.length; i++) {
-      const r = root.scoreEntry(apps[i], tokens)
-      if (r.score >= 0)
-        scored.push({ entry: apps[i], score: r.score, order: i })
-    }
-    scored.sort((a, b) => b.score - a.score || a.order - b.order)
-    const out = []
-    for (let j = 0; j < scored.length && j < 200; j++)
-      out.push(scored[j].entry)
-    return out
-  }
-
   onQueryChanged: {
     root.cancelHold()
     root.selIdx = 0
@@ -525,7 +275,7 @@ Scope {
       root.selIdx = Math.max(0, root.results.length - 1)
     if (root.hoverIdx >= root.results.length)
       root.hoverIdx = -1
-    if (root.holdIdx >= root.results.length)
+    if (root.holdIdx >= root.results.length && root.pendingHoldId === "")
       root.cancelHold()
   }
   onSelIdxChanged: {

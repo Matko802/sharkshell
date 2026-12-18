@@ -16,13 +16,51 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-type Clients = Arc<Mutex<Vec<UnixStream>>>;
+mod apps;
+mod colors;
+mod idle;
+mod look;
+mod media;
+
+pub type Clients = Arc<Mutex<Vec<UnixStream>>>;
 
 #[derive(Default)]
-struct SharedState {
-    desktop: Option<Value>,
-    stats: Option<Value>,
-    net: Option<Value>,
+pub struct SharedState {
+    snapshots: HashMap<String, Value>,
+}
+
+#[derive(Clone)]
+pub struct Ctx {
+    pub clients: Clients,
+    pub state: Arc<Mutex<SharedState>>,
+}
+
+impl Ctx {
+    pub fn broadcast(&self, msg: &Value) {
+        broadcast(&self.clients, msg);
+    }
+
+    pub fn publish(&self, msg: Value) {
+        if let Some(kind) = msg.get("type").and_then(Value::as_str) {
+            if !matches!(kind, "activity" | "niri" | "niri_status" | "snapshot") {
+                self.state
+                    .lock()
+                    .unwrap()
+                    .snapshots
+                    .insert(kind.to_string(), msg.clone());
+            }
+        }
+        broadcast(&self.clients, &msg);
+    }
+}
+
+#[derive(Clone)]
+pub struct Routes {
+    idle: mpsc::Sender<Value>,
+    look: mpsc::Sender<Value>,
+    net: mpsc::Sender<Value>,
+    media: mpsc::Sender<Value>,
+    apps: mpsc::Sender<Value>,
 }
 
 struct Job {
@@ -363,29 +401,60 @@ fn serve(child: Option<Child>) -> ! {
             std::process::exit(1);
         }
     };
+    let ctx = Ctx {
+        clients: clients.clone(),
+        state: state.clone(),
+    };
+
+    let (idle_tx, idle_rx) = mpsc::channel::<Value>();
+    let (look_tx, look_rx) = mpsc::channel::<Value>();
+    let (net_tx, net_rx) = mpsc::channel::<Value>();
+    let (media_tx, media_rx) = mpsc::channel::<Value>();
+    let (apps_tx, apps_rx) = mpsc::channel::<Value>();
+    let routes = Routes {
+        idle: idle_tx.clone(),
+        look: look_tx,
+        net: net_tx,
+        media: media_tx,
+        apps: apps_tx,
+    };
 
     {
-        let clients = clients.clone();
-        thread::spawn(move || niri_loop(clients));
+        let ctx = ctx.clone();
+        thread::spawn(move || niri_loop(ctx));
     }
     {
-        let clients = clients.clone();
-        let state = state.clone();
-        thread::spawn(move || desktop_loop(clients, state));
+        let ctx = ctx.clone();
+        thread::spawn(move || desktop_loop(ctx));
     }
     {
-        let clients = clients.clone();
-        let state = state.clone();
-        thread::spawn(move || stats_loop(clients, state));
+        let ctx = ctx.clone();
+        thread::spawn(move || stats_loop(ctx));
     }
     {
-        let clients = clients.clone();
-        let state = state.clone();
-        thread::spawn(move || net_loop(clients, state));
+        let ctx = ctx.clone();
+        thread::spawn(move || net_loop(ctx, net_rx));
     }
     {
-        let clients = clients.clone();
-        thread::spawn(move || input_loop(clients));
+        let ctx = ctx.clone();
+        let idle_tx = idle_tx.clone();
+        thread::spawn(move || input_loop(ctx, idle_tx));
+    }
+    {
+        let ctx = ctx.clone();
+        thread::spawn(move || idle::run(ctx, idle_rx));
+    }
+    {
+        let ctx = ctx.clone();
+        thread::spawn(move || look::run(ctx, look_rx));
+    }
+    {
+        let ctx = ctx.clone();
+        thread::spawn(move || media::run(ctx, media_rx));
+    }
+    {
+        let ctx = ctx.clone();
+        thread::spawn(move || apps::run(ctx, apps_rx));
     }
 
     if let Some(mut child) = child {
@@ -406,19 +475,39 @@ fn serve(child: Option<Child>) -> ! {
                 let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
                 {
                     let state = state.lock().unwrap();
-                    if let Some(message) = &state.desktop {
-                        write_message(&mut stream, message);
-                    }
-                    if let Some(message) = &state.stats {
-                        write_message(&mut stream, message);
-                    }
-                    if let Some(message) = &state.net {
+                    let mut messages: Vec<&Value> = state.snapshots.values().collect();
+                    messages.sort_by_key(|msg| {
+                        msg.get("type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string()
+                    });
+                    for message in messages {
                         write_message(&mut stream, message);
                     }
                 }
+                if let Ok(reader_stream) = stream.try_clone() {
+                    let ctx = ctx.clone();
+                    let routes = routes.clone();
+                    thread::spawn(move || {
+                        let mut reader = BufReader::new(reader_stream);
+                        let mut line = String::new();
+                        loop {
+                            line.clear();
+                            match reader.read_line(&mut line) {
+                                Ok(0) | Err(_) => break,
+                                Ok(_) => {
+                                    if let Ok(message) = serde_json::from_str::<Value>(&line) {
+                                        handle_command(&ctx, &routes, message);
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
                 clients.lock().unwrap().push(stream);
-                let clients = clients.clone();
-                thread::spawn(move || refresh_snapshot(&clients));
+                let ctx = ctx.clone();
+                thread::spawn(move || refresh_snapshot(&ctx));
             }
             Err(err) => {
                 eprintln!("sharkshelld: accept failed: {}", err);
@@ -428,6 +517,48 @@ fn serve(child: Option<Child>) -> ! {
     }
 
     std::process::exit(0);
+}
+
+fn route(routes: &Routes, op: &str) -> Option<mpsc::Sender<Value>> {
+    if op.starts_with("idle.") {
+        return Some(routes.idle.clone());
+    }
+    if op.starts_with("look.")
+        || op.starts_with("theme.")
+        || op.starts_with("transparency.")
+        || op.starts_with("blur.")
+        || op.starts_with("corner.")
+        || op.starts_with("rgb.")
+        || op.starts_with("apptheme.")
+    {
+        return Some(routes.look.clone());
+    }
+    if op.starts_with("net.") {
+        return Some(routes.net.clone());
+    }
+    if op.starts_with("clipboard.") || op.starts_with("wallpaper.") {
+        return Some(routes.media.clone());
+    }
+    if op.starts_with("apps.") || op.starts_with("launcher.") {
+        return Some(routes.apps.clone());
+    }
+    None
+}
+
+fn handle_command(ctx: &Ctx, routes: &Routes, message: Value) {
+    let op = message
+        .get("op")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if op.is_empty() {
+        return;
+    }
+    if let Some(sender) = route(routes, &op) {
+        let _ = sender.send(message);
+        return;
+    }
+    ctx.broadcast(&json!({"type": "error", "op": op}));
 }
 
 fn start_daemon() -> Option<(UnixListener, Clients, Arc<Mutex<SharedState>>)> {
@@ -511,15 +642,15 @@ fn write_message(stream: &mut UnixStream, msg: &Value) {
     let _ = stream.write_all(line.as_bytes());
 }
 
-fn niri_loop(clients: Clients) {
+fn niri_loop(ctx: Ctx) {
     loop {
-        let _ = niri_session(&clients);
-        broadcast(&clients, &json!({"type": "niri_status", "connected": false}));
+        let _ = niri_session(&ctx);
+        ctx.broadcast(&json!({"type": "niri_status", "connected": false}));
         thread::sleep(Duration::from_secs(2));
     }
 }
 
-fn niri_socket() -> Option<PathBuf> {
+pub fn niri_socket() -> Option<PathBuf> {
     if let Ok(path) = env::var("NIRI_SOCKET") {
         if !path.is_empty() {
             return Some(PathBuf::from(path));
@@ -544,7 +675,7 @@ fn niri_socket() -> Option<PathBuf> {
     newest.map(|(_, path)| path)
 }
 
-fn niri_session(clients: &Clients) -> io::Result<()> {
+fn niri_session(ctx: &Ctx) -> io::Result<()> {
     let path = niri_socket()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "niri socket is not available"))?;
     let stream = UnixStream::connect(path)?;
@@ -558,8 +689,8 @@ fn niri_session(clients: &Clients) -> io::Result<()> {
         return Ok(());
     }
 
-    broadcast(clients, &json!({"type": "niri_status", "connected": true}));
-    refresh_snapshot(clients);
+    ctx.broadcast(&json!({"type": "niri_status", "connected": true}));
+    refresh_snapshot(ctx);
 
     loop {
         line.clear();
@@ -571,14 +702,14 @@ fn niri_session(clients: &Clients) -> io::Result<()> {
             continue;
         }
         if let Ok(event) = serde_json::from_str::<Value>(trimmed) {
-            broadcast(clients, &json!({"type": "niri", "event": event}));
+            ctx.broadcast(&json!({"type": "niri", "event": event}));
         }
     }
 }
 
-fn refresh_snapshot(clients: &Clients) {
+fn refresh_snapshot(ctx: &Ctx) {
     if let Some(snapshot) = niri_snapshot() {
-        broadcast(clients, &snapshot);
+        ctx.broadcast(&snapshot);
     }
 }
 
@@ -628,17 +759,11 @@ fn niri_request(
     serde_json::from_str::<Value>(&line).ok()
 }
 
-fn publish_desktop(
-    clients: &Clients,
-    state: &Arc<Mutex<SharedState>>,
-    entries: Vec<Value>,
-) {
-    let message = json!({"type": "desktop", "entries": entries});
-    state.lock().unwrap().desktop = Some(message.clone());
-    broadcast(clients, &message);
+fn publish_desktop(ctx: &Ctx, entries: Vec<Value>) {
+    ctx.publish(json!({"type": "desktop", "entries": entries}));
 }
 
-fn desktop_loop(clients: Clients, state: Arc<Mutex<SharedState>>) {
+fn desktop_loop(ctx: Ctx) {
     let dir = env::var("SHARKSHELL_DESKTOP_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| home().join("Plocha"));
@@ -670,7 +795,7 @@ fn desktop_loop(clients: Clients, state: Arc<Mutex<SharedState>>) {
         };
 
         let entries = scan_desktop(&dir, &cache, &inflight, &failed, &tx);
-        publish_desktop(&clients, &state, entries);
+        publish_desktop(&ctx, entries);
 
         loop {
             let mut fds = [
@@ -716,7 +841,7 @@ fn desktop_loop(clients: Clients, state: Arc<Mutex<SharedState>>) {
             if rescan {
                 thread::sleep(Duration::from_millis(250));
                 let entries = scan_desktop(&dir, &cache, &inflight, &failed, &tx);
-                publish_desktop(&clients, &state, entries);
+                publish_desktop(&ctx, entries);
             }
         }
 
@@ -727,11 +852,11 @@ fn desktop_loop(clients: Clients, state: Arc<Mutex<SharedState>>) {
     }
 }
 
-fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     env::var("HOME").map(PathBuf::from).unwrap_or_default()
 }
 
-fn cache_dir() -> PathBuf {
+pub fn cache_dir() -> PathBuf {
     env::var("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| home().join(".cache"))
@@ -1011,7 +1136,7 @@ fn thumb_key(path: &Path, mtime: f64, size: u64) -> String {
     format!("{:016x}", hash)
 }
 
-fn stats_loop(clients: Clients, state: Arc<Mutex<SharedState>>) {
+fn stats_loop(ctx: Ctx) {
     let mut previous: Option<(u64, u64)> = None;
     loop {
         let (total, idle) = read_cpu();
@@ -1048,164 +1173,499 @@ fn stats_loop(clients: Clients, state: Arc<Mutex<SharedState>>) {
             "backlight_value": backlight_value,
             "backlight_max": backlight_max,
         });
-        state.lock().unwrap().stats = Some(message.clone());
-        broadcast(&clients, &message);
+        ctx.publish(message);
 
         thread::sleep(Duration::from_secs(2));
     }
 }
 
-fn net_loop(clients: Clients, state: Arc<Mutex<SharedState>>) {
-    let mut previous: Option<(u64, u64)> = None;
-    let mut last = String::new();
-    let mut ssid = String::new();
-    let mut cycle = 0u32;
-
-    loop {
-        let mut kind = "off";
-        let mut wireless = false;
-        let mut wifi: Option<String> = None;
-        let mut iface = String::new();
-        let mut eth = Vec::new();
-
-        let mut radio = "enabled";
-        if let Ok(entries) = fs::read_dir("/sys/class/rfkill") {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if read_text(path.join("type")).trim() != "wlan" {
-                    continue;
+fn nmcli(args: &[&str]) -> (bool, String) {
+    match Command::new("nmcli").args(args).output() {
+        Ok(output) => {
+            let mut text = String::from_utf8_lossy(&output.stdout).to_string();
+            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            if !err.is_empty() {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
                 }
-                if read_text(path.join("soft")).trim() == "1"
-                    || read_text(path.join("hard")).trim() == "1"
-                {
-                    radio = "disabled";
-                }
+                text.push_str(&err);
+            }
+            (output.status.success(), text)
+        }
+        Err(err) => (false, err.to_string()),
+    }
+}
+
+fn parse_wifi_networks(text: &str) -> Vec<Value> {
+    let mut seen: HashMap<String, (i64, bool, bool)> = HashMap::new();
+    let mut order = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split(':').collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let in_use = parts[0] == "*";
+        let signal = parts[1].parse::<i64>().unwrap_or(0);
+        let secure = !parts[2].trim().is_empty();
+        let name = parts[3..].join(":");
+        if name.is_empty() {
+            continue;
+        }
+        if let Some(entry) = seen.get_mut(&name) {
+            if signal > entry.0 {
+                entry.0 = signal;
+            }
+            entry.1 = entry.1 || secure;
+            entry.2 = entry.2 || in_use;
+        } else {
+            order.push(name.clone());
+            seen.insert(name, (signal, secure, in_use));
+        }
+    }
+    let mut list: Vec<Value> = order
+        .into_iter()
+        .filter_map(|name| {
+            let (sig, secure, active) = seen.get(&name)?;
+            Some(json!({
+                "ssid": name,
+                "sig": sig,
+                "secure": secure,
+                "active": active,
+            }))
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        let aa = a.get("active").and_then(Value::as_bool).unwrap_or(false);
+        let ba = b.get("active").and_then(Value::as_bool).unwrap_or(false);
+        let asig = a.get("sig").and_then(Value::as_i64).unwrap_or(0);
+        let bsig = b.get("sig").and_then(Value::as_i64).unwrap_or(0);
+        ba.cmp(&aa).then(bsig.cmp(&asig))
+    });
+    list
+}
+
+fn parse_known_ssids(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_suffix(":802-11-wireless") {
+            out.push(rest.replace("\\:", ":"));
+        }
+    }
+    out
+}
+
+fn read_net_sysfs() -> Value {
+    let mut kind = "off";
+    let mut wireless = false;
+    let mut wifi: Option<String> = None;
+    let mut iface = String::new();
+    let mut eth = Vec::new();
+
+    let mut radio = "enabled";
+    if let Ok(entries) = fs::read_dir("/sys/class/rfkill") {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if read_text(path.join("type")).trim() != "wlan" {
+                continue;
+            }
+            if read_text(path.join("soft")).trim() == "1"
+                || read_text(path.join("hard")).trim() == "1"
+            {
+                radio = "disabled";
             }
         }
+    }
 
-        if let Ok(entries) = fs::read_dir("/sys/class/net") {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let name = entry.file_name().to_string_lossy().to_string();
-                let oper = read_text(path.join("operstate"));
-                let oper = oper.trim();
-                if path.join("wireless").is_dir() {
-                    wireless = true;
-                    if oper == "up" {
-                        wifi = Some(name.clone());
-                        if kind != "eth" {
-                            kind = "wifi";
-                            iface = name;
-                        }
+    if let Ok(entries) = fs::read_dir("/sys/class/net") {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let oper = read_text(path.join("operstate"));
+            let oper = oper.trim();
+            if path.join("wireless").is_dir() {
+                wireless = true;
+                if oper == "up" {
+                    wifi = Some(name.clone());
+                    if kind != "eth" {
+                        kind = "wifi";
+                        iface = name;
                     }
-                } else if path.join("device").exists() {
-                    let carrier = read_text(path.join("carrier"));
-                    let link_up = oper == "up" || carrier.trim() == "1";
-                    let mut connection = if link_up { "disconnected" } else { "unavailable" };
-                    if link_up {
-                        if let Ok(index) = read_text(path.join("ifindex")).trim().parse::<u32>() {
-                            let uuid = read_text(format!("/run/NetworkManager/devices/{}", index));
-                            for line in uuid.lines() {
-                                if let Some(value) = line.strip_prefix("connection-uuid=") {
-                                    if !value.is_empty() {
-                                        connection = "connected";
-                                    }
+                }
+            } else if path.join("device").exists() {
+                let carrier = read_text(path.join("carrier"));
+                let link_up = oper == "up" || carrier.trim() == "1";
+                let mut connection = if link_up { "disconnected" } else { "unavailable" };
+                if link_up {
+                    if let Ok(index) = read_text(path.join("ifindex")).trim().parse::<u32>() {
+                        let uuid = read_text(format!("/run/NetworkManager/devices/{}", index));
+                        for line in uuid.lines() {
+                            if let Some(value) = line.strip_prefix("connection-uuid=") {
+                                if !value.is_empty() {
+                                    connection = "connected";
                                 }
                             }
                         }
                     }
-                    if connection == "connected" {
-                        kind = "eth";
-                        iface = name.clone();
-                    }
-                    eth.push(json!({"name": name, "state": connection}));
                 }
+                if connection == "connected" {
+                    kind = "eth";
+                    iface = name.clone();
+                }
+                eth.push(json!({"name": name, "state": connection}));
             }
         }
+    }
 
-        let mut signal = 0i64;
-        if let Some(name) = &wifi {
-            let prefix = format!("{}:", name);
-            for line in read_text("/proc/net/wireless").lines() {
-                let mut fields = line.split_whitespace();
-                if fields.next() != Some(prefix.as_str()) {
-                    continue;
-                }
-                fields.next();
-                let quality = fields
-                    .next()
-                    .unwrap_or("0")
-                    .trim_end_matches('.')
-                    .parse::<f64>()
-                    .unwrap_or(0.0) as i64;
-                let quality = quality.clamp(0, 100);
-                signal = if quality <= 70 {
-                    quality * 100 / 70
-                } else {
-                    quality
-                };
-                break;
+    let mut signal = 0i64;
+    if let Some(name) = &wifi {
+        let prefix = format!("{}:", name);
+        for line in read_text("/proc/net/wireless").lines() {
+            let mut fields = line.split_whitespace();
+            if fields.next() != Some(prefix.as_str()) {
+                continue;
             }
+            fields.next();
+            let quality = fields
+                .next()
+                .unwrap_or("0")
+                .trim_end_matches('.')
+                .parse::<f64>()
+                .unwrap_or(0.0) as i64;
+            let quality = quality.clamp(0, 100);
+            signal = if quality <= 70 {
+                quality * 100 / 70
+            } else {
+                quality
+            };
+            break;
         }
+    }
 
-        if wifi.is_none() {
-            ssid.clear();
-        } else if cycle == 0 || ssid.is_empty() {
-            if let Some(name) = &wifi {
-                if let Ok(output) = Command::new("nmcli")
-                    .args(["-t", "-f", "GENERAL.CONNECTION", "device", "show", name])
-                    .output()
-                {
-                    for line in String::from_utf8_lossy(&output.stdout).lines() {
-                        if let Some(value) = line.strip_prefix("GENERAL.CONNECTION:") {
-                            ssid = value.to_string();
+    json!({
+        "kind": kind,
+        "sig": signal,
+        "radio": radio,
+        "wifi_present": wireless,
+        "iface": iface,
+        "wifi": wifi,
+        "eth": eth,
+    })
+}
+
+struct NetState {
+    previous: Option<(u64, u64)>,
+    last: String,
+    ssid: String,
+    active_ssid: String,
+    networks: Vec<Value>,
+    known_ssids: Vec<String>,
+    scanning: bool,
+    connecting: String,
+    last_error: String,
+    failed_ssid: String,
+    wifi_pending: String,
+    eth_pending: HashMap<String, bool>,
+    cycle: u32,
+    sysfs: Value,
+}
+
+fn net_refresh(st: &mut NetState) {
+    st.sysfs = read_net_sysfs();
+    if let Some(wifi) = st.sysfs.get("wifi").and_then(Value::as_str) {
+        if st.cycle == 0 || st.ssid.is_empty() {
+            let (ok, output) = nmcli(&["-t", "-f", "GENERAL.CONNECTION", "device", "show", wifi]);
+            if ok {
+                for line in output.lines() {
+                    if let Some(value) = line.strip_prefix("GENERAL.CONNECTION:") {
+                        if value != "--" {
+                            st.ssid = value.to_string();
                         }
                     }
                 }
             }
         }
-        cycle = (cycle + 1) % 5;
-
-        let mut rx = 0u64;
-        let mut tx = 0u64;
-        if !iface.is_empty() {
-            rx = read_text(format!("/sys/class/net/{}/statistics/rx_bytes", iface))
-                .trim()
-                .parse()
-                .unwrap_or(0);
-            tx = read_text(format!("/sys/class/net/{}/statistics/tx_bytes", iface))
-                .trim()
-                .parse()
-                .unwrap_or(0);
-        }
-        let (down, up) = match previous {
-            Some((previous_rx, previous_tx)) if rx >= previous_rx && tx >= previous_tx => {
-                ((rx - previous_rx) / 2, (tx - previous_tx) / 2)
-            }
-            _ => (0, 0),
+    } else {
+        st.ssid.clear();
+    }
+    if !st.active_ssid.is_empty() && st.active_ssid == st.ssid {
+        st.active_ssid = st.ssid.clone();
+    }
+    st.cycle = (st.cycle + 1) % 5;
+    let eth = st
+        .sysfs
+        .get("eth")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut remove = Vec::new();
+    for (device, on) in st.eth_pending.iter() {
+        let state = eth
+            .iter()
+            .find(|item| item.get("name").and_then(Value::as_str) == Some(device.as_str()))
+            .and_then(|item| item.get("state").and_then(Value::as_str))
+            .unwrap_or("");
+        let done = if *on {
+            state.starts_with("connected")
+        } else {
+            state == "disconnected" || state == "unavailable" || state == "unmanaged"
         };
-        previous = Some((rx, tx));
-
-        let message = json!({
-            "type": "net",
-            "kind": kind,
-            "sig": signal,
-            "ssid": ssid,
-            "radio": radio,
-            "wifi_present": wireless,
-            "iface": iface,
-            "down": down,
-            "up": up,
-            "eth": eth,
-        });
-        let key = message.to_string();
-        if key != last {
-            last = key;
-            state.lock().unwrap().net = Some(message.clone());
-            broadcast(&clients, &message);
+        if done {
+            remove.push(device.clone());
         }
+    }
+    for device in remove {
+        st.eth_pending.remove(&device);
+    }
+}
 
-        thread::sleep(Duration::from_secs(2));
+fn net_publish(ctx: &Ctx, st: &mut NetState) {
+    let iface = st.sysfs.get("iface").and_then(Value::as_str).unwrap_or("");
+    let mut rx_bytes = 0u64;
+    let mut tx_bytes = 0u64;
+    if !iface.is_empty() {
+        rx_bytes = read_text(format!("/sys/class/net/{}/statistics/rx_bytes", iface))
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        tx_bytes = read_text(format!("/sys/class/net/{}/statistics/tx_bytes", iface))
+            .trim()
+            .parse()
+            .unwrap_or(0);
+    }
+    let (down, up) = match st.previous {
+        Some((previous_rx, previous_tx))
+            if rx_bytes >= previous_rx && tx_bytes >= previous_tx =>
+        {
+            ((rx_bytes - previous_rx) / 2, (tx_bytes - previous_tx) / 2)
+        }
+        _ => (0, 0),
+    };
+    st.previous = Some((rx_bytes, tx_bytes));
+
+    let message = json!({
+        "type": "net",
+        "kind": st.sysfs.get("kind").cloned().unwrap_or(json!("off")),
+        "sig": st.sysfs.get("sig").cloned().unwrap_or(json!(0)),
+        "ssid": st.ssid,
+        "active_ssid": st.active_ssid,
+        "radio": st.sysfs.get("radio").cloned().unwrap_or(json!("enabled")),
+        "wifi_present": st.sysfs.get("wifi_present").cloned().unwrap_or(json!(false)),
+        "iface": iface,
+        "down": down,
+        "up": up,
+        "eth": st.sysfs.get("eth").cloned().unwrap_or(json!([])),
+        "networks": st.networks,
+        "known_ssids": st.known_ssids,
+        "scanning": st.scanning,
+        "connecting": st.connecting,
+        "last_error": st.last_error,
+        "failed_ssid": st.failed_ssid,
+        "wifi_pending": st.wifi_pending,
+        "eth_pending": st.eth_pending,
+    });
+    let key = message.to_string();
+    if key != st.last {
+        st.last = key;
+        ctx.publish(message);
+    }
+}
+
+fn net_scan(st: &mut NetState) {
+    st.scanning = true;
+    let radio = st
+        .sysfs
+        .get("radio")
+        .and_then(Value::as_str)
+        .unwrap_or("enabled");
+    let present = st
+        .sysfs
+        .get("wifi_present")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if present && radio == "enabled" {
+        let (ok_list, output) = nmcli(&[
+            "-t",
+            "-e",
+            "no",
+            "-f",
+            "in-use,signal,security,ssid",
+            "device",
+            "wifi",
+            "list",
+        ]);
+        if ok_list {
+            st.networks = parse_wifi_networks(&output);
+        }
+        let (ok_known, output) = nmcli(&["-t", "-f", "NAME,TYPE", "connection", "show"]);
+        if ok_known {
+            st.known_ssids = parse_known_ssids(&output);
+        }
+    }
+    st.scanning = false;
+}
+
+fn net_loop(ctx: Ctx, rx: mpsc::Receiver<Value>) {
+    let mut st = NetState {
+        previous: None,
+        last: String::new(),
+        ssid: String::new(),
+        active_ssid: String::new(),
+        networks: Vec::new(),
+        known_ssids: Vec::new(),
+        scanning: false,
+        connecting: String::new(),
+        last_error: String::new(),
+        failed_ssid: String::new(),
+        wifi_pending: String::new(),
+        eth_pending: HashMap::new(),
+        cycle: 0,
+        sysfs: json!({}),
+    };
+    net_refresh(&mut st);
+    net_publish(&ctx, &mut st);
+
+    loop {
+        match rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(message) => {
+                let op = message.get("op").and_then(Value::as_str).unwrap_or("");
+                match op {
+                    "net.toggleWifi" => {
+                        let on = message
+                            .get("on")
+                            .and_then(Value::as_bool)
+                            .or_else(|| message.get("enabled").and_then(Value::as_bool))
+                            .unwrap_or(false);
+                        let target = if on { "on" } else { "off" };
+                        st.wifi_pending = target.to_string();
+                        st.last_error.clear();
+                        net_publish(&ctx, &mut st);
+                        let (ok, _) = nmcli(&["radio", "wifi", target]);
+                        if !ok {
+                            st.wifi_pending.clear();
+                            st.last_error = "failed to toggle wifi".into();
+                        }
+                        st.sysfs = read_net_sysfs();
+                        if on && ok {
+                            net_scan(&mut st);
+                        }
+                        net_refresh(&mut st);
+                        net_publish(&ctx, &mut st);
+                    }
+                    "net.scan" => {
+                        net_scan(&mut st);
+                        net_publish(&ctx, &mut st);
+                    }
+                    "net.connect" => {
+                        let target = message
+                            .get("ssid")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let password = message
+                            .get("password")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        if !target.is_empty() && st.connecting.is_empty() {
+                            st.connecting = target.clone();
+                            st.last_error.clear();
+                            st.failed_ssid.clear();
+                            net_publish(&ctx, &mut st);
+                            let (ok, output) = if password.is_empty() {
+                                nmcli(&["device", "wifi", "connect", &target])
+                            } else {
+                                nmcli(&[
+                                    "device",
+                                    "wifi",
+                                    "connect",
+                                    &target,
+                                    "password",
+                                    &password,
+                                ])
+                            };
+                            st.connecting.clear();
+                            if ok {
+                                st.active_ssid = target.clone();
+                                st.ssid = target;
+                                st.failed_ssid.clear();
+                            } else {
+                                st.last_error = format!("failed to connect to {}", target);
+                                st.failed_ssid = target;
+                                if !output.trim().is_empty() {
+                                    eprintln!("sharkshelld: nmcli connect: {}", output.trim());
+                                }
+                            }
+                            net_refresh(&mut st);
+                            net_publish(&ctx, &mut st);
+                        }
+                    }
+                    "net.forget" => {
+                        let target = message
+                            .get("ssid")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        if !target.is_empty() && st.known_ssids.iter().any(|item| item == &target) {
+                            let (ok, _) = nmcli(&["connection", "delete", &target]);
+                            if ok {
+                                st.known_ssids.retain(|item| item != &target);
+                                st.last_error.clear();
+                            } else {
+                                st.last_error = format!("failed to forget {}", target);
+                            }
+                            net_publish(&ctx, &mut st);
+                        }
+                    }
+                    "net.setEthernet" => {
+                        let device = message
+                            .get("device")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let on = message.get("on").and_then(Value::as_bool).unwrap_or(false);
+                        if !device.is_empty() {
+                            st.eth_pending.insert(device.clone(), on);
+                            net_publish(&ctx, &mut st);
+                            let (ok, _) = nmcli(&[
+                                "device",
+                                if on { "connect" } else { "disconnect" },
+                                &device,
+                            ]);
+                            if !ok {
+                                st.eth_pending.remove(&device);
+                            }
+                            net_refresh(&mut st);
+                            net_publish(&ctx, &mut st);
+                        }
+                    }
+                    _ => {}
+                }
+                if st.scanning {
+                    st.scanning = false;
+                }
+                if !st.wifi_pending.is_empty() {
+                    let radio = st
+                        .sysfs
+                        .get("radio")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if (st.wifi_pending == "on" && radio == "enabled")
+                        || (st.wifi_pending == "off" && radio == "disabled")
+                    {
+                        st.wifi_pending.clear();
+                    }
+                }
+                net_publish(&ctx, &mut st);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                net_refresh(&mut st);
+                net_publish(&ctx, &mut st);
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
     }
 }
 
@@ -1214,7 +1674,7 @@ struct InputDevice {
     axes: HashMap<u16, i32>,
 }
 
-fn input_loop(clients: Clients) {
+fn input_loop(ctx: Ctx, idle_tx: mpsc::Sender<Value>) {
     let mut devices: HashMap<PathBuf, InputDevice> = HashMap::new();
     let mut last_emit: Option<Instant> = None;
 
@@ -1226,7 +1686,7 @@ fn input_loop(clients: Clients) {
                 if !name.starts_with("event") || devices.contains_key(&path) {
                     continue;
                 }
-                if let Some(device) = open_joystick(&path) {
+                if let Some(device) = open_input_device(&path) {
                     devices.insert(path, device);
                 }
             }
@@ -1247,13 +1707,7 @@ fn input_loop(clients: Clients) {
             })
             .collect();
 
-        let ready = unsafe {
-            libc::poll(
-                fds.as_mut_ptr(),
-                fds.len() as libc::nfds_t,
-                1000,
-            )
-        };
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 1000) };
         if ready <= 0 {
             continue;
         }
@@ -1298,6 +1752,10 @@ fn input_loop(clients: Clients) {
                         if value > 0 {
                             active = true;
                         }
+                    } else if kind == EV_REL {
+                        if value != 0 && (code == 0 || code == 1) {
+                            active = true;
+                        }
                     } else if kind == EV_ABS {
                         if code == 16 || code == 17 {
                             if device.axes.get(&code).copied() != Some(value) {
@@ -1323,7 +1781,8 @@ fn input_loop(clients: Clients) {
                     .unwrap_or(true);
                 if allow {
                     last_emit = Some(now);
-                    broadcast(&clients, &json!({"type": "activity"}));
+                    ctx.broadcast(&json!({"type": "activity"}));
+                    let _ = idle_tx.send(json!({"type": "activity"}));
                 }
             }
         }
@@ -1338,7 +1797,7 @@ fn input_loop(clients: Clients) {
     }
 }
 
-fn open_joystick(path: &Path) -> Option<InputDevice> {
+fn open_input_device(path: &Path) -> Option<InputDevice> {
     let name = CString::new(path.as_os_str().as_bytes()).ok()?;
     let fd = unsafe {
         libc::open(
@@ -1349,34 +1808,6 @@ fn open_joystick(path: &Path) -> Option<InputDevice> {
     if fd < 0 {
         return None;
     }
-
-    let mut keys = [0u8; 96];
-    let mut axes = [0u8; 96];
-    let read_keys = unsafe {
-        libc::ioctl(
-            fd,
-            eviocgbit(EV_KEY as u32, keys.len() as u32),
-            keys.as_mut_ptr(),
-        )
-    } >= 0;
-    let read_axes = unsafe {
-        libc::ioctl(
-            fd,
-            eviocgbit(EV_ABS as u32, axes.len() as u32),
-            axes.as_mut_ptr(),
-        )
-    } >= 0;
-    let joystick = read_keys
-        && (0x120..=0x13f).any(|code| bit_set(&keys, code))
-        && (!read_axes || bit_set(&axes, 0) || bit_set(&axes, 1) || bit_set(&axes, 16) || bit_set(&axes, 17));
-
-    if !joystick {
-        unsafe {
-            libc::close(fd);
-        }
-        return None;
-    }
-
     Some(InputDevice {
         fd,
         axes: HashMap::new(),
@@ -1385,6 +1816,7 @@ fn open_joystick(path: &Path) -> Option<InputDevice> {
 
 const EV_KEY: u16 = 0x01;
 const EV_ABS: u16 = 0x03;
+const EV_REL: u16 = 0x02;
 
 fn eviocgbit(event_type: u32, length: u32) -> libc::c_ulong {
     const READ: u32 = 2;
@@ -1398,7 +1830,7 @@ fn bit_set(bits: &[u8], index: u32) -> bool {
         .unwrap_or(false)
 }
 
-fn read_text(path: impl AsRef<Path>) -> String {
+pub fn read_text(path: impl AsRef<Path>) -> String {
     fs::read_to_string(path).unwrap_or_default()
 }
 
@@ -1473,7 +1905,7 @@ fn read_disk() -> i64 {
     ((used as f64 / total as f64) * 100.0).round() as i64
 }
 
-fn read_backlight() -> (bool, String, i64, i64) {
+pub fn read_backlight() -> (bool, String, i64, i64) {
     let entries = match fs::read_dir("/sys/class/backlight") {
         Ok(entries) => entries,
         Err(_) => return (false, String::new(), -1, -1),

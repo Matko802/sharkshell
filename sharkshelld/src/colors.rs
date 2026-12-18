@@ -791,7 +791,7 @@ fn result(flavour: &str, mode: &str, variant: &str, colours: Value) -> Value {
     })
 }
 
-fn get_colours_for_wall(
+pub fn get_colours_for_wall(
     wall_arg: &str,
     wall: &Path,
     mode_arg: &str,

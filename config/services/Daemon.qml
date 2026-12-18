@@ -13,9 +13,34 @@ Singleton {
   readonly property bool connected: socket.connected
   readonly property bool guardAvailable: Quickshell.env("SHARKSHELL_DAEMON") === "1" || root.daemonAvailable
   property bool daemonAvailable: false
+  property var pending: []
 
   function guarded(cmd) {
     return root.guardAvailable ? ["sharkshelld", "spawn", "--"].concat(cmd) : cmd
+  }
+
+  function send(data) {
+    const line = JSON.stringify(data) + "\n"
+    if (!socket.connected) {
+      const q = root.pending.slice()
+      q.push(line)
+      if (q.length > 128)
+        q.shift()
+      root.pending = q
+      return
+    }
+    socket.write(line)
+    socket.flush()
+  }
+
+  function flushPending() {
+    if (!socket.connected || root.pending.length === 0)
+      return
+    const q = root.pending
+    root.pending = []
+    for (let i = 0; i < q.length; i++)
+      socket.write(q[i])
+    socket.flush()
   }
 
   signal message(var data)
@@ -40,6 +65,10 @@ Singleton {
         } catch (e) {
         }
       }
+    }
+    onConnectionStateChanged: {
+      if (socket.connected)
+        root.flushPending()
     }
   }
 

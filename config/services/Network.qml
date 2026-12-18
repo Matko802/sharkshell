@@ -1,7 +1,7 @@
 pragma Singleton
 import QtQuick
 import Quickshell
-import Quickshell.Io
+import qs.services
 
 Scope {
   id: root
@@ -66,44 +66,22 @@ Scope {
     return "no network"
   }
 
+  Timer {
+    id: errTimer
+    interval: 3000
+    onTriggered: root.lastError = ""
+  }
+
   function toggleWifi() {
     const target = root.wifiToggleChecked ? "off" : "on"
-    console.log("[net] toggling wifi radio:", target)
     root.wifiPending = target
-    wifiPendingTimer.restart()
     if (target === "off")
       root.expanded = false
-    toggleProc.command = ["nmcli", "radio", "wifi", target]
-    toggleProc.running = true
-    if (target === "on")
-      scanTimer.restart()
-  }
-
-  Process {
-    id: toggleProc
-    onExited: code => {
-      console.log("[net] toggle exit code:", code)
-      if (code !== 0) {
-        root.wifiPending = ""
-        wifiPendingTimer.stop()
-      }
-    }
-    stderr: StdioCollector {
-      onStreamFinished: {
-        if (this.text.trim() !== "")
-          console.log("[net] toggle stderr:", this.text.trim())
-      }
-    }
-  }
-
-  Timer {
-    id: wifiPendingTimer
-    interval: 5000
-    onTriggered: root.wifiPending = ""
+    Daemon.send({ op: "net.toggleWifi", on: target === "on" })
   }
 
   function ethConnected(state) {
-    return state.indexOf("connected") === 0
+    return String(state || "").indexOf("connected") === 0
   }
 
   function ethChecked(device) {
@@ -158,101 +136,20 @@ Scope {
     const pending = Object.assign({}, root.ethPending)
     pending[device] = on
     root.ethPending = pending
-    ethPendingTimer.restart()
-    if (ethProc.running) {
-      root.ethQueue = [...root.ethQueue, { "device": device, "on": on }]
-      return
-    }
-    root.runEth(device, on)
-  }
-
-  function runEth(device, on) {
-    ethProc.device = device
-    ethProc.command = ["nmcli", "device", on ? "connect" : "disconnect", device]
-    ethProc.running = true
-  }
-
-  Process {
-    id: ethProc
-    property string device: ""
-    onExited: code => {
-      if (code !== 0) {
-        console.log("[net] ethernet toggle exit code:", code)
-        root.clearEthPending(ethProc.device)
-      }
-      if (root.ethQueue.length > 0) {
-        const next = root.ethQueue[0]
-        root.ethQueue = root.ethQueue.slice(1)
-        root.runEth(next.device, next.on)
-      }
-    }
-    stderr: StdioCollector {
-      onStreamFinished: {
-        if (this.text.trim() !== "")
-          console.log("[net] ethernet toggle stderr:", this.text.trim())
-      }
-    }
-  }
-
-  Timer {
-    id: ethPendingTimer
-    interval: 10000
-    onTriggered: {
-      if (!ethProc.running)
-        root.ethPending = ({})
-    }
+    Daemon.send({ op: "net.setEthernet", device: device, on: on })
   }
 
   function scan() {
     if (!root.wifiPresent || !root.wifiToggleChecked)
       return
     root.scanning = true
-    if (scanProc.running)
-      scanProc.running = false
-    scanProc.running = true
-    if (knownProc.running)
-      knownProc.running = false
-    knownProc.running = true
-  }
-
-  Process {
-    id: knownProc
-    command: ["nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"]
-    stdout: StdioCollector {
-      onStreamFinished: {
-        const out = []
-        for (const line of text.split("\n")) {
-          if (!line.endsWith(":802-11-wireless"))
-            continue
-          out.push(line.slice(0, -16).replace(/\\:/g, ":"))
-        }
-        root.knownSsids = out
-      }
-    }
+    Daemon.send({ op: "net.scan" })
   }
 
   function forget(ssid) {
-    if (forgetProc.running || root.knownSsids.indexOf(ssid) < 0)
+    if (root.knownSsids.indexOf(ssid) < 0)
       return
-    forgetProc.ssid = ssid
-    forgetProc.command = ["nmcli", "connection", "delete", ssid]
-    root.lastError = ""
-    forgetProc.running = true
-  }
-
-  Process {
-    id: forgetProc
-    property string ssid: ""
-    onExited: code => {
-      if (code === 0) {
-        console.log("[net] forgot", forgetProc.ssid)
-        root.knownSsids = root.knownSsids.filter(s => s !== forgetProc.ssid)
-      } else {
-        root.lastError = "failed to forget " + forgetProc.ssid
-        errTimer.restart()
-      }
-      scanTimer.restart()
-    }
+    Daemon.send({ op: "net.forget", ssid: ssid })
   }
 
   function connectTo(ssid, password) {
@@ -261,81 +158,7 @@ Scope {
     root.lastError = ""
     root.failedSsid = ""
     root.connecting = ssid
-    connProc.command = password ? ["nmcli", "device", "wifi", "connect", ssid, "password", password] : ["nmcli", "device", "wifi", "connect", ssid]
-    connProc.running = true
-  }
-
-  function reportConnectDone(ok) {
-    const was = root.connecting
-    root.connecting = ""
-    if (!ok)
-      root.lastError = "failed to connect to " + was
-    else {
-      root.activeSsid = was
-      root.failedSsid = ""
-    }
-    errTimer.restart()
-    scanTimer.restart()
-  }
-
-  Timer {
-    id: errTimer
-    interval: 3000
-    onTriggered: root.lastError = ""
-  }
-
-  Timer {
-    id: scanTimer
-    interval: 800
-    onTriggered: root.scan()
-  }
-
-  Process {
-    id: scanProc
-    command: ["nmcli", "-t", "-e", "no", "-f", "in-use,signal,security,ssid", "device", "wifi", "list"]
-    stdout: StdioCollector {
-      onStreamFinished: {
-        const seen = {}
-        const list = []
-        this.text.split("\n").forEach(line => {
-          if (!line.trim())
-            return
-          const p = line.split(":")
-          if (p.length < 3)
-            return
-          const inUse = p[0] === "*"
-          const signal = parseInt(p[1]) || 0
-          const secure = (p[2] || "").trim() !== ""
-          const name = p.slice(3).join(":")
-          if (!name)
-            return
-          if (seen[name] !== undefined) {
-            if (signal > seen[name].sig) {
-              seen[name].sig = signal
-              seen[name].secure = seen[name].secure || secure
-            }
-            seen[name].active = seen[name].active || inUse
-            return
-          }
-          const obj = {
-            "ssid": name,
-            "sig": signal,
-            "secure": secure,
-            "active": inUse
-          }
-          seen[name] = obj
-          list.push(obj)
-        })
-        list.sort((a, b) => (b.active - a.active) || (b.sig - a.sig))
-        root.networks = list
-        root.scanning = false
-      }
-    }
-  }
-
-  Process {
-    id: connProc
-    onExited: ok => root.reportConnectDone(ok === 0)
+    Daemon.send({ op: "net.connect", ssid: ssid, password: password || "" })
   }
 
   onExpandedChanged: {
@@ -352,15 +175,6 @@ Scope {
     }
   }
 
-  function reconcileWifiPending() {
-    if (root.wifiPending === "")
-      return
-    if ((root.wifiPending === "on") === root.wifiEnabled) {
-      root.wifiPending = ""
-      wifiPendingTimer.stop()
-    }
-  }
-
   Connections {
     target: Daemon
     function onMessage(msg) {
@@ -368,17 +182,28 @@ Scope {
         return
       root.kind = msg.kind || "off"
       root.sig = msg.sig || 0
-      root.activeSsid = msg.ssid || ""
-      root.ssid = root.activeSsid
+      root.activeSsid = msg.active_ssid || msg.ssid || ""
+      root.ssid = msg.ssid || root.activeSsid
       root.wifiEnabled = msg.radio === "enabled"
       root.wifiPresent = !!msg.wifi_present
       root.iface = msg.iface || ""
       root.downRate = msg.down || 0
       root.upRate = msg.up || 0
-      const devs = msg.eth || []
+      const devs = Array.isArray(msg.eth) ? msg.eth : []
       if (!root.sameEthDevices(devs))
         root.ethDevices = devs
-      root.reconcileWifiPending()
+      root.networks = Array.isArray(msg.networks) ? msg.networks : []
+      root.knownSsids = Array.isArray(msg.known_ssids) ? msg.known_ssids : []
+      root.scanning = !!msg.scanning
+      root.connecting = msg.connecting || ""
+      const err = msg.last_error || ""
+      if (err !== "" && err !== root.lastError)
+        errTimer.restart()
+      root.lastError = err
+      root.failedSsid = msg.failed_ssid || ""
+      root.wifiPending = msg.wifi_pending || ""
+      const pending = msg.eth_pending
+      root.ethPending = pending && typeof pending === "object" ? Object.assign({}, pending) : ({})
     }
   }
 }

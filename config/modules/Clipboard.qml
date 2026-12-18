@@ -25,6 +25,7 @@ Scope {
   readonly property color matchColor: M3.primary
 
   property bool closePending: false
+  property string pendingPaste: ""
 
   function requestClose() {
     if (!root.open || root.closePending)
@@ -64,7 +65,7 @@ Scope {
     root.selIdx = 0
     root.hoverIdx = -1
     root.open = true
-    listProc.running = true
+    Daemon.send({ op: "clipboard.refresh" })
   }
 
   function preview(line) {
@@ -138,17 +139,15 @@ Scope {
     if (!entry)
       return
     root.forceClose()
+    root.pendingPaste = entry
     pasteDelay.restart()
-    pasteProc.command = ["sh", "-c",
-      "printf '%s\\n' " + root.shellEscape(entry) + " | cliphist decode | wl-copy && gamescope-clipboard --push"]
   }
 
   function remove(i) {
     const entry = root.currentList[i]
     if (!entry)
       return
-    delProc.command = ["sh", "-c", "printf '%s\\n' " + root.shellEscape(entry) + " | cliphist delete"]
-    delProc.running = true
+    Daemon.send({ op: "clipboard.delete", line: entry })
   }
 
   function switchTab() {
@@ -167,60 +166,27 @@ Scope {
   Timer {
     id: pasteDelay
     interval: 100
-    onTriggered: pasteProc.running = true
+    onTriggered: {
+      if (root.pendingPaste === "")
+        return
+      Daemon.send({ op: "clipboard.paste", line: root.pendingPaste })
+      root.pendingPaste = ""
+    }
   }
 
-  Process {
-    id: pasteProc
-  }
   Process {
     id: gcbProc
     running: true
     command: Daemon.guarded(["gamescope-clipboard", "--start"])
   }
-  Process {
-    id: delProc
-    onExited: listProc.running = true
-  }
 
-  Process {
-    id: listProc
-    command: ["cliphist", "list"]
-    stdout: StdioCollector {
-      onStreamFinished: {
-        root.allEntries = this.text.split("\n").filter(l => l.trim() !== "" && !root.isEmojiOnly(root.preview(l)))
-        thumbProc.running = root.allEntries.some(l => root.isImage(l))
-      }
-    }
-  }
-
-  Process {
-    id: thumbProc
-    onStarted: root.thumbs = ({})
-    command: ["stdbuf", "-oL", "sh", "-c",
-      "mkdir -p \"$HOME/.cache/quickshell/clipboard\"\n"
-      + "tmp=$(mktemp)\n"
-      + "cliphist list | while IFS= read -r line; do\n"
-      + "  prev=${line#*$'\\t'}\n"
-      + "  case $prev in \"[[ binary data\"*) ;; *) continue ;; esac\n"
-      + "  case $prev in *png*|*jpeg*|*jpg*|*gif*|*bmp*|*webp*) ;; *) continue ;; esac\n"
-      + "  id=${line%%$'\\t'*}\n"
-      + "  f=\"$HOME/.cache/quickshell/clipboard/$id.png\"\n"
-      + "  if [ -f \"$f\" ]; then echo \"$id\"; continue; fi\n"
-      + "  echo \"$line\" >> \"$tmp\"\n"
-      + "done\n"
-      + "xargs -P 6 -I {} sh -c 'id=$(printf \"%s\" \"{}\" | cut -f1); f=\"$HOME/.cache/quickshell/clipboard/$id.png\"; [ -f \"$f\" ] && { echo \"$id\"; exit 0; }; printf \"%s\\n\" \"{}\" | cliphist decode | magick - -resize \"256x256>\" \"$f\" 2>/dev/null && echo \"$id\"' < \"$tmp\"\n"
-      + "rm -f \"$tmp\"\n"
-    ]
-    stdout: SplitParser {
-      onRead: line => {
-        const l = String(line).trim()
-        if (l === "")
-          return
-        const t = Object.assign({}, root.thumbs)
-        t[l] = true
-        root.thumbs = t
-      }
+  Connections {
+    target: Daemon
+    function onMessage(msg) {
+      if (!msg || msg.type !== "clipboard")
+        return
+      root.allEntries = Array.isArray(msg.entries) ? msg.entries : []
+      root.thumbs = msg.thumbs && typeof msg.thumbs === "object" ? msg.thumbs : ({})
     }
   }
 

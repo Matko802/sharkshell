@@ -1,0 +1,2052 @@
+use std::collections::{HashMap, HashSet};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use serde_json::{json, Value};
+
+use crate::colors::get_colours_for_wall;
+use crate::{cache_dir, home, niri_socket, Ctx};
+
+const BLUR_DEF: f64 = 16.0;
+const CORNER_DEF: f64 = 16.0;
+const RADIUS_MAX: f64 = 32.0;
+const AMOUNT_DEF: f64 = 0.15;
+const AMOUNT_MAX: f64 = 0.5;
+
+fn sharkshell_cache() -> PathBuf {
+    cache_dir().join("sharkshell")
+}
+
+fn sharkshell_config() -> PathBuf {
+    home().join(".config/sharkshell")
+}
+
+fn niri_dir() -> PathBuf {
+    sharkshell_config().join("niri")
+}
+
+fn write_file(path: &Path, text: &str) -> bool {
+    if let Ok(existing) = fs::read_to_string(path) {
+        if existing == text {
+            return false;
+        }
+    }
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    fs::write(path, text).is_ok()
+}
+
+fn read_trim(path: &Path) -> Option<String> {
+    fs::read_to_string(path)
+        .ok()
+        .map(|text| text.trim().to_string())
+}
+
+fn is_hex6(value: &str) -> bool {
+    let value = value.strip_prefix('#').unwrap_or(value);
+    value.len() == 6 && value.chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+fn valid_color(value: &str) -> Option<String> {
+    if !is_hex6(value) {
+        return None;
+    }
+    if value.starts_with('#') {
+        Some(value.to_lowercase())
+    } else {
+        Some(format!("#{}", value.to_lowercase()))
+    }
+}
+
+fn hex_rgb(hex: &str) -> [u8; 3] {
+    let value = hex.trim().trim_start_matches('#');
+    if value.len() < 6 {
+        return [0, 0, 0];
+    }
+    let r = u8::from_str_radix(&value[0..2], 16).unwrap_or(0);
+    let g = u8::from_str_radix(&value[2..4], 16).unwrap_or(0);
+    let b = u8::from_str_radix(&value[4..6], 16).unwrap_or(0);
+    [r, g, b]
+}
+
+fn rgb_hex(r: f64, g: f64, b: f64) -> String {
+    let c = |v: f64| -> String {
+        let v = v.round().clamp(0.0, 255.0) as u8;
+        format!("{:02x}", v)
+    };
+    format!("#{}{}{}", c(r), c(g), c(b))
+}
+
+fn to_camel(name: &str) -> String {
+    let parts: Vec<&str> = name.split('_').collect();
+    let mut out = parts.first().copied().unwrap_or("").to_string();
+    for part in parts.iter().skip(1) {
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            out.push_str(&first.to_uppercase().to_string());
+            out.push_str(chars.as_str());
+        }
+    }
+    out
+}
+
+fn to_snake(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.chars() {
+        if ch.is_uppercase() {
+            out.push('_');
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn theme_role(roles: &HashMap<String, String>, name: &str, fallback: &str) -> String {
+    for key in [name.to_string(), to_camel(name), to_snake(name)] {
+        if let Some(value) = roles.get(&key) {
+            if let Some(color) = valid_color(value) {
+                return color;
+            }
+        }
+    }
+    if let Some(value) = valid_color(fallback) {
+        value
+    } else {
+        fallback.to_string()
+    }
+}
+
+fn fmt_num(value: f64, digits: usize) -> String {
+    let rounded = (value * 10f64.powi(digits as i32)).round() / 10f64.powi(digits as i32);
+    let mut text = format!("{:.*}", digits, rounded);
+    if text.contains('.') {
+        while text.ends_with('0') {
+            text.pop();
+        }
+        if text.ends_with('.') {
+            text.pop();
+        }
+    }
+    text
+}
+
+fn normalize_scheme(obj: &Value) -> Option<HashMap<String, String>> {
+    let colours = obj.get("colours")?.as_object()?;
+    let mut roles = HashMap::new();
+    for (key, value) in colours {
+        let text = match value {
+            Value::String(text) => text.clone(),
+            _ => continue,
+        };
+        if text.len() == 6 && text.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            roles.insert(key.clone(), format!("#{}", text.to_lowercase()));
+        } else if let Some(color) = valid_color(&text) {
+            roles.insert(key.clone(), color);
+        }
+    }
+    if !roles.contains_key("background") || !roles.contains_key("primary") {
+        return None;
+    }
+    Some(roles)
+}
+
+fn parse_scheme_text(text: &str, expected_mode: Option<&str>) -> Option<Value> {
+    let trimmed = text.trim();
+    let parsed = serde_json::from_str::<Value>(trimmed).ok().or_else(|| {
+        let start = trimmed.find('{')?;
+        let end = trimmed.rfind('}')?;
+        if end <= start {
+            return None;
+        }
+        serde_json::from_str::<Value>(&trimmed[start..=end]).ok()
+    })?;
+    if let Some(mode) = expected_mode {
+        if let Some(obj_mode) = parsed.get("mode").and_then(Value::as_str) {
+            if (obj_mode == "dark" || obj_mode == "light") && obj_mode != mode {
+                return None;
+            }
+        }
+    }
+    normalize_scheme(&parsed)?;
+    Some(parsed)
+}
+
+fn apply_scheme_value(state: &mut LookState, obj: &Value) -> bool {
+    let roles = match normalize_scheme(obj) {
+        Some(roles) => roles,
+        None => return false,
+    };
+    state.roles = roles;
+    if let Some(name) = obj.get("name").and_then(Value::as_str) {
+        if !name.is_empty() {
+            state.scheme = name.to_string();
+        }
+    }
+    if let Some(flavour) = obj.get("flavour").and_then(Value::as_str) {
+        if !flavour.is_empty() {
+            state.flavour = flavour.to_string();
+        }
+    }
+    if let Some(variant) = obj.get("variant").and_then(Value::as_str) {
+        if !variant.is_empty() {
+            state.variant = variant.to_string();
+        }
+    }
+    true
+}
+
+fn is_video(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    let ext = lower.rsplit('.').next().unwrap_or("");
+    matches!(
+        ext,
+        "mp4"
+            | "m4v"
+            | "mkv"
+            | "webm"
+            | "mov"
+            | "avi"
+            | "ogv"
+            | "ogg"
+            | "mpg"
+            | "mpeg"
+            | "m2ts"
+            | "mts"
+            | "ts"
+            | "3gp"
+            | "3g2"
+            | "flv"
+            | "wmv"
+            | "asf"
+            | "vob"
+            | "divx"
+            | "f4v"
+            | "rm"
+            | "rmvb"
+            | "mxf"
+            | "m2v"
+            | "m1v"
+    )
+}
+
+fn video_frame(path: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(path.as_bytes());
+    let digest = format!("{:x}", hasher.finalize());
+    let key = &digest[..32];
+    let frame = sharkshell_cache()
+        .join("video-frames")
+        .join(format!("{}.png", key));
+    if let Some(parent) = frame.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let wall_meta = fs::metadata(path).ok();
+    let frame_meta = fs::metadata(&frame).ok();
+    let stale = match (&frame_meta, &wall_meta) {
+        (Some(frame_meta), Some(wall_meta)) => {
+            let frame_time = frame_meta.modified().unwrap_or(UNIX_EPOCH);
+            let wall_time = wall_meta.modified().unwrap_or(UNIX_EPOCH);
+            wall_time > frame_time
+        }
+        (None, _) => true,
+        (_, None) => false,
+    };
+    if stale || frame_meta.map(|meta| meta.len() == 0).unwrap_or(true) {
+        let _ = fs::remove_file(&frame);
+        let ok = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-ss", "1", "-i", path, "-frames:v", "1"])
+            .arg(&frame)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        if !ok {
+            let _ = Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-i", path, "-frames:v", "1"])
+                .arg(&frame)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+    if fs::metadata(&frame)
+        .map(|meta| meta.len() > 0)
+        .unwrap_or(false)
+    {
+        frame.to_string_lossy().to_string()
+    } else {
+        path.to_string()
+    }
+}
+
+struct GenResult {
+    wall: String,
+    mode: String,
+    apply: bool,
+    result: Option<Value>,
+}
+
+fn spawn_generation(tx: mpsc::Sender<GenResult>, wall: String, mode: String, apply: bool) {
+    thread::spawn(move || {
+        let source = if wall.is_empty() {
+            String::new()
+        } else if is_video(&wall) {
+            video_frame(&wall)
+        } else {
+            wall.clone()
+        };
+        let result = if source.is_empty() || !Path::new(&source).is_file() {
+            None
+        } else {
+            get_colours_for_wall(
+                &source,
+                Path::new(&source),
+                &mode,
+                "auto",
+                "default",
+                false,
+            )
+            .ok()
+        };
+        let _ = tx.send(GenResult {
+            wall,
+            mode,
+            apply,
+            result,
+        });
+    });
+}
+
+struct ThemeColors {
+    source: String,
+    background: String,
+    foreground: String,
+    cursor: String,
+    sel_bg: String,
+    sel_fg: String,
+    ansi: [String; 16],
+    tab_active_fg: String,
+    tab_active_bg: String,
+    tab_inactive_fg: String,
+    tab_inactive_bg: String,
+}
+
+impl ThemeColors {
+    fn default_colors() -> Self {
+        Self {
+            source: "static default (dynamic theme off)".into(),
+            background: "#000000".into(),
+            foreground: "#e0e0e0".into(),
+            cursor: "#bbbbbb".into(),
+            sel_bg: "#b5d5ff".into(),
+            sel_fg: "#000000".into(),
+            ansi: [
+                "#000000", "#ff5555", "#b2ffd5", "#fbffc2", "#8686ff", "#ff557d", "#25ffba",
+                "#999999", "#434343", "#cc4444", "#44cc44", "#cccc44", "#4444cc", "#cc44cc",
+                "#44cccc", "#b3b3b3",
+            ]
+            .map(String::from),
+            tab_active_fg: "#444444".into(),
+            tab_active_bg: "#b5d5ff".into(),
+            tab_inactive_fg: "#e0e0e0".into(),
+            tab_inactive_bg: "#000000".into(),
+        }
+    }
+
+    fn from_state(state: &LookState) -> Self {
+        if state.roles.is_empty() {
+            return Self::default_colors();
+        }
+        let mut ansi: [String; 16] = Default::default();
+        for i in 0..16 {
+            ansi[i] = theme_role(&state.roles, &format!("term{}", i), "#000000");
+        }
+        Self {
+            source: format!(
+                "caelestia dynamic scheme ({}/{}/{})",
+                state.scheme, state.flavour, state.variant
+            ),
+            background: theme_role(&state.roles, "background", "#000000"),
+            foreground: theme_role(&state.roles, "on_surface", "#ffffff"),
+            cursor: theme_role(&state.roles, "primary", "#bbbbbb"),
+            sel_bg: theme_role(&state.roles, "secondary", "#b5d5ff"),
+            sel_fg: theme_role(&state.roles, "surface", "#000000"),
+            ansi,
+            tab_active_fg: theme_role(&state.roles, "inverse_on_surface", "#444444"),
+            tab_active_bg: theme_role(&state.roles, "primary", "#b5d5ff"),
+            tab_inactive_fg: theme_role(&state.roles, "on_surface_variant", "#ffffff"),
+            tab_inactive_bg: theme_role(&state.roles, "surface", "#000000"),
+        }
+    }
+}
+
+fn kitty_text(colors: &ThemeColors) -> String {
+    let mut lines = Vec::new();
+    lines.push("# Generated by sharkshell dynamic theme - do not edit.".to_string());
+    lines.push(format!("# Source: {}", colors.source));
+    lines.push(format!("background {}", colors.background));
+    lines.push(format!("foreground {}", colors.foreground));
+    lines.push(format!("cursor {}", colors.cursor));
+    lines.push(format!("selection_background {}", colors.sel_bg));
+    lines.push(format!("selection_foreground {}", colors.sel_fg));
+    for i in 0..16 {
+        lines.push(format!("color{} {}", i, colors.ansi[i]));
+    }
+    lines.push(format!("active_tab_foreground {}", colors.tab_active_fg));
+    lines.push(format!("active_tab_background {}", colors.tab_active_bg));
+    lines.push(format!("inactive_tab_foreground {}", colors.tab_inactive_fg));
+    lines.push(format!("inactive_tab_background {}", colors.tab_inactive_bg));
+    lines.join("\n") + "\n"
+}
+
+fn foot_hex(hex: &str) -> String {
+    let value = hex.trim().trim_start_matches('#');
+    if value.len() >= 6 && value[..6].chars().all(|ch| ch.is_ascii_hexdigit()) {
+        value[..6].to_lowercase()
+    } else {
+        "ffffff".to_string()
+    }
+}
+
+fn foot_text(colors: &ThemeColors, alpha: &str) -> String {
+    let mut lines = Vec::new();
+    lines.push("# Generated by sharkshell dynamic theme - do not edit.".to_string());
+    lines.push(format!("# Source: {}", colors.source));
+    lines.push("[colors-dark]".to_string());
+    lines.push(format!("background={}", foot_hex(&colors.background)));
+    lines.push(format!("foreground={}", foot_hex(&colors.foreground)));
+    lines.push(format!(
+        "selection-background={}",
+        foot_hex(&colors.sel_bg)
+    ));
+    lines.push(format!(
+        "selection-foreground={}",
+        foot_hex(&colors.sel_fg)
+    ));
+    lines.push(format!("alpha={}", alpha));
+    for i in 0..8 {
+        lines.push(format!("regular{}={}", i, foot_hex(&colors.ansi[i])));
+    }
+    for i in 8..16 {
+        lines.push(format!("bright{}={}", i - 8, foot_hex(&colors.ansi[i])));
+    }
+    lines.join("\n") + "\n"
+}
+
+fn niri_borders_text(state: &LookState) -> String {
+    let active = theme_role(&state.roles, "primary", "#ffffff");
+    let inactive = theme_role(&state.roles, "surface_container_highest", "#444444");
+    format!(
+        "// Generated by sharkshell dynamic theme - do not edit.\nlayout {{\n  border {{\n    active-color \"{}ff\"\n    inactive-color \"{}ff\"\n  }}\n}}\n",
+        active.trim_start_matches('#'),
+        inactive.trim_start_matches('#')
+    )
+}
+
+fn niri_transparency_text(transparent: bool) -> String {
+    if !transparent {
+        return "// Transparency off (default) - no extra rules.\n".to_string();
+    }
+    [
+        "// Generated by sharkshell transparency mode - do not edit.",
+        "window-rule {",
+        "  match app-id=\"^(kitty|btop)$\"",
+        "  background-effect {",
+        "    blur true",
+        "    xray true",
+        "  }",
+        "}",
+        "window-rule {",
+        "  match app-id=\"^foot$\"",
+        "  background-effect {",
+        "    blur true",
+        "    xray true",
+        "  }",
+        "}",
+    ]
+    .join("\n")
+        + "\n"
+}
+
+fn niri_blur_text(radius: f64) -> String {
+    let passes = 1 + (radius / 8.0).round() as i64;
+    let offset = format!("{:.1}", (radius / 32.0 * 60.0).round() / 10.0);
+    [
+        "// Generated by sharkshell blur slider - do not edit.".to_string(),
+        "blur {".to_string(),
+        format!("  passes {}", passes),
+        format!("  offset {}", offset),
+        "  noise 0.03".to_string(),
+        "  saturation 1.0".to_string(),
+        "}".to_string(),
+    ]
+    .join("\n")
+        + "\n"
+}
+
+fn niri_corners_text(radius: f64) -> String {
+    let value = fmt_num(radius, 1);
+    format!(
+        "// Generated by sharkshell corner radius slider - do not edit.\nwindow-rule {{\n  geometry-corner-radius {}\n  clip-to-geometry true\n}}\nlayer-rule {{\n  match namespace=\"^quickshell\"\n  geometry-corner-radius {}\n}}\n",
+        value, value
+    )
+}
+
+fn kitty_transparency_text(transparent: bool, amount: f64) -> String {
+    let opacity = if transparent {
+        let value = ((1.0 - amount) * 100.0).round() / 100.0;
+        fmt_num(value, 2)
+    } else {
+        "1".to_string()
+    };
+    format!(
+        "# Generated by sharkshell transparency mode - do not edit.\nbackground_opacity {}\n",
+        opacity
+    )
+}
+
+fn hex_to_rgb_text(hex: &str) -> String {
+    let [r, g, b] = hex_rgb(hex);
+    format!("{},{},{}", r, g, b)
+}
+
+fn kde_section(name: &str, values: [&str; 11]) -> String {
+    let keys = [
+        "BackgroundAlternate",
+        "BackgroundNormal",
+        "DecorationFocus",
+        "DecorationHover",
+        "ForegroundActive",
+        "ForegroundInactive",
+        "ForegroundLink",
+        "ForegroundNegative",
+        "ForegroundNeutral",
+        "ForegroundNormal",
+        "ForegroundPositive",
+    ];
+    let mut lines = vec![format!("[{}]", name)];
+    for (key, value) in keys.iter().zip(values.iter()) {
+        lines.push(format!("{}={}", key, value));
+    }
+    lines.join("\n")
+}
+
+fn kde_colors_text(state: &LookState) -> String {
+    let rgb = |name: &str, fallback: &str| -> String {
+        hex_to_rgb_text(&theme_role(&state.roles, name, fallback))
+    };
+    let bg = rgb("background", "#111111");
+    let surf = rgb("surface", "#111111");
+    let cont_low = rgb("surface_container_low", "#111111");
+    let cont = rgb("surface_container", "#111111");
+    let cont_high = rgb("surface_container_high", "#111111");
+    let on_surf = rgb("on_surface", "#ffffff");
+    let on_surf_var = rgb("on_surface_variant", "#888888");
+    let on_bg = rgb("on_background", "#ffffff");
+    let prim = rgb("primary", "#bbbbbb");
+    let on_prim = rgb("on_primary", "#000000");
+    let prim_cont = rgb("primary_container", "#bbbbbb");
+    let on_prim_cont = rgb("on_primary_container", "#000000");
+    let ter = rgb("tertiary", "#888888");
+    let err = rgb("error", "#ff5555");
+    let on_err = rgb("on_error", "#000000");
+    let inv_surf = rgb("inverse_surface", "#ffffff");
+    let inv_on_surf = rgb("inverse_on_surface", "#000000");
+
+    let mut out = Vec::new();
+    out.push("# Generated by sharkshell app theme - do not edit.".to_string());
+    out.push("[General]".to_string());
+    out.push("ColorScheme=SharkDynamic".to_string());
+    out.push("Name=SharkDynamic".to_string());
+    out.push("shadeSortColumn=true".to_string());
+    out.push(String::new());
+    out.push(kde_section(
+        "Colors:Window",
+        [
+            &cont_low,
+            &bg,
+            &prim,
+            &prim,
+            &prim,
+            &on_surf_var,
+            &prim,
+            &err,
+            &on_surf,
+            &on_bg,
+            &ter,
+        ],
+    ));
+    out.push(String::new());
+    out.push(kde_section(
+        "Colors:View",
+        [
+            &cont_low,
+            &surf,
+            &prim,
+            &prim,
+            &prim,
+            &on_surf_var,
+            &prim,
+            &err,
+            &on_surf,
+            &on_surf,
+            &ter,
+        ],
+    ));
+    out.push(String::new());
+    out.push(kde_section(
+        "Colors:Button",
+        [
+            &cont_low,
+            &cont_high,
+            &prim,
+            &prim,
+            &prim,
+            &on_surf_var,
+            &prim,
+            &err,
+            &on_surf,
+            &on_surf,
+            &ter,
+        ],
+    ));
+    out.push(String::new());
+    out.push(kde_section(
+        "Colors:Selection",
+        [
+            &prim_cont,
+            &prim,
+            &prim,
+            &prim,
+            &on_prim,
+            &on_prim_cont,
+            &on_prim,
+            &on_err,
+            &on_prim,
+            &on_prim,
+            &on_prim,
+        ],
+    ));
+    out.push(String::new());
+    out.push(kde_section(
+        "Colors:Tooltip",
+        [
+            &inv_surf,
+            &inv_surf,
+            &prim,
+            &prim,
+            &inv_on_surf,
+            &inv_on_surf,
+            &prim,
+            &err,
+            &inv_on_surf,
+            &inv_on_surf,
+            &ter,
+        ],
+    ));
+    out.push(String::new());
+    out.push(kde_section(
+        "Colors:Complementary",
+        [
+            &cont,
+            &cont_high,
+            &prim,
+            &prim,
+            &on_prim,
+            &on_surf_var,
+            &prim,
+            &err,
+            &on_surf,
+            &on_surf,
+            &ter,
+        ],
+    ));
+    out.push(String::new());
+    out.push("[ColorEffects:Disabled]".to_string());
+    out.push("Color=56,56,56".to_string());
+    out.push("ColorAmount=0".to_string());
+    out.push("ColorEffect=0".to_string());
+    out.push("ContrastAmount=0.65".to_string());
+    out.push("ContrastEffect=1".to_string());
+    out.push("IntensityAmount=-1".to_string());
+    out.push("IntensityEffect=0".to_string());
+    out.push(String::new());
+    out.push("[ColorEffects:Inactive]".to_string());
+    out.push("ChangeSelectionColor=true".to_string());
+    out.push("Color=112,111,110".to_string());
+    out.push("ColorAmount=0.025".to_string());
+    out.push("ColorEffect=2".to_string());
+    out.push("ContrastAmount=0.1".to_string());
+    out.push("ContrastEffect=2".to_string());
+    out.push("Enable=true".to_string());
+    out.push("IntensityAmount=0.45".to_string());
+    out.push("IntensityEffect=2".to_string());
+    out.join("\n") + "\n"
+}
+
+fn font_family() -> String {
+    env::var("QUICKSHELL_FONT").unwrap_or_else(|_| "DepartureMono Nerd Font".to_string())
+}
+
+fn gtk_css_text(state: &LookState, include_variables: bool) -> String {
+    let role = |name: &str, fallback: &str| theme_role(&state.roles, name, fallback);
+    let surf = role("surface", "#111111");
+    let on_surf = role("on_surface", "#ffffff");
+    let cont = role("surface_container", "#111111");
+    let cont_high = role("surface_container_high", "#111111");
+    let cont_low = role("surface_container_low", "#111111");
+    let bg = role("background", "#111111");
+    let prim = role("primary", "#bbbbbb");
+    let on_prim = role("on_primary", "#000000");
+    let err = role("error", "#ff5555");
+    let on_err = role("on_error", "#000000");
+    let ter = role("tertiary", "#888888");
+    let on_bg = role("on_background", "#ffffff");
+    let dark = state.dark_mode;
+    let shade = if dark {
+        "rgba(0,0,0,0.36)"
+    } else {
+        "rgba(0,0,0,0.12)"
+    };
+    let scroll_outline = if dark {
+        "rgba(255,255,255,0.10)"
+    } else {
+        "rgba(0,0,0,0.10)"
+    };
+    let vars: Vec<(&str, String)> = vec![
+        ("window_bg_color", surf.clone()),
+        ("window_fg_color", on_surf.clone()),
+        ("view_bg_color", surf.clone()),
+        ("view_fg_color", on_surf.clone()),
+        ("headerbar_bg_color", cont.clone()),
+        ("headerbar_fg_color", on_surf.clone()),
+        ("headerbar_border_color", cont.clone()),
+        ("headerbar_backdrop_color", cont_low.clone()),
+        ("headerbar_shade_color", cont_low.clone()),
+        ("card_bg_color", cont.clone()),
+        ("card_fg_color", on_surf.clone()),
+        ("card_shade_color", cont_low.clone()),
+        ("dialog_bg_color", surf.clone()),
+        ("dialog_fg_color", on_surf.clone()),
+        ("popover_bg_color", cont_high.clone()),
+        ("popover_fg_color", on_surf.clone()),
+        ("popover_shade_color", cont_low.clone()),
+        ("sidebar_bg_color", cont_low.clone()),
+        ("sidebar_fg_color", on_surf.clone()),
+        ("sidebar_backdrop_color", cont_low.clone()),
+        ("sidebar_border_color", cont_low.clone()),
+        ("sidebar_shade_color", cont_low.clone()),
+        ("secondary_sidebar_bg_color", cont.clone()),
+        ("secondary_sidebar_fg_color", on_surf.clone()),
+        ("secondary_sidebar_backdrop_color", cont_low.clone()),
+        ("secondary_sidebar_shade_color", cont_low.clone()),
+        ("accent_bg_color", prim.clone()),
+        ("accent_fg_color", on_prim.clone()),
+        ("accent_color", prim.clone()),
+        ("destructive_bg_color", err.clone()),
+        ("destructive_fg_color", on_err.clone()),
+        ("destructive_color", err.clone()),
+        ("success_bg_color", ter.clone()),
+        ("success_fg_color", on_surf.clone()),
+        ("success_color", ter.clone()),
+        ("warning_bg_color", ter.clone()),
+        ("warning_fg_color", on_surf.clone()),
+        ("warning_color", ter.clone()),
+        ("error_bg_color", err.clone()),
+        ("error_fg_color", on_err.clone()),
+        ("error_color", err.clone()),
+        ("thumbnail_bg_color", cont.clone()),
+        ("thumbnail_fg_color", on_surf.clone()),
+        ("theme_bg_color", bg),
+        ("theme_fg_color", on_bg),
+        ("theme_base_color", surf),
+        ("theme_text_color", on_surf.clone()),
+        ("theme_selected_bg_color", prim),
+        ("theme_selected_fg_color", on_prim),
+        ("theme_unfocused_bg_color", cont_low),
+        ("theme_unfocused_fg_color", on_surf),
+        ("shade_color", shade.to_string()),
+        ("scrollbar_outline_color", scroll_outline.to_string()),
+    ];
+    let mut lines = Vec::new();
+    lines.push("/* Generated by sharkshell app theme - do not edit. */".to_string());
+    for (name, value) in &vars {
+        lines.push(format!("@define-color {} {};", name, value));
+    }
+    if include_variables {
+        lines.push(String::new());
+        lines.push(":root {".to_string());
+        for (name, value) in &vars {
+            lines.push(format!("  --{}: {};", name.replace('_', "-"), value));
+        }
+        lines.push("}".to_string());
+    }
+    lines.push(String::new());
+    lines.push("* { border-radius: 0px; }".to_string());
+    lines.join("\n") + "\n"
+}
+
+fn qtengine_json_text(state: &LookState) -> String {
+    let font = font_family();
+    let icon_theme = if state.dark_mode {
+        "Papirus-Dark"
+    } else {
+        "Papirus"
+    };
+    let value = json!({
+        "theme": {
+            "colorScheme": sharkshell_config().join("kde-dynamic.colors").to_string_lossy(),
+            "iconTheme": icon_theme,
+            "style": "breeze",
+            "font": {"family": font, "size": 11, "weight": -1},
+            "fontFixed": {"family": font, "size": 11, "weight": -1},
+        },
+        "misc": {
+            "singleClickActivate": false,
+            "menusHaveIcons": true,
+            "shortcutsForContextMenus": true,
+        }
+    });
+    serde_json::to_string(&value).unwrap_or_default()
+}
+
+fn settings_ini_text(current: &str, dark: bool) -> String {
+    let icon = if dark { "Papirus-Dark" } else { "Papirus" };
+    let theme = if dark {
+        "adw-gtk3-dark"
+    } else {
+        "adw-gtk3"
+    };
+    let font = format!("{} 10", font_family());
+    let pairs = [
+        ("gtk-theme-name", theme.to_string()),
+        ("gtk-icon-theme-name", icon.to_string()),
+        ("gtk-font-name", font),
+        ("gtk-cursor-theme-name", "Adwaita".to_string()),
+        ("gtk-cursor-theme-size", "24".to_string()),
+        (
+            "gtk-application-prefer-dark-theme",
+            if dark { "1" } else { "0" }.to_string(),
+        ),
+    ];
+    if current.trim().is_empty() {
+        let mut lines = vec!["[Settings]".to_string()];
+        for (key, value) in &pairs {
+            lines.push(format!("{}={}", key, value));
+        }
+        return lines.join("\n") + "\n";
+    }
+    let mut lines: Vec<String> = current.split('\n').map(String::from).collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    for line in lines.iter_mut() {
+        let trimmed = line.trim();
+        let (key, _) = match trimmed.split_once('=') {
+            Some(pair) => pair,
+            None => continue,
+        };
+        let key = key.trim();
+        if let Some((name, value)) = pairs.iter().find(|(name, _)| *name == key) {
+            let replacement = format!("{}={}", name, value);
+            let name = name.to_string();
+            *line = replacement;
+            seen.insert(name);
+        }
+    }
+    for (key, value) in &pairs {
+        if !seen.contains(*key) {
+            lines.push(format!("{}={}", key, value));
+        }
+    }
+    let mut out = lines.join("\n");
+    while out.ends_with('\n') {
+        out.pop();
+    }
+    out + "\n"
+}
+
+fn flatpak_overrides_text(dark: bool) -> String {
+    let theme = if dark {
+        "adw-gtk3-dark"
+    } else {
+        "adw-gtk3"
+    };
+    let icon = if dark { "Papirus-Dark" } else { "Papirus" };
+    [
+        "[Context]".to_string(),
+        "filesystems=xdg-config/gtk-3.0:ro;xdg-config/gtk-4.0:ro;xdg-config/kdeglobals:ro;xdg-data/color-schemes:ro;xdg-data/themes:ro;xdg-data/icons:ro;/nix/store:ro;".to_string(),
+        String::new(),
+        "[Environment]".to_string(),
+        format!("GTK_THEME={}", theme),
+        format!("ICON_THEME={}", icon),
+        "QT_QPA_PLATFORMTHEME=kde".to_string(),
+    ]
+    .join("\n")
+        + "\n"
+}
+
+fn dconf_push(dark: bool) {
+    let scheme = if dark { "dark" } else { "light" };
+    let icon = if dark { "Papirus-Dark" } else { "Papirus" };
+    let theme = if dark {
+        "adw-gtk3-dark"
+    } else {
+        "adw-gtk3"
+    };
+    let font = format!("{} 10", font_family());
+    let entries = [
+        (
+            "/org/gnome/desktop/interface/color-scheme",
+            format!("'prefer-{}'", scheme),
+        ),
+        (
+            "/org/gnome/desktop/interface/gtk-theme",
+            format!("'{}'", theme),
+        ),
+        (
+            "/org/gnome/desktop/interface/icon-theme",
+            format!("'{}'", icon),
+        ),
+        (
+            "/org/gnome/desktop/interface/font-name",
+            format!("'{}'", font),
+        ),
+        (
+            "/org/gnome/desktop/interface/monospace-font-name",
+            format!("'{}'", font),
+        ),
+    ];
+    for (key, value) in entries {
+        let _ = Command::new("dconf")
+            .args(["write", key, &value])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+fn push_app_theme(state: &LookState) {
+    let home = home();
+    let gen_dir = sharkshell_config();
+    let _ = write_file(&gen_dir.join("kde-dynamic.colors"), &kde_colors_text(state));
+    let _ = write_file(
+        &home.join(".config/qtengine/config.json"),
+        &qtengine_json_text(state),
+    );
+    let _ = write_file(
+        &home.join(".config/gtk-3.0/gtk.css"),
+        &gtk_css_text(state, false),
+    );
+    let _ = write_file(
+        &home.join(".config/gtk-4.0/gtk.css"),
+        &gtk_css_text(state, true),
+    );
+    for dir in ["gtk-3.0", "gtk-4.0"] {
+        let path = home.join(".config").join(dir).join("settings.ini");
+        let current = fs::read_to_string(&path).unwrap_or_default();
+        let text = settings_ini_text(&current, state.dark_mode);
+        let _ = write_file(&path, &text);
+    }
+    let _ = write_file(
+        &home.join(".local/share/flatpak/overrides/global"),
+        &flatpak_overrides_text(state.dark_mode),
+    );
+    dconf_push(state.dark_mode);
+}
+
+fn reset_app_theme() {
+    let home = home();
+    let _ = fs::remove_file(home.join(".config/qtengine/config.json"));
+    let _ = fs::remove_file(sharkshell_config().join("kde-dynamic.colors"));
+    let _ = fs::remove_file(home.join(".config/gtk-3.0/gtk.css"));
+    let _ = fs::remove_file(home.join(".config/gtk-4.0/gtk.css"));
+    for dir in ["gtk-3.0", "gtk-4.0"] {
+        let path = home.join(".config").join(dir).join("settings.ini");
+        let current = fs::read_to_string(&path).unwrap_or_default();
+        let text = settings_ini_text(&current, true);
+        let _ = write_file(&path, &text);
+    }
+    let _ = write_file(
+        &home.join(".local/share/flatpak/overrides/global"),
+        &flatpak_overrides_text(true),
+    );
+    dconf_push(true);
+}
+
+fn schedule_reloads(state: &mut LookState, kitty: bool, niri: bool) {
+    let now = Instant::now();
+    if kitty {
+        state.kitty_reload_at = Some(now + Duration::from_millis(500));
+    }
+    if niri {
+        state.niri_reload_at = Some(now + Duration::from_millis(500));
+    }
+}
+
+fn reload_kitty() {
+    let _ = Command::new("pkill")
+        .args(["-USR1", "kitty"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn reload_niri() {
+    let mut command = Command::new("niri");
+    command.args(["msg", "action", "load-config-file"]);
+    if let Some(socket) = niri_socket() {
+        command.env("NIRI_SOCKET", socket);
+    }
+    let _ = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+struct LookState {
+    dark_mode: bool,
+    roles: HashMap<String, String>,
+    scheme: String,
+    flavour: String,
+    variant: String,
+    scheme_wall: String,
+    wallpaper: String,
+    scheme_text_dark: String,
+    scheme_text_light: String,
+    scheme_wall_dark: String,
+    scheme_wall_light: String,
+    generating: bool,
+    gen_wall: String,
+    gen_mode: String,
+    prewarm_inflight: bool,
+    retry_at: Option<Instant>,
+    retry_wall: String,
+    transparency: bool,
+    amount: f64,
+    blur_radius: f64,
+    corner_radius: f64,
+    rgb_enabled: bool,
+    rgb_available: bool,
+    rgb_device: usize,
+    rgb_led_count: usize,
+    rgb_last_signature: String,
+    rgb_palette: Vec<String>,
+    rgb_next_detect: Instant,
+    watch_dark: String,
+    watch_amount: String,
+    watch_flag: String,
+    watch_blur: String,
+    watch_corner: String,
+    watch_rgb: String,
+    last_theme_sig: String,
+    last_theme_publish: String,
+    last_trans_publish: String,
+    last_blur_publish: String,
+    last_corner_publish: String,
+    last_rgb_publish: String,
+    kitty_reload_at: Option<Instant>,
+    niri_reload_at: Option<Instant>,
+    next_watch: Instant,
+}
+
+impl LookState {
+    fn load() -> Self {
+        let cache = sharkshell_cache();
+        let dark_text = read_trim(&cache.join("dynamic-theme-dark")).unwrap_or_default();
+        let dark_mode = dark_text != "0";
+        let scheme_wall = read_trim(&cache.join("dynamic-scheme-wall")).unwrap_or_default();
+        let scheme_text_dark =
+            fs::read_to_string(cache.join("dynamic-scheme-dark.json")).unwrap_or_default();
+        let scheme_text_light =
+            fs::read_to_string(cache.join("dynamic-scheme-light.json")).unwrap_or_default();
+        let scheme_wall_dark =
+            read_trim(&cache.join("dynamic-scheme-wall-dark")).unwrap_or_default();
+        let scheme_wall_light =
+            read_trim(&cache.join("dynamic-scheme-wall-light")).unwrap_or_default();
+        let watch_amount = read_trim(&cache.join("transparency-level")).unwrap_or_default();
+        let amount = watch_amount
+            .parse::<f64>()
+            .ok()
+            .map(|v| v.clamp(0.0, AMOUNT_MAX))
+            .unwrap_or(AMOUNT_DEF);
+        let watch_flag = read_trim(&cache.join("transparent-mode")).unwrap_or_default();
+        let transparency = watch_flag == "1";
+        let watch_blur = read_trim(&cache.join("blur-radius")).unwrap_or_default();
+        let blur_radius = watch_blur
+            .parse::<f64>()
+            .ok()
+            .map(|v| v.clamp(0.0, RADIUS_MAX))
+            .unwrap_or(BLUR_DEF);
+        let watch_corner = read_trim(&cache.join("corner-radius")).unwrap_or_default();
+        let corner_radius = watch_corner
+            .parse::<f64>()
+            .ok()
+            .map(|v| v.clamp(0.0, RADIUS_MAX))
+            .unwrap_or(CORNER_DEF);
+        let watch_rgb_raw = read_trim(&cache.join("static-rgb-enabled")).unwrap_or_default();
+        let watch_rgb = watch_rgb_raw.to_lowercase();
+        let rgb_enabled = matches!(watch_rgb.as_str(), "1" | "true" | "on");
+        let mut state = Self {
+            dark_mode,
+            roles: HashMap::new(),
+            scheme: "dynamic".into(),
+            flavour: "default".into(),
+            variant: "tonalspot".into(),
+            scheme_wall,
+            wallpaper: String::new(),
+            scheme_text_dark,
+            scheme_text_light,
+            scheme_wall_dark,
+            scheme_wall_light,
+            generating: false,
+            gen_wall: String::new(),
+            gen_mode: String::new(),
+            prewarm_inflight: false,
+            retry_at: None,
+            retry_wall: String::new(),
+            transparency,
+            amount,
+            blur_radius,
+            corner_radius,
+            rgb_enabled,
+            rgb_available: false,
+            rgb_device: 0,
+            rgb_led_count: 1,
+            rgb_last_signature: String::new(),
+            rgb_palette: Vec::new(),
+            rgb_next_detect: Instant::now(),
+            watch_dark: dark_text,
+            watch_amount,
+            watch_flag,
+            watch_blur,
+            watch_corner,
+            watch_rgb,
+            last_theme_sig: String::new(),
+            last_theme_publish: String::new(),
+            last_trans_publish: String::new(),
+            last_blur_publish: String::new(),
+            last_corner_publish: String::new(),
+            last_rgb_publish: String::new(),
+            kitty_reload_at: None,
+            niri_reload_at: None,
+            next_watch: Instant::now() + Duration::from_millis(400),
+        };
+        let saved =
+            fs::read_to_string(cache.join("dynamic-scheme.json")).unwrap_or_default();
+        if let Some(parsed) = parse_scheme_text(&saved, None) {
+            let _ = apply_scheme_value(&mut state, &parsed);
+        }
+        state.rgb_palette = palette_colors(&state.roles);
+        state
+    }
+
+    fn theme_snapshot(&self) -> Value {
+        json!({
+            "type": "theme",
+            "roles": self.roles,
+            "darkMode": self.dark_mode,
+            "generating": self.generating,
+            "appsThemed": !self.roles.is_empty(),
+            "scheme": self.scheme,
+            "flavour": self.flavour,
+            "variant": self.variant,
+            "schemeWall": self.scheme_wall,
+        })
+    }
+
+    fn trans_snapshot(&self) -> Value {
+        json!({
+            "type": "transparency",
+            "transparent": self.transparency,
+            "amount": self.amount,
+            "ready": true,
+        })
+    }
+
+    fn blur_snapshot(&self) -> Value {
+        json!({"type": "blur", "radius": self.blur_radius, "ready": true})
+    }
+
+    fn corner_snapshot(&self) -> Value {
+        json!({"type": "corner", "radius": self.corner_radius, "ready": true})
+    }
+
+    fn rgb_snapshot(&self) -> Value {
+        json!({
+            "type": "rgb",
+            "enabled": self.rgb_enabled,
+            "available": self.rgb_available,
+            "palette": self.rgb_palette,
+            "deviceIndex": self.rgb_device,
+            "ledCount": self.rgb_led_count,
+        })
+    }
+
+    fn publish_all(&mut self, ctx: &Ctx) {
+        let message = self.theme_snapshot();
+        let key = message.to_string();
+        if key != self.last_theme_publish {
+            self.last_theme_publish = key;
+            ctx.publish(message);
+        }
+        let message = self.trans_snapshot();
+        let key = message.to_string();
+        if key != self.last_trans_publish {
+            self.last_trans_publish = key;
+            ctx.publish(message);
+        }
+        let message = self.blur_snapshot();
+        let key = message.to_string();
+        if key != self.last_blur_publish {
+            self.last_blur_publish = key;
+            ctx.publish(message);
+        }
+        let message = self.corner_snapshot();
+        let key = message.to_string();
+        if key != self.last_corner_publish {
+            self.last_corner_publish = key;
+            ctx.publish(message);
+        }
+        let message = self.rgb_snapshot();
+        let key = message.to_string();
+        if key != self.last_rgb_publish {
+            self.last_rgb_publish = key;
+            ctx.publish(message);
+        }
+    }
+}
+
+fn palette_colors(roles: &HashMap<String, String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut candidates: Vec<(f64, f64, String)> = Vec::new();
+    for value in roles.values() {
+        let color = match valid_color(value) {
+            Some(color) => color,
+            None => continue,
+        };
+        if !seen.insert(color.clone()) {
+            continue;
+        }
+        let [r, g, b] = hex_rgb(&color);
+        let rf = r as f64 / 255.0;
+        let gf = g as f64 / 255.0;
+        let bf = b as f64 / 255.0;
+        let max = rf.max(gf).max(bf);
+        let min = rf.min(gf).min(bf);
+        let l = (max + min) / 2.0;
+        let chroma = max - min;
+        let s = if chroma == 0.0 {
+            0.0
+        } else {
+            chroma / (1.0 - (2.0 * l - 1.0).abs())
+        };
+        let hue = if chroma == 0.0 {
+            0.0
+        } else if max == rf {
+            60.0 * (((gf - bf) / chroma) % 6.0)
+        } else if max == gf {
+            60.0 * (((bf - rf) / chroma) + 2.0)
+        } else {
+            60.0 * (((rf - gf) / chroma) + 4.0)
+        };
+        let hue = if hue < 0.0 { hue + 360.0 } else { hue };
+        let score =
+            chroma * (0.4 + 0.6 * s) * (0.6 + 0.4 * (1.0 - (2.0 * l - 1.0).abs()));
+        if chroma < 0.12 || score <= 0.15 {
+            continue;
+        }
+        candidates.push((score, hue, color));
+    }
+    candidates.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut picks: Vec<(f64, String)> = Vec::new();
+    for pass in 0..2 {
+        for (_score, hue, color) in &candidates {
+            if picks.len() >= 3 {
+                break;
+            }
+            if pass == 0 {
+                let too_close = picks.iter().any(|(existing_hue, _)| {
+                    let d = (existing_hue - hue).abs() % 360.0;
+                    let d = if d > 180.0 { 360.0 - d } else { d };
+                    d < 40.0
+                });
+                if too_close {
+                    continue;
+                }
+            }
+            if picks.iter().any(|(_, existing)| existing == color) {
+                continue;
+            }
+            picks.push((*hue, color.clone()));
+        }
+    }
+    if picks.is_empty() {
+        return vec![
+            theme_role(roles, "primary", "#eeb7d1"),
+            theme_role(roles, "secondary", "#dfbdcc"),
+            theme_role(roles, "tertiary", "#f3d5ff"),
+        ];
+    }
+    if picks.len() == 1 {
+        let first = picks[0].1.clone();
+        picks.push((picks[0].0, first));
+    }
+    if picks.len() == 2 {
+        picks.push((picks[0].0, picks[0].1.clone()));
+    }
+    picks
+        .into_iter()
+        .take(3)
+        .map(|(_, color)| color)
+        .collect()
+}
+
+fn rgb_mix(a: &str, b: &str, t: f64) -> String {
+    let ca = hex_rgb(a);
+    let cb = hex_rgb(b);
+    let t = t.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| x as f64 + (y as f64 - x as f64) * t;
+    rgb_hex(
+        mix(ca[0], cb[0]),
+        mix(ca[1], cb[1]),
+        mix(ca[2], cb[2]),
+    )
+}
+
+fn rgb_gradient(stops: &[String], t: f64) -> String {
+    let t = t.clamp(0.0, 1.0);
+    if stops.is_empty() {
+        return "#ffffff".into();
+    }
+    if stops.len() == 1 {
+        return stops[0].clone();
+    }
+    let pos = t * (stops.len() - 1) as f64;
+    let idx = (pos.floor() as usize).min(stops.len() - 2);
+    rgb_mix(&stops[idx], &stops[idx + 1], pos - idx as f64)
+}
+
+fn rgb_static_colors(state: &LookState) -> Vec<String> {
+    let n = state.rgb_led_count.max(1);
+    let mut out = Vec::new();
+    for i in 0..n {
+        let t = if n == 1 {
+            0.0
+        } else {
+            i as f64 / (n - 1) as f64
+        };
+        out.push(rgb_gradient(&state.rgb_palette, t));
+    }
+    out
+}
+
+fn rgb_apply_now(state: &mut LookState) {
+    if !state.rgb_enabled || !state.rgb_available {
+        return;
+    }
+    let colors = rgb_static_colors(state);
+    let mut hex: Vec<String> = Vec::new();
+    for color in &colors {
+        let [r, g, b] = hex_rgb(color);
+        hex.push(format!("{:02X}{:02X}{:02X}", r, g, b));
+    }
+    let joined = hex.join(",");
+    let signature = format!("s:{}:{}", state.rgb_device, joined);
+    if signature == state.rgb_last_signature {
+        return;
+    }
+    state.rgb_last_signature = signature;
+    let _ = Command::new("openrgb")
+        .args([
+            "--device",
+            &state.rgb_device.to_string(),
+            "--mode",
+            "Direct",
+            "--color",
+            &joined,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn parse_openrgb_devices(text: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut current: Option<(usize, usize)> = None;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if let Some((idx, _rest)) = trimmed.split_once(':') {
+            if !idx.is_empty() && idx.chars().all(|ch| ch.is_ascii_digit()) {
+                if let Some(item) = current.take() {
+                    out.push(item);
+                }
+                let index = idx.parse::<usize>().unwrap_or(0);
+                current = Some((index, 1));
+                continue;
+            }
+        }
+        if let Some(item) = current.as_mut() {
+            if let Some(pos) = line.find("LEDs:") {
+                let rest = &line[pos + 5..];
+                let count = rest.matches('\'').count() / 2;
+                if count > 0 {
+                    item.1 = count;
+                }
+            }
+        }
+    }
+    if let Some(item) = current {
+        out.push(item);
+    }
+    out
+}
+
+fn rgb_detect(state: &mut LookState) {
+    let output = Command::new("timeout")
+        .args(["4", "openrgb", "--list-detailed"])
+        .output();
+    let ok = match &output {
+        Ok(output) => output.status.success(),
+        Err(_) => false,
+    };
+    let text = output
+        .map(|output| String::from_utf8_lossy(&output.stdout).to_string())
+        .unwrap_or_default();
+    let devices = parse_openrgb_devices(&text);
+    if ok && !devices.is_empty() {
+        state.rgb_available = true;
+        state.rgb_device = devices[0].0;
+        state.rgb_led_count = devices[0].1.max(1);
+        state.rgb_last_signature.clear();
+        if state.rgb_enabled {
+            rgb_apply_now(state);
+        }
+    } else {
+        state.rgb_available = false;
+        state.rgb_next_detect = Instant::now() + Duration::from_secs(5);
+    }
+}
+
+fn write_input(state: &mut LookState, kind: &str, content: &str) {
+    let path = match kind {
+        "dark" => sharkshell_cache().join("dynamic-theme-dark"),
+        "amount" => sharkshell_cache().join("transparency-level"),
+        "flag" => sharkshell_cache().join("transparent-mode"),
+        "blur" => sharkshell_cache().join("blur-radius"),
+        "corner" => sharkshell_cache().join("corner-radius"),
+        "rgb" => sharkshell_cache().join("static-rgb-enabled"),
+        _ => return,
+    };
+    let _ = write_file(&path, content);
+    match kind {
+        "dark" => state.watch_dark = content.to_string(),
+        "amount" => state.watch_amount = content.to_string(),
+        "flag" => state.watch_flag = content.to_string(),
+        "blur" => state.watch_blur = content.to_string(),
+        "corner" => state.watch_corner = content.to_string(),
+        "rgb" => state.watch_rgb = content.to_string(),
+        _ => {}
+    }
+}
+
+fn save_theme_cache(state: &mut LookState, obj: &Value, mode: &str, wall: &str) {
+    let text = serde_json::to_string(obj).unwrap_or_default();
+    let cache = sharkshell_cache();
+    let _ = write_file(&cache.join("dynamic-scheme.json"), &text);
+    let _ = write_file(&cache.join("dynamic-scheme-wall"), wall);
+    let _ = write_file(&cache.join("dynamic-scheme-mode"), mode);
+    if mode == "dark" {
+        state.scheme_text_dark = text.clone();
+        state.scheme_wall_dark = wall.to_string();
+        let _ = write_file(&cache.join("dynamic-scheme-dark.json"), &text);
+        let _ = write_file(&cache.join("dynamic-scheme-wall-dark"), wall);
+    } else {
+        state.scheme_text_light = text.clone();
+        state.scheme_wall_light = wall.to_string();
+        let _ = write_file(&cache.join("dynamic-scheme-light.json"), &text);
+        let _ = write_file(&cache.join("dynamic-scheme-wall-light"), wall);
+    }
+}
+
+fn prewarm(state: &mut LookState, tx: &mpsc::Sender<GenResult>) {
+    if state.generating || state.prewarm_inflight {
+        return;
+    }
+    if state.scheme_wall.is_empty()
+        || state.wallpaper.is_empty()
+        || state.wallpaper != state.scheme_wall
+    {
+        return;
+    }
+    let other_mode = if state.dark_mode { "light" } else { "dark" };
+    let (other_text, other_wall) = if state.dark_mode {
+        (&state.scheme_text_light, &state.scheme_wall_light)
+    } else {
+        (&state.scheme_text_dark, &state.scheme_wall_dark)
+    };
+    if !other_text.is_empty() && other_wall == &state.scheme_wall {
+        return;
+    }
+    state.prewarm_inflight = true;
+    spawn_generation(
+        tx.clone(),
+        state.scheme_wall.clone(),
+        other_mode.to_string(),
+        false,
+    );
+}
+
+fn regenerate(state: &mut LookState, tx: &mpsc::Sender<GenResult>) {
+    if state.generating || state.wallpaper.is_empty() {
+        return;
+    }
+    state.generating = true;
+    state.gen_wall = state.wallpaper.clone();
+    state.gen_mode = if state.dark_mode { "dark" } else { "light" }.to_string();
+    state.retry_at = None;
+    let mode = state.gen_mode.clone();
+    let wall = state.gen_wall.clone();
+    spawn_generation(tx.clone(), wall, mode, true);
+}
+
+fn set_dark_internal(state: &mut LookState, dark: bool, tx: &mpsc::Sender<GenResult>) {
+    if state.dark_mode == dark {
+        return;
+    }
+    state.dark_mode = dark;
+    write_input(state, "dark", if dark { "1" } else { "0" });
+    state.last_theme_sig.clear();
+    let mode = if dark { "dark" } else { "light" };
+    let cached_text = if dark {
+        &state.scheme_text_dark
+    } else {
+        &state.scheme_text_light
+    };
+    let cached_wall = if dark {
+        &state.scheme_wall_dark
+    } else {
+        &state.scheme_wall_light
+    };
+    let applied = if !state.wallpaper.is_empty()
+        && cached_wall == &state.wallpaper
+        && parse_scheme_text(cached_text, Some(mode))
+            .map(|obj| {
+                apply_scheme_value(state, &obj);
+                state.scheme_wall = state.wallpaper.clone();
+                true
+            })
+            .unwrap_or(false)
+    {
+        true
+    } else {
+        false
+    };
+    if !applied && !state.wallpaper.is_empty() {
+        regenerate(state, tx);
+    }
+    if applied {
+        prewarm(state, tx);
+    }
+}
+
+fn watch_inputs(state: &mut LookState, tx: &mpsc::Sender<GenResult>) {
+    let cache = sharkshell_cache();
+    let mut dirty = false;
+
+    if let Some(text) = read_trim(&cache.join("dynamic-theme-dark")) {
+        if text != state.watch_dark {
+            state.watch_dark = text.clone();
+            let dark = text != "0";
+            set_dark_internal(state, dark, tx);
+            dirty = true;
+        }
+    }
+    if let Some(text) = read_trim(&cache.join("transparency-level")) {
+        if text != state.watch_amount {
+            state.watch_amount = text.clone();
+            if let Ok(value) = text.parse::<f64>() {
+                state.amount = value.clamp(0.0, AMOUNT_MAX);
+                dirty = true;
+            }
+        }
+    }
+    if let Some(text) = read_trim(&cache.join("transparent-mode")) {
+        if text != state.watch_flag {
+            state.watch_flag = text.clone();
+            state.transparency = text == "1";
+            dirty = true;
+        }
+    }
+    if let Some(text) = read_trim(&cache.join("blur-radius")) {
+        if text != state.watch_blur {
+            state.watch_blur = text.clone();
+            if let Ok(value) = text.parse::<f64>() {
+                state.blur_radius = value.clamp(0.0, RADIUS_MAX);
+                dirty = true;
+            }
+        }
+    }
+    if let Some(text) = read_trim(&cache.join("corner-radius")) {
+        if text != state.watch_corner {
+            state.watch_corner = text.clone();
+            if let Ok(value) = text.parse::<f64>() {
+                state.corner_radius = value.clamp(0.0, RADIUS_MAX);
+                dirty = true;
+            }
+        }
+    }
+    if let Some(raw) = read_trim(&cache.join("static-rgb-enabled")) {
+        let text = raw.to_lowercase();
+        if text != state.watch_rgb {
+            state.watch_rgb = text.clone();
+            let enabled = matches!(text.as_str(), "1" | "true" | "on");
+            if enabled != state.rgb_enabled {
+                state.rgb_enabled = enabled;
+                state.rgb_last_signature.clear();
+                if enabled {
+                    if state.rgb_available {
+                        rgb_apply_now(state);
+                    } else {
+                        state.rgb_next_detect = Instant::now();
+                    }
+                }
+                dirty = true;
+            }
+        }
+    }
+    if dirty {
+        state.rgb_palette = palette_colors(&state.roles);
+    }
+}
+
+fn apply_outputs(ctx: &Ctx, state: &mut LookState) {
+    let colors = ThemeColors::from_state(state);
+    let alpha = if state.transparency {
+        fmt_num(((1.0 - state.amount) * 100.0).round() / 100.0, 2)
+    } else {
+        "1".to_string()
+    };
+    let mut kitty_changed = false;
+    let mut niri_changed = false;
+
+    let config = sharkshell_config();
+    let kitty_dynamic = config.join("kitty/kitty-dynamic.conf");
+    let foot_dynamic = config.join("foot/foot-dynamic.ini");
+    let kitty_trans = config.join("kitty/kitty-transparency.conf");
+    let border_file = niri_dir().join("borders.kdl");
+    let trans_file = niri_dir().join("transparency.kdl");
+    let blur_file = niri_dir().join("blur.kdl");
+    let corners_file = niri_dir().join("corners.kdl");
+
+    if write_file(&kitty_dynamic, &kitty_text(&colors)) {
+        kitty_changed = true;
+    }
+    if write_file(&foot_dynamic, &foot_text(&colors, &alpha)) {
+        kitty_changed = true;
+    }
+    if write_file(&border_file, &niri_borders_text(state)) {
+        niri_changed = true;
+    }
+
+    let amount_text = fmt_num((state.amount * 100.0).round() / 100.0, 2);
+    let flag_text = if state.transparency { "1" } else { "0" };
+    let amount_path = sharkshell_cache().join("transparency-level");
+    let flag_path = sharkshell_cache().join("transparent-mode");
+    if read_trim(&amount_path).as_deref() != Some(amount_text.as_str()) {
+        write_input(state, "amount", &amount_text);
+    }
+    if read_trim(&flag_path).as_deref() != Some(flag_text) {
+        write_input(state, "flag", flag_text);
+    }
+    if write_file(&trans_file, &niri_transparency_text(state.transparency)) {
+        niri_changed = true;
+    }
+    if write_file(&blur_file, &niri_blur_text(state.blur_radius)) {
+        niri_changed = true;
+    }
+    if write_file(&corners_file, &niri_corners_text(state.corner_radius)) {
+        niri_changed = true;
+    }
+    if write_file(
+        &kitty_trans,
+        &kitty_transparency_text(state.transparency, state.amount),
+    ) {
+        kitty_changed = true;
+    }
+
+    let theme_sig = {
+        let mut keys: Vec<&String> = state.roles.keys().collect();
+        keys.sort();
+        let mut sig = format!("{}|", state.dark_mode);
+        for key in keys {
+            sig.push_str(key);
+            sig.push('=');
+            sig.push_str(&state.roles[key]);
+            sig.push(';');
+        }
+        sig.push_str(&format!(
+            "{}|{}|{}",
+            state.scheme, state.flavour, state.variant
+        ));
+        sig
+    };
+    if theme_sig != state.last_theme_sig {
+        state.last_theme_sig = theme_sig;
+        push_app_theme(state);
+    }
+
+    if kitty_changed || niri_changed {
+        schedule_reloads(state, kitty_changed, niri_changed);
+    }
+    let _ = ctx;
+}
+
+pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
+    let (gen_tx, gen_rx) = mpsc::channel::<GenResult>();
+    let mut state = LookState::load();
+    let _ = write_file(
+        &sharkshell_cache().join("dynamic-theme-dark"),
+        if state.dark_mode { "1" } else { "0" },
+    );
+    apply_outputs(&ctx, &mut state);
+    rgb_detect(&mut state);
+    state.publish_all(&ctx);
+
+    loop {
+        let mut changed = false;
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(message) => {
+                let op = message.get("op").and_then(Value::as_str).unwrap_or("");
+                match op {
+                    "look.sync" | "theme.sync" => {
+                        let wall = message
+                            .get("wallpaper")
+                            .or_else(|| message.get("path"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        if !wall.is_empty() && wall != state.wallpaper {
+                            state.wallpaper = wall;
+                            let mode = if state.dark_mode { "dark" } else { "light" };
+                            let cached_text = if state.dark_mode {
+                                &state.scheme_text_dark
+                            } else {
+                                &state.scheme_text_light
+                            };
+                            let cached_wall = if state.dark_mode {
+                                &state.scheme_wall_dark
+                            } else {
+                                &state.scheme_wall_light
+                            };
+                            let use_cached = cached_wall == &state.wallpaper
+                                && parse_scheme_text(cached_text, Some(mode))
+                                    .map(|obj| {
+                                        apply_scheme_value(&mut state, &obj);
+                                        state.scheme_wall = state.wallpaper.clone();
+                                        true
+                                    })
+                                    .unwrap_or(false);
+                            if use_cached {
+                                state.last_theme_sig.clear();
+                                prewarm(&mut state, &gen_tx);
+                            } else if state.roles.is_empty()
+                                || state.scheme_wall != state.wallpaper
+                            {
+                                regenerate(&mut state, &gen_tx);
+                            }
+                            changed = true;
+                        }
+                    }
+                    "look.wallpaper" | "theme.wallpaper" => {
+                        let wall = message
+                            .get("path")
+                            .or_else(|| message.get("wallpaper"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        if wall != state.wallpaper {
+                            state.wallpaper = wall;
+                            let mode = if state.dark_mode { "dark" } else { "light" };
+                            let cached_text = if state.dark_mode {
+                                &state.scheme_text_dark
+                            } else {
+                                &state.scheme_text_light
+                            };
+                            let cached_wall = if state.dark_mode {
+                                &state.scheme_wall_dark
+                            } else {
+                                &state.scheme_wall_light
+                            };
+                            let use_cached = !state.wallpaper.is_empty()
+                                && cached_wall == &state.wallpaper
+                                && parse_scheme_text(cached_text, Some(mode))
+                                    .map(|obj| {
+                                        apply_scheme_value(&mut state, &obj);
+                                        state.scheme_wall = state.wallpaper.clone();
+                                        true
+                                    })
+                                    .unwrap_or(false);
+                            if use_cached {
+                                state.last_theme_sig.clear();
+                                prewarm(&mut state, &gen_tx);
+                            } else if !state.wallpaper.is_empty() {
+                                regenerate(&mut state, &gen_tx);
+                            }
+                            changed = true;
+                        }
+                    }
+                    "theme.regenerate"
+                    | "look.regenerate"
+                    | "dynamictheme.regenerate" => {
+                        state.scheme_wall.clear();
+                        regenerate(&mut state, &gen_tx);
+                        changed = true;
+                    }
+                    "theme.setDark" | "look.setDark" | "dynamictheme.setDark" => {
+                        let dark = message
+                            .get("dark")
+                            .or_else(|| message.get("value"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(!state.dark_mode);
+                        set_dark_internal(&mut state, dark, &gen_tx);
+                        changed = true;
+                    }
+                    "theme.toggleDark" | "dynamictheme.toggleDark" => {
+                        let dark = !state.dark_mode;
+                        set_dark_internal(&mut state, dark, &gen_tx);
+                        changed = true;
+                    }
+                    "theme.refreshFoot" | "look.refreshFoot" | "transparency.refreshFoot" => {
+                        changed = true;
+                    }
+                    "transparency.setTransparent"
+                    | "transparency.set"
+                    | "transparency.enable"
+                    | "transparency.disable" => {
+                        let value = match op {
+                            "transparency.enable" => true,
+                            "transparency.disable" => false,
+                            _ => message
+                                .get("value")
+                                .or_else(|| message.get("transparent"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(!state.transparency),
+                        };
+                        if value != state.transparency {
+                            state.transparency = value;
+                            write_input(
+                                &mut state,
+                                "flag",
+                                if value { "1" } else { "0" },
+                            );
+                            changed = true;
+                        }
+                    }
+                    "transparency.toggle" => {
+                        let value = !state.transparency;
+                        state.transparency = value;
+                        write_input(
+                            &mut state,
+                            "flag",
+                            if value { "1" } else { "0" },
+                        );
+                        changed = true;
+                    }
+                    "transparency.setAmount" | "transparency.setLevel" => {
+                        let value = message
+                            .get("value")
+                            .or_else(|| message.get("amount"))
+                            .and_then(Value::as_f64)
+                            .unwrap_or(state.amount);
+                        state.amount = value.clamp(0.0, AMOUNT_MAX);
+                        let text =
+                            fmt_num((state.amount * 100.0).round() / 100.0, 2);
+                        write_input(&mut state, "amount", &text);
+                        changed = true;
+                    }
+                    "transparency.resetAmount" => {
+                        state.amount = AMOUNT_DEF;
+                        let text = fmt_num((state.amount * 100.0).round() / 100.0, 2);
+                        write_input(&mut state, "amount", &text);
+                        changed = true;
+                    }
+                    "blur.set" | "blur.setRadius" => {
+                        let value = message
+                            .get("value")
+                            .or_else(|| message.get("radius"))
+                            .and_then(Value::as_f64)
+                            .unwrap_or(state.blur_radius);
+                        state.blur_radius = value.clamp(0.0, RADIUS_MAX);
+                        let text = fmt_num(state.blur_radius, 1);
+                        write_input(&mut state, "blur", &text);
+                        changed = true;
+                    }
+                    "blur.reset" => {
+                        state.blur_radius = BLUR_DEF;
+                        write_input(&mut state, "blur", "16");
+                        changed = true;
+                    }
+                    "corner.set" | "corner.setRadius" => {
+                        let value = message
+                            .get("value")
+                            .or_else(|| message.get("radius"))
+                            .and_then(Value::as_f64)
+                            .unwrap_or(state.corner_radius);
+                        state.corner_radius = value.clamp(0.0, RADIUS_MAX);
+                        let text = fmt_num(state.corner_radius, 1);
+                        write_input(&mut state, "corner", &text);
+                        changed = true;
+                    }
+                    "corner.reset" => {
+                        state.corner_radius = CORNER_DEF;
+                        write_input(&mut state, "corner", "16");
+                        changed = true;
+                    }
+                    "apptheme.push" => {
+                        push_app_theme(&state);
+                        changed = true;
+                    }
+                    "apptheme.reset" => {
+                        reset_app_theme();
+                        state.last_theme_sig.clear();
+                        changed = true;
+                    }
+                    "rgb.setEnabled" => {
+                        let value = message
+                            .get("value")
+                            .or_else(|| message.get("enabled"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(!state.rgb_enabled);
+                        if value != state.rgb_enabled {
+                            state.rgb_enabled = value;
+                            write_input(
+                                &mut state,
+                                "rgb",
+                                if value { "1" } else { "0" },
+                            );
+                            state.rgb_last_signature.clear();
+                            if value {
+                                if state.rgb_available {
+                                    rgb_apply_now(&mut state);
+                                } else {
+                                    state.rgb_next_detect = Instant::now();
+                                }
+                            }
+                            changed = true;
+                        }
+                    }
+                    "rgb.detect" => {
+                        rgb_detect(&mut state);
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+
+        while let Ok(result) = gen_rx.try_recv() {
+            if result.apply {
+                state.generating = false;
+                if let Some(obj) = result.result {
+                    if result.wall == state.wallpaper
+                        && result.mode
+                            == if state.dark_mode { "dark" } else { "light" }
+                    {
+                        if apply_scheme_value(&mut state, &obj) {
+                            state.scheme_wall = result.wall.clone();
+                            state.retry_wall.clear();
+                            save_theme_cache(
+                                &mut state,
+                                &obj,
+                                &result.mode,
+                                &result.wall,
+                            );
+                            state.last_theme_sig.clear();
+                            state.rgb_palette = palette_colors(&state.roles);
+                            if state.rgb_enabled && state.rgb_available {
+                                state.rgb_last_signature.clear();
+                                rgb_apply_now(&mut state);
+                            }
+                        }
+                    } else if !state.wallpaper.is_empty()
+                        && state.scheme_wall != state.wallpaper
+                    {
+                        regenerate(&mut state, &gen_tx);
+                    }
+                } else if result.wall == state.wallpaper {
+                    if state.retry_wall != result.wall {
+                        state.retry_wall = result.wall.clone();
+                        state.retry_at =
+                            Some(Instant::now() + Duration::from_millis(2500));
+                    }
+                }
+                changed = true;
+            } else {
+                state.prewarm_inflight = false;
+                if let Some(obj) = result.result {
+                    if result.wall == state.wallpaper {
+                        save_theme_cache(
+                            &mut state,
+                            &obj,
+                            &result.mode,
+                            &result.wall,
+                        );
+                    }
+                }
+            }
+        }
+
+        let now = Instant::now();
+        if now >= state.next_watch {
+            state.next_watch = now + Duration::from_millis(400);
+            watch_inputs(&mut state, &gen_tx);
+        }
+        if let Some(retry_at) = state.retry_at {
+            if now >= retry_at {
+                state.retry_at = None;
+                if state.wallpaper == state.retry_wall
+                    && !state.wallpaper.is_empty()
+                {
+                    regenerate(&mut state, &gen_tx);
+                }
+            }
+        }
+        if state.rgb_enabled && now >= state.rgb_next_detect {
+            rgb_detect(&mut state);
+            changed = true;
+        }
+        if let Some(at) = state.kitty_reload_at {
+            if now >= at {
+                state.kitty_reload_at = None;
+                reload_kitty();
+            }
+        }
+        if let Some(at) = state.niri_reload_at {
+            if now >= at {
+                state.niri_reload_at = None;
+                reload_niri();
+            }
+        }
+        if changed {
+            apply_outputs(&ctx, &mut state);
+        }
+        if !state.generating && !state.prewarm_inflight {
+            prewarm(&mut state, &gen_tx);
+        }
+        state.publish_all(&ctx);
+    }
+}

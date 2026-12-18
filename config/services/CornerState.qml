@@ -2,6 +2,7 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import qs.services
 
 Scope {
   id: root
@@ -14,17 +15,15 @@ Scope {
 
   function setRadius(v) {
     v = parseFloat(v)
-    if (isNaN(v)) return
-    root.radius = Math.min(root.max, Math.max(0, v))
+    if (isNaN(v))
+      return
+    v = Math.min(root.max, Math.max(0, v))
+    root.radius = v
+    Daemon.send({ op: "corner.set", value: v })
   }
 
   function reset() {
     root.setRadius(root.def)
-  }
-
-  onRadiusChanged: {
-    if (root.ready && !root.loading)
-      radiusFile.setText(String(Math.round(root.radius * 10) / 10))
   }
 
   IpcHandler {
@@ -33,19 +32,14 @@ Scope {
     function reset(): void { root.reset() }
   }
 
-  FileView {
-    id: radiusFile
-    path: Quickshell.env("HOME") + "/.cache/sharkshell/corner-radius"
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      root.loading = true
-      const v = parseFloat(text().trim())
-      if (!isNaN(v)) root.radius = Math.min(root.max, Math.max(0, v))
-      root.loading = false
+  Connections {
+    target: Daemon
+    function onMessage(msg) {
+      if (!msg || msg.type !== "corner")
+        return
+      if (msg.radius !== undefined)
+        root.radius = Math.min(root.max, Math.max(0, Number(msg.radius) || 0))
       root.ready = true
     }
-    onLoadFailed: root.ready = true
-    onFileChanged: reload()
   }
 }
