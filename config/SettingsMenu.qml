@@ -28,27 +28,16 @@ Item {
 
   readonly property int navWidth: 208
   readonly property int pagePadding: 20
-  readonly property real desiredHeight: Math.max(424, Math.min(570, (Window.window ? Window.window.height : 900) - 80))
 
   readonly property var tabs: [
-    { name: "Appearance", glyph: "wallpaper", key: "appearance" },
-    { name: "Sound", glyph: "audio-volume-high", key: "sound" },
-    { name: "Account", glyph: "user-circle", key: "account" },
-    { name: "Visualizer", glyph: "equalizer", key: "visualizer" },
-    { name: "OpenRGB", glyph: "palette", key: "openrgb" },
-    { name: "Power", glyph: "suspend", key: "power" },
-    { name: "Apps", glyph: "settings", key: "apps" },
-    { name: "About", glyph: "info", key: "about" }
+    { name: "Appearance", glyph: "wallpaper" },
+    { name: "Sound", glyph: "audio-volume-high" },
+    { name: "Account", glyph: "user-circle" },
+    { name: "Visualizer", glyph: "equalizer" },
+    { name: "Power", glyph: "suspend", },
+    { name: "Apps", glyph: "settings", },
+    { name: "About", glyph: "info", }
   ]
-
-  function tabKey() {
-    const tab = root.tabs[root.activeTab]
-    return tab ? String(tab.key || "") : ""
-  }
-
-  function isTab(key) {
-    return root.tabKey() === key
-  }
 
   function fmtDur(s) {
     if (s <= 0) return "off"
@@ -58,7 +47,8 @@ Item {
   }
 
   readonly property var themeItems: [
-    { name: "Wallpaper", glyph: "wallpaper", action: "wallpaper", hint: "Set desktop wallpaper" }
+    { name: "Wallpaper", glyph: "wallpaper", action: "wallpaper", hint: "Set desktop wallpaper" },
+    { name: "Static colors", glyph: "brightness", kind: "staticRgb" }
   ]
 
   readonly property var sources: !root.shown ? [] : Pipewire.nodes.values
@@ -84,51 +74,8 @@ Item {
     return arr
   }
 
-  readonly property var visualItems: {
-    const arr = !VisualizerState.visualizerAvailable ? [] : [
-      { kind: "mode" }, { kind: "bars" }, { kind: "topbar" }, { kind: "thickness" },
-      { kind: "fps" }, { kind: "smoothing" }, { kind: "width" }
-    ]
-    return arr
-  }
-  readonly property var openRgbItems: {
-    const arr = [
-      { kind: "enabled" },
-      { kind: "static" },
-      { kind: "visualizer" },
-      { kind: "brightness" }
-    ]
-    if (OpenRgbState.deviceCount > 1)
-      arr.push({ kind: "device" })
-    return arr
-  }
-  readonly property var currentItems: {
-    const key = root.tabKey()
-    if (key === "appearance")
-      return root.themeItems
-    if (key === "sound")
-      return root.audioModel
-    if (key === "visualizer")
-      return root.visualItems
-    if (key === "openrgb")
-      return root.openRgbItems
-    if (key === "apps")
-      return root.appsItems
-    return []
-  }
-
-  function openRgbIndex(kind) {
-    for (let i = 0; i < root.openRgbItems.length; i++) {
-      if (root.openRgbItems[i].kind === kind)
-        return i
-    }
-    return -1
-  }
-
-  function currentKind() {
-    const item = root.currentItems[root.selIdx]
-    return item ? String(item.kind || "") : ""
-  }
+  readonly property var visualItems: !VisualizerState.visualizerAvailable ? [] : [{ kind: "mode" }, { kind: "bars" }, { kind: "topbar" }, { kind: "thickness" }, { kind: "fps" }, { kind: "smoothing" }, { kind: "width" }]
+  readonly property var currentItems: root.activeTab === 0 ? root.themeItems : (root.activeTab === 5 ? root.appsItems : (root.activeTab === 3 ? root.visualItems : (root.activeTab === 2 || root.activeTab === 4 || root.activeTab === 6 ? [] : root.audioModel)))
 
   property int expandedApp: -1
   readonly property var appsItems: DefaultApps.rows
@@ -180,37 +127,30 @@ Item {
     const item = root.currentItems[i]
     if (!item || item.header)
       return
-    const key = root.tabKey()
-    if (key === "appearance") {
-      SettingsState.close()
-      root.choose(item.action)
-    } else if (key === "apps") {
+    if (root.activeTab === 0) {
+      if (item.kind === "staticRgb") {
+        root.selIdx = i
+        StaticRgbState.setEnabled(!StaticRgbState.enabled)
+      } else {
+        SettingsState.close()
+        root.choose(item.action)
+      }
+    } else if (root.activeTab === 5) {
       root.toggleApp(i)
-    } else if (key === "visualizer") {
+    } else if (root.activeTab === 3) {
       root.selIdx = i
-      if (item.kind === "mode") VisualizerState.cycleMode()
-      else if (item.kind === "bars") VisualizerState.cycleBars()
-      else if (item.kind === "topbar") VisualizerState.toggleTopbar()
-      else if (item.kind === "thickness") VisualizerState.cycleThickness()
-      else if (item.kind === "fps") VisualizerState.cycleFps()
-      else if (item.kind === "smoothing") VisualizerState.cycleWaveSmoothing()
-      else if (item.kind === "width") VisualizerState.cycleWidth()
-    } else if (key === "openrgb") {
-      root.selIdx = i
-      if (item.kind === "enabled")
-        OpenRgbState.setEnabled(!OpenRgbState.enabled)
-      else if (item.kind === "static")
-        OpenRgbState.setMode("static")
-      else if (item.kind === "visualizer") {
-        if (OpenRgbState.available)
-          OpenRgbState.setMode("visualizer")
-      } else if (item.kind === "device")
-        OpenRgbState.cycleDevice()
+      if (i === 0) VisualizerState.cycleMode()
+      else if (i === 1) VisualizerState.cycleBars()
+      else if (i === 2) VisualizerState.toggleTopbar()
+      else if (i === 3) VisualizerState.cycleThickness()
+      else if (i === 4) VisualizerState.cycleFps()
+      else if (i === 5) VisualizerState.cycleWaveSmoothing()
+      else VisualizerState.cycleWidth()
     } else {
       root.selIdx = i
       if (item.type === "source")
         Audio.setDefaultSource(item.id)
-      else if (item.type === "sink")
+      else
         Audio.setDefaultSink(item.id)
     }
   }
@@ -285,25 +225,10 @@ Item {
     root.hoverIdx = -1
     root.hoverTab = -1
     SettingsState.startTab = 0
-    pageFlick.contentY = 0
     VisualizerState.checkBackends()
   }
   function grabFocus() {
     focusTimer.restart()
-  }
-  function ensureVisible(item) {
-    if (!item || !root.shown)
-      return
-    const y = item.mapToItem(swipeContent, 0, 0).y
-    const top = pageFlick.contentY
-    const bottom = top + pageFlick.height
-    const margin = 12
-    if (y < top + margin)
-      pageFlick.contentY = Math.max(0, y - margin)
-    else if (y + item.height > bottom - margin) {
-      const maxY = Math.max(0, pageFlick.contentHeight - pageFlick.height)
-      pageFlick.contentY = Math.min(maxY, y + item.height - pageFlick.height + margin)
-    }
   }
   onShownChanged: {
     if (shown)
@@ -531,6 +456,22 @@ Item {
                       subtitle: DynamicTheme.darkMode ? "Dark colors are active" : "Light colors are active"
                       checked: DynamicTheme.darkMode
                       onToggled: v => DynamicTheme.setDarkMode(v)
+                    }
+
+                    Divider {}
+
+                    SwitchRow {
+                      icon: "brightness"
+                      label: "Static colors"
+                      subtitle: StaticRgbState.available
+                        ? "Override RGB with wallpaper colors"
+                        : "OpenRGB server not detected"
+                      checked: StaticRgbState.enabled
+                      active: root.selIdx === 1
+                      onToggled: v => {
+                        root.selIdx = 1
+                        StaticRgbState.setEnabled(v)
+                      }
                     }
                   }
 
@@ -951,185 +892,6 @@ Item {
                   width: pageFlick.width
                   viewHeight: pageFlick.height
 
-                  SectionTitle { text: "OPENRGB" }
-
-                  Group {
-                    SwitchRow {
-                      icon: "brightness"
-                      label: "Enable lighting"
-                      subtitle: OpenRgbState.available
-                        ? "Control RGB lighting with OpenRGB"
-                        : "OpenRGB server not detected"
-                      checked: OpenRgbState.enabled
-                      active: root.selIdx === root.openRgbIndex("enabled")
-                      onToggled: v => {
-                        root.selIdx = root.openRgbIndex("enabled")
-                        OpenRgbState.setEnabled(v)
-                      }
-                    }
-
-                    Divider {}
-
-                    ChoiceRow {
-                      icon: "palette"
-                      label: "Static"
-                      subtitle: "Fixed colors taken from the wallpaper"
-                      selected: OpenRgbState.mode === "static"
-                      active: root.selIdx === root.openRgbIndex("static")
-                      onActivated: {
-                        root.selIdx = root.openRgbIndex("static")
-                        OpenRgbState.setMode("static")
-                      }
-                    }
-
-                    Divider {}
-
-                    ChoiceRow {
-                      icon: "equalizer"
-                      label: "Visualizer"
-                      subtitle: OpenRgbState.available
-                        ? "Official OpenRGB audio-reactive effect"
-                        : "OpenRGB server not detected"
-                      selected: OpenRgbState.mode === "visualizer"
-                      dimmed: !OpenRgbState.available
-                      active: root.selIdx === root.openRgbIndex("visualizer")
-                      onActivated: {
-                        root.selIdx = root.openRgbIndex("visualizer")
-                        if (OpenRgbState.available)
-                          OpenRgbState.setMode("visualizer")
-                      }
-                    }
-                  }
-
-                  SectionTitle { text: "Color" }
-
-                  Group {
-                    Item {
-                      Layout.fillWidth: true
-                      Layout.preferredHeight: 58
-
-                      RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 14
-                        anchors.rightMargin: 14
-                        spacing: 14
-
-                        Rectangle {
-                          Layout.preferredWidth: 34
-                          Layout.preferredHeight: 34
-                          radius: M3.shapeFull
-                          color: M3.surfaceContainerHighest
-
-                          QIcon {
-                            x: (parent.width - width) / 2
-                            y: (parent.height - height) / 2
-                            name: "palette"
-                            size: 19
-                            color: M3.surfaceVariantOn
-                          }
-                        }
-
-                        ColumnLayout {
-                          Layout.fillWidth: true
-                          spacing: 1
-
-                          NativeText {
-                            Layout.fillWidth: true
-                            text: "Wallpaper colors"
-                            color: M3.surfaceOn
-                            font.family: root.fontFamily
-                            font.pixelSize: 13
-                            font.weight: Font.DemiBold
-                            elide: Text.ElideRight
-                          }
-
-                          NativeText {
-                            Layout.fillWidth: true
-                            text: "Applied in Static mode"
-                            color: M3.surfaceVariantOn
-                            font.family: root.fontFamily
-                            font.pixelSize: 11
-                            elide: Text.ElideRight
-                          }
-                        }
-
-                        Row {
-                          Layout.alignment: Qt.AlignVCenter
-                          spacing: 6
-
-                          Repeater {
-                            model: OpenRgbState.wallpaperColors
-                            delegate: Rectangle {
-                              required property var modelData
-                              width: 14
-                              height: 14
-                              radius: M3.shapeFull
-                              color: modelData
-                              border.color: M3.outlineVariant
-                              border.width: 1 / root.dpr
-                            }
-                          }
-                        }
-                      }
-                    }
-
-                    Divider {}
-
-                    SliderRow {
-                      icon: "brightness"
-                      label: "Brightness"
-                      value: OpenRgbState.brightness / 100
-                      text: OpenRgbState.brightness + "%"
-                      active: root.selIdx === root.openRgbIndex("brightness")
-                      onUserSet: v => {
-                        root.selIdx = root.openRgbIndex("brightness")
-                        OpenRgbState.setBrightness(v * 100)
-                      }
-                      onReset: {
-                        root.selIdx = root.openRgbIndex("brightness")
-                        OpenRgbState.resetBrightness()
-                      }
-                    }
-                  }
-
-                  SectionTitle { text: "DEVICE" }
-
-                  Group {
-                    InfoRow {
-                      label: "Device"
-                      value: OpenRgbState.available ? OpenRgbState.deviceName : "Not detected"
-                    }
-
-                    Divider { Layout.leftMargin: 18 }
-
-                    InfoRow {
-                      label: "LEDs"
-                      value: OpenRgbState.available ? String(OpenRgbState.ledCount) : "—"
-                    }
-
-                    Divider {
-                      Layout.leftMargin: 18
-                      visible: OpenRgbState.deviceCount > 1
-                    }
-
-                    ValueRow {
-                      visible: OpenRgbState.deviceCount > 1
-                      icon: "device-desktop"
-                      label: "Switch device"
-                      valueText: String(OpenRgbState.deviceIndex + 1) + " / " + String(OpenRgbState.deviceCount)
-                      active: root.selIdx === root.openRgbIndex("device")
-                      onActivated: {
-                        root.selIdx = root.openRgbIndex("device")
-                        OpenRgbState.cycleDevice()
-                      }
-                    }
-                  }
-                }
-
-                Page {
-                  width: pageFlick.width
-                  viewHeight: pageFlick.height
-
                   SectionTitle { text: "Performance" }
 
                   Group {
@@ -1458,13 +1220,6 @@ Item {
         return
       }
       if (event.key === Qt.Key_Escape) { SettingsState.close(); event.accepted = true; return }
-      if ((event.key === Qt.Key_Left || event.key === Qt.Key_Right)
-          && root.tabKey() === "openrgb" && root.currentKind() === "brightness") {
-        const step = (event.modifiers & Qt.ShiftModifier) ? 1 : 5
-        OpenRgbState.setBrightness(OpenRgbState.brightness + (event.key === Qt.Key_Right ? step : -step))
-        event.accepted = true
-        return
-      }
       if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
         root.activeTab = event.key === Qt.Key_Right
           ? (root.activeTab + 1) % root.tabs.length
@@ -1624,8 +1379,6 @@ Item {
     property bool active: false
     signal activated()
 
-    onActiveChanged: if (row.active) Qt.callLater(() => root.ensureVisible(row))
-
     Layout.fillWidth: true
     Layout.preferredHeight: 58
 
@@ -1708,8 +1461,6 @@ Item {
     property bool active: false
     signal toggled(bool checked)
 
-    onActiveChanged: if (row.active) Qt.callLater(() => root.ensureVisible(row))
-
     Layout.fillWidth: true
     Layout.preferredHeight: 58
 
@@ -1791,20 +1542,11 @@ Item {
     property string label: ""
     property string text: ""
     property real value: 0
-    property bool active: false
     signal userSet(real v)
     signal reset()
 
-    onActiveChanged: if (row.active) Qt.callLater(() => root.ensureVisible(row))
-
     Layout.fillWidth: true
     Layout.preferredHeight: 70
-
-    Rectangle {
-      anchors.fill: parent
-      color: row.active ? M3.primary : "transparent"
-      Behavior on color { CAnim {} }
-    }
 
     ColumnLayout {
       anchors.fill: parent
@@ -1821,28 +1563,25 @@ Item {
         QIcon {
           name: row.icon
           size: 19
-          color: row.active ? M3.primaryOn : M3.surfaceVariantOn
-          Behavior on color { CAnim {} }
+          color: M3.surfaceVariantOn
         }
 
         NativeText {
           Layout.fillWidth: true
           text: row.label
-          color: row.active ? M3.primaryOn : M3.surfaceOn
+          color: M3.surfaceOn
           font.family: root.fontFamily
           font.pixelSize: 12
           font.weight: Font.DemiBold
           elide: Text.ElideRight
-          Behavior on color { CAnim {} }
         }
 
         NativeText {
           text: row.text
-          color: row.active ? M3.primaryOn : M3.surfaceVariantOn
+          color: M3.surfaceVariantOn
           font.family: root.fontFamily
           font.pixelSize: 11
           horizontalAlignment: Text.AlignRight
-          Behavior on color { CAnim {} }
         }
 
         IconBtn {
@@ -1860,8 +1599,6 @@ Item {
         Layout.preferredHeight: 26
         wheelEnabled: false
         value: row.value
-        accentColor: row.active ? M3.primaryOn : M3.primary
-        trackColor: row.active ? M3.overlay(M3.primaryOn, 0.35) : M3.secondaryContainer
         onUserSet: v => row.userSet(v)
       }
     }
@@ -1877,8 +1614,6 @@ Item {
     property bool active: false
     property bool dimmed: false
     signal activated()
-
-    onActiveChanged: if (row.active) Qt.callLater(() => root.ensureVisible(row))
 
     Layout.fillWidth: true
     Layout.preferredHeight: 58
@@ -1965,8 +1700,6 @@ Item {
     property string valueText: ""
     property bool active: false
     signal activated()
-
-    onActiveChanged: if (row.active) Qt.callLater(() => root.ensureVisible(row))
 
     Layout.fillWidth: true
     Layout.preferredHeight: 56
