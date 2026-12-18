@@ -7,6 +7,7 @@ Item {
   property string filePath: ""
   property real positionX: 0.5
   property real positionY: 0.5
+  property bool paused: false
 
   readonly property var currentSlot: bg.frontIsA ? slotA : slotB
   readonly property string currentKind: bg.currentSlot.kind
@@ -47,6 +48,10 @@ Item {
   onHeightChanged: bg.layoutAll()
   onPositionXChanged: bg.layoutAll()
   onPositionYChanged: bg.layoutAll()
+  onPausedChanged: {
+    slotA.syncPlayback()
+    slotB.syncPlayback()
+  }
   onFilePathChanged: bg.show(bg.filePath)
   Component.onCompleted: bg.show(bg.filePath)
 
@@ -88,6 +93,8 @@ Item {
     slot.opacity = 1
     const other = slot === slotA ? slotB : slotA
     other.opacity = 0
+    slot.syncPlayback()
+    other.syncPlayback()
   }
 
   function retry(slot) {
@@ -129,6 +136,7 @@ Item {
     property real contentY: 0
     property real contentWidth: 0
     property real contentHeight: 0
+    property bool activePlayback: false
 
     readonly property bool isFront: bg.frontIsA ? slot === slotA : slot === slotB
 
@@ -142,6 +150,7 @@ Item {
       failed = false
       naturalWidth = 0
       naturalHeight = 0
+      activePlayback = false
       player.stop()
       player.source = ""
       image.source = ""
@@ -149,7 +158,7 @@ Item {
       const url = Util.fileUrl(path)
       if (kind === "video") {
         player.source = url
-        player.play()
+        slot.syncPlayback()
       } else if (kind === "animated") {
         animated.source = url
       } else {
@@ -164,9 +173,10 @@ Item {
       failed = false
       const url = Util.fileUrl(filePath)
       if (kind === "video") {
+        activePlayback = false
         player.source = ""
         player.source = url
-        player.play()
+        slot.syncPlayback()
       } else if (kind === "animated") {
         animated.source = ""
         animated.source = url
@@ -176,15 +186,20 @@ Item {
       }
     }
 
-    function pausePlayback() {
-      if (kind === "video")
+    function syncPlayback() {
+      if (slot.kind !== "video")
+        return
+      const shouldPlay = !bg.paused && (slot.isFront || slot === bg.pendingSlot || slot.opacity > 0)
+      if (shouldPlay === slot.activePlayback)
+        return
+      slot.activePlayback = shouldPlay
+      if (shouldPlay)
+        player.play()
+      else
         player.pause()
     }
 
-    onOpacityChanged: {
-      if (opacity === 0 && !slot.isFront)
-        slot.pausePlayback()
-    }
+    onOpacityChanged: slot.syncPlayback()
 
     Behavior on opacity { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
 
@@ -226,7 +241,7 @@ Item {
       fillMode: Image.Stretch
       asynchronous: true
       cache: false
-      playing: slot.isFront || slot.opacity > 0
+      playing: (slot.isFront || slot.opacity > 0) && !bg.paused
       onStatusChanged: {
         if (!visible)
           return

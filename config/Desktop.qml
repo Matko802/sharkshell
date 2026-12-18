@@ -21,12 +21,15 @@ Item {
   readonly property int gapX: 8
   readonly property int gapY: 4
   readonly property int rows: Math.max(1, Math.floor((height - topMargin - bottomMargin + gapY) / (cellH + gapY)))
+  readonly property int cols: Math.max(1, Math.floor((width - leftMargin * 2 + gapX) / (cellW + gapX)))
+  readonly property bool desktopClear: NiriState.focusedWindow === null && !OverviewState.open
+  readonly property bool iconsShown: !root.iconsHidden && root.desktopClear
 
   property var entries: []
   property var selectedPaths: []
-  property var iconPositions: ({})
+  property var iconOrder: []
   property var layout: ({})
-  property bool positionsLoaded: false
+  property bool orderLoaded: false
   property bool iconDragging: false
   property var dragOrigins: ({})
   property var dragPositions: ({})
@@ -47,7 +50,7 @@ Item {
   property var bandBase: []
 
   onEntriesChanged: root.rebuildLayout()
-  onIconPositionsChanged: root.rebuildLayout()
+  onIconOrderChanged: root.rebuildLayout()
   onWidthChanged: root.rebuildLayout()
   onHeightChanged: root.rebuildLayout()
 
@@ -105,82 +108,73 @@ Item {
     }
   }
 
-  function rectOverlaps(a, b) {
-    return a.x < b.x + root.cellW && a.x + root.cellW > b.x && a.y < b.y + root.cellH && a.y + root.cellH > b.y
+  function entryExists(path) {
+    for (let i = 0; i < root.entries.length; i++) {
+      if (root.entries[i].path === path)
+        return true
+    }
+    return false
+  }
+
+  function orderedPaths() {
+    const list = []
+    const seen = {}
+    for (let i = 0; i < root.iconOrder.length; i++) {
+      const path = root.iconOrder[i]
+      if (typeof path === "string" && root.entryExists(path) && !seen[path]) {
+        seen[path] = true
+        list.push(path)
+      }
+    }
+    for (let i = 0; i < root.entries.length; i++) {
+      const path = root.entries[i].path
+      if (!seen[path]) {
+        seen[path] = true
+        list.push(path)
+      }
+    }
+    return list
+  }
+
+  function nearestSlot(x, y) {
+    const col = Math.max(0, Math.min(root.cols - 1, Math.round((x - root.leftMargin) / (root.cellW + root.gapX))))
+    const row = Math.max(0, Math.min(root.rows - 1, Math.round((y - root.topMargin) / (root.cellH + root.gapY))))
+    return col * root.rows + row
   }
 
   function rebuildLayout() {
     const out = {}
-    const occupied = []
-    for (let i = 0; i < root.entries.length; i++) {
-      const path = root.entries[i].path
-      const saved = root.iconPositions[path]
-      if (!saved)
-        continue
-      const x = Math.max(0, Math.min(root.width - root.cellW, saved.x))
-      const y = Math.max(0, Math.min(root.height - root.cellH, saved.y))
-      out[path] = { x: x, y: y }
-      occupied.push({ x: x, y: y })
-    }
-    let slot = 0
-    for (let i = 0; i < root.entries.length; i++) {
-      const path = root.entries[i].path
-      if (out[path])
-        continue
-      let pos = root.slotPosition(slot)
-      while (occupied.some(function(rect) { return root.rectOverlaps(pos, rect) })) {
-        slot++
-        pos = root.slotPosition(slot)
-      }
-      out[path] = pos
-      occupied.push(pos)
-      slot++
+    const order = root.orderedPaths()
+    for (let i = 0; i < order.length; i++) {
+      const pos = root.slotPosition(i)
+      out[order[i]] = { x: pos.x, y: pos.y, slot: i }
     }
     root.layout = out
   }
 
-  function persistLayout() {
-    if (!root.positionsLoaded)
-      return
-    const map = Object.assign({}, root.iconPositions)
-    let changed = false
-    for (let i = 0; i < root.entries.length; i++) {
-      const path = root.entries[i].path
-      if (!map[path] && root.layout[path]) {
-        map[path] = { x: root.layout[path].x, y: root.layout[path].y }
-        changed = true
-      }
-    }
-    if (changed) {
-      root.iconPositions = map
-      root.savePositions()
-    }
-  }
-
-  function loadPositions(raw) {
+  function loadOrder(raw) {
     let parsed = null
     try {
       parsed = JSON.parse(raw)
     } catch (e) {
       return
     }
-    if (!parsed || typeof parsed !== "object")
+    if (!Array.isArray(parsed))
       return
-    const clean = {}
-    for (const key in parsed) {
-      const v = parsed[key]
-      if (v && typeof v.x === "number" && typeof v.y === "number" && isFinite(v.x) && isFinite(v.y))
-        clean[key] = { x: v.x, y: v.y }
+    const clean = []
+    for (let i = 0; i < parsed.length; i++) {
+      if (typeof parsed[i] === "string" && clean.indexOf(parsed[i]) < 0)
+        clean.push(parsed[i])
     }
-    if (JSON.stringify(clean) === JSON.stringify(root.iconPositions))
+    if (JSON.stringify(clean) === JSON.stringify(root.iconOrder))
       return
-    root.iconPositions = clean
+    root.iconOrder = clean
   }
 
-  function savePositions() {
-    if (!root.positionsLoaded)
+  function saveOrder() {
+    if (!root.orderLoaded)
       return
-    positionsFile.setText(JSON.stringify(root.iconPositions))
+    orderFile.setText(JSON.stringify(root.iconOrder))
   }
 
   function positionFor(path) {
@@ -230,14 +224,38 @@ Item {
   function endIconDrag() {
     if (!root.iconDragging)
       return
-    const map = Object.assign({}, root.iconPositions)
-    for (const path in root.dragPositions)
-      map[path] = root.dragPositions[path]
-    root.iconPositions = map
-    root.savePositions()
+    const order = root.orderedPaths()
+    const total = order.length
+    const result = new Array(total).fill("")
+    const placed = {}
+    for (let i = 0; i < order.length; i++) {
+      const path = order[i]
+      if (!root.dragPositions[path])
+        continue
+      const pos = root.dragPositions[path]
+      let target = Math.max(0, Math.min(total - 1, root.nearestSlot(pos.x, pos.y)))
+      let guard = 0
+      while (result[target] !== "" && guard++ < total)
+        target = (target + 1) % total
+      result[target] = path
+      placed[path] = true
+    }
+    let slot = 0
+    for (let i = 0; i < order.length; i++) {
+      const path = order[i]
+      if (placed[path])
+        continue
+      while (slot < total && result[slot] !== "")
+        slot++
+      if (slot < total)
+        result[slot] = path
+    }
+    root.iconOrder = result
     root.dragPositions = ({})
     root.dragOrigins = ({})
     root.iconDragging = false
+    root.rebuildLayout()
+    root.saveOrder()
   }
 
   function cancelIconDrag() {
@@ -325,7 +343,7 @@ Item {
     }
     if (root.menuOpen)
       root.menuOpen = false
-    root.persistLayout()
+    root.rebuildLayout()
   }
 
   function applyEntries(entries) {
@@ -371,7 +389,7 @@ Item {
     }
     if (root.menuOpen)
       root.menuOpen = false
-    root.persistLayout()
+    root.rebuildLayout()
   }
 
   function iconFor(entry) {
@@ -577,18 +595,18 @@ Item {
   }
 
   FileView {
-    id: positionsFile
-    path: Quickshell.env("HOME") + "/.cache/quickshell-desktop-positions.json"
+    id: orderFile
+    path: Quickshell.env("HOME") + "/.cache/quickshell-desktop-grid.json"
     watchChanges: true
     printErrors: false
     onLoaded: {
-      root.loadPositions(text())
-      root.positionsLoaded = true
-      root.persistLayout()
+      root.loadOrder(text())
+      root.orderLoaded = true
+      root.rebuildLayout()
     }
     onLoadFailed: {
-      root.positionsLoaded = true
-      root.persistLayout()
+      root.orderLoaded = true
+      root.rebuildLayout()
     }
     onFileChanged: reload()
   }
@@ -615,7 +633,7 @@ Item {
     onPressed: function(mouse) {
       if (root.menuOpen)
         root.menuOpen = false
-      if (mouse.button === Qt.LeftButton && !root.iconsHidden) {
+      if (mouse.button === Qt.LeftButton && root.iconsShown) {
         root.bandBase = mouse.modifiers & Qt.ControlModifier ? root.selectedPaths.slice() : []
         if (!(mouse.modifiers & Qt.ControlModifier))
           root.clearSelection()
@@ -649,7 +667,7 @@ Item {
   }
 
   Repeater {
-    model: root.iconsHidden ? [] : root.entries
+    model: root.iconsShown ? root.entries : []
     delegate: Item {
       id: cell
 

@@ -48,6 +48,7 @@ Item {
 
   readonly property var themeItems: [
     { name: "Wallpaper", glyph: "wallpaper", action: "wallpaper", hint: "Set desktop wallpaper" },
+    { name: "Pause wallpaper", glyph: "player-pause", kind: "pauseWallpaper" },
     { name: "Static colors", glyph: "brightness", kind: "staticRgb" }
   ]
 
@@ -131,6 +132,9 @@ Item {
       if (item.kind === "staticRgb") {
         root.selIdx = i
         StaticRgbState.setEnabled(!StaticRgbState.enabled)
+      } else if (item.kind === "pauseWallpaper") {
+        root.selIdx = i
+        WallpaperState.cyclePauseMode()
       } else {
         SettingsState.close()
         root.choose(item.action)
@@ -450,6 +454,16 @@ Item {
 
                     Divider {}
 
+                    ValueRow {
+                      icon: "player-pause"
+                      label: "Pause wallpaper"
+                      valueText: WallpaperState.pauseModeLabel()
+                      active: root.selIdx === 1
+                      onActivated: root.activate(1)
+                    }
+
+                    Divider {}
+
                     SwitchRow {
                       icon: DynamicTheme.darkMode ? "dark-mode" : "light-mode"
                       label: "Dark mode"
@@ -467,9 +481,9 @@ Item {
                         ? "Override RGB with wallpaper colors"
                         : "OpenRGB server not detected"
                       checked: StaticRgbState.enabled
-                      active: root.selIdx === 1
+                      active: root.selIdx === 2
                       onToggled: v => {
-                        root.selIdx = 1
+                        root.selIdx = 2
                         StaticRgbState.setEnabled(v)
                       }
                     }

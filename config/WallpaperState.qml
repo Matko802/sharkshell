@@ -19,6 +19,8 @@ Scope {
   property real lockPositionY: 0.5
   property string lockPosition: "center"
 
+  property string pauseMode: "off"
+
   function clamp01(v) {
     v = parseFloat(v);
     if (isNaN(v)) return 0.5;
@@ -140,6 +142,40 @@ Scope {
         root.lockPositionY = root.clamp01(t)
     }
     onFileChanged: reload()
+  }
+
+  FileView {
+    id: pauseModeFile
+
+    path: Quickshell.env("HOME") + "/.cache/quickshell-wallpaper-pause"
+    watchChanges: true
+    printErrors: false
+    onLoaded: {
+      const mode = text().trim()
+      if (mode === "off" || mode === "fullscreen" || mode === "window")
+        root.pauseMode = mode
+    }
+    onFileChanged: reload()
+  }
+
+  function setPauseMode(mode) {
+    const valid = mode === "fullscreen" || mode === "window" ? mode : "off"
+    root.pauseMode = valid
+    pauseModeFile.setText(valid)
+  }
+
+  function cyclePauseMode() {
+    const modes = ["off", "fullscreen", "window"]
+    const idx = modes.indexOf(root.pauseMode)
+    root.setPauseMode(modes[(idx + 1) % modes.length])
+  }
+
+  function pauseModeLabel() {
+    if (root.pauseMode === "fullscreen")
+      return "Fullscreen"
+    if (root.pauseMode === "window")
+      return "Active window"
+    return "Never"
   }
 
   function set(p) {

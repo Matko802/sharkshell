@@ -457,6 +457,15 @@ ShellRoot {
   component Wallpaper: PanelWindow {
     id: window
 
+    readonly property bool wallpaperPaused: {
+      const mode = WallpaperState.pauseMode
+      if (mode === "fullscreen")
+        return root.fsActive
+      if (mode === "window")
+        return root.activeTop !== null
+      return false
+    }
+
     anchors.top: true
     anchors.bottom: true
     anchors.left: true
@@ -487,6 +496,7 @@ ShellRoot {
         filePath: WallpaperState.path
         positionX: WallpaperState.positionX
         positionY: WallpaperState.positionY
+        paused: window.wallpaperPaused
       }
     }
   }
