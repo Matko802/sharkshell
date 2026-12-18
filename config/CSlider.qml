@@ -8,6 +8,8 @@ Item {
   property real wheelStep: 0.04
   property bool wavy: false
   property bool wheelEnabled: true
+  property color accentColor: M3.primary
+  property color trackColor: M3.secondaryContainer
   signal userSet(real v)
 
   implicitWidth: 120
@@ -107,7 +109,7 @@ Item {
     Rectangle {
       anchors.fill: parent
       radius: M3.shapeFull
-      color: M3.primary
+      color: root.accentColor
       visible: root.waveAmount < 0.01
 
       Behavior on color {
@@ -123,7 +125,7 @@ Item {
       frequency: 5
       phase: root.wavePhase
       fullLength: root.width
-      color: M3.primary
+      color: root.accentColor
       visible: root.waveAmount >= 0.01
     }
   }
@@ -145,7 +147,7 @@ Item {
       width: Math.max(0, root.width - root.remainingX)
       height: root.trackHeight
       radius: M3.shapeFull
-      color: M3.secondaryContainer
+      color: root.trackColor
       opacity: root.remainingOpacity
 
       Behavior on color {
@@ -162,7 +164,7 @@ Item {
     width: root.handleWidth
     height: root.handleHeight
     radius: M3.shapeFull
-    color: M3.primary
+    color: root.accentColor
 
     Behavior on color {
       CAnim {}

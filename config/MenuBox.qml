@@ -15,6 +15,9 @@ Item {
   readonly property bool clockOpen: ClockState.open && (!ClockState.screen || ClockState.screen === root.targetScreen)
   readonly property bool settingsOpen: SettingsState.open && (!SettingsState.screen || SettingsState.screen === root.targetScreen)
   readonly property bool open: root.clockOpen || root.settingsOpen
+  readonly property real settingsHeight: settingsLoader.item && settingsLoader.item.desiredHeight
+    ? settingsLoader.item.desiredHeight : 424
+  readonly property real cardHeight: root.mode === 2 ? root.settingsHeight : 424
   readonly property Item blurItem: cardBlur
 
   property bool shown: false
@@ -149,7 +152,7 @@ Item {
   Rectangle {
     id: card
     width: Pixel.snap(700, root.dpr)
-    height: Pixel.snap(424, root.dpr)
+    height: Pixel.snap(root.cardHeight, root.dpr)
     x: Pixel.snap((root.width - width) / 2, root.dpr)
     y: 10 - (height + 22) * root.offsetScale
     opacity: TransparencyState.transparent ? 1 : 1 - root.offsetScale
@@ -159,6 +162,7 @@ Item {
     radius: M3.shapeExtraLarge
     clip: true
     visible: root.shown
+    Behavior on height { Anim { type: Anim.FastEffects } }
 
     Item {
       id: clockContent

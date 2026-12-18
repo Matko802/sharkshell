@@ -10,6 +10,7 @@ Scope {
   readonly property string cacheDir: Quickshell.env("HOME") + "/.cache/sharkshell"
   readonly property string visStateDir: root.cacheDir + "/openrgb-visualizer"
   readonly property string visConfigDir: root.visStateDir + "/OpenRGB"
+  readonly property string guiPidFile: root.visStateDir + "/gui.pid"
   readonly property string helperScript: Quickshell.shellPath("openrgb_visualizer.py")
   readonly property int effectFps: 60
   readonly property var modes: ["static", "visualizer"]
@@ -141,6 +142,14 @@ Scope {
     m = String(m || "").toLowerCase()
     if (root.modes.indexOf(m) < 0)
       return
+    if (root.mode === m) {
+      root.lastSignature = ""
+      if (root.visualizerActive)
+        root.requestHelper()
+      else
+        root.scheduleApply()
+      return
+    }
     root.mode = m
   }
 
@@ -319,8 +328,21 @@ Scope {
     helperProc.running = true
   }
 
+  function guiCommand() {
+    return ["sh", "-c",
+      "mkdir -p \"$1\" && printf '%s\\n' \"$$\" > \"$2\" && exec openrgb --config \"$3\" --startminimized",
+      "sh", root.visStateDir, root.guiPidFile, root.visConfigDir]
+  }
+
+  function cleanupStaleGui() {
+    if (cleanupProc.running)
+      return
+    cleanupProc.running = true
+  }
+
   function startVisualizerGui() {
-    if (!root.visualizerActive || !root.helperApplied || root.guiStopping || guiProc.running)
+    if (!root.visualizerActive || !root.helperApplied || root.guiStopping
+        || guiProc.running || cleanupProc.running)
       return
     guiProc.running = true
   }
@@ -390,12 +412,16 @@ Scope {
     } else {
       root.helperDirty = false
       root.stopVisualizerGui()
+      root.cleanupStaleGui()
       if (!root.guiStopping)
         root.scheduleApply()
     }
   }
 
-  Component.onCompleted: root.detect()
+  Component.onCompleted: {
+    root.cleanupStaleGui()
+    root.detect()
+  }
 
   Connections {
     target: DynamicTheme
@@ -577,12 +603,32 @@ Scope {
   }
 
   Process {
+    id: cleanupProc
+    command: ["sh", "-c",
+      "cfg=\"$1\"; pidf=\"$2\"; "
+      + "if [ -s \"$pidf\" ]; then "
+      + "p=$(cat \"$pidf\" 2>/dev/null); "
+      + "case \"$p\" in ''|*[!0-9]*) ;; *) "
+      + "if kill -0 \"$p\" 2>/dev/null && tr '\\0' ' ' < \"/proc/$p/cmdline\" 2>/dev/null | grep -F -- \"openrgb --config $cfg\" >/dev/null; then "
+      + "kill \"$p\" 2>/dev/null || true; fi;; esac; fi; "
+      + "for d in /proc/[0-9]*; do "
+      + "p=${d#/proc/}; [ \"$p\" = \"$$\" ] && continue; "
+      + "cmd=$(tr '\\0' ' ' < \"$d/cmdline\" 2>/dev/null) || continue; "
+      + "case \"$cmd\" in *\"openrgb --config $cfg\"*) kill \"$p\" 2>/dev/null || true;; esac; "
+      + "done; rm -f \"$pidf\"",
+      "sh", root.visConfigDir, root.guiPidFile]
+    onExited: if (root.visualizerActive && root.helperApplied)
+      root.startVisualizerGui()
+  }
+
+  Process {
     id: helperProc
     onExited: exitCode => {
       const sig = root.helperRunningSignature
       root.helperRunningSignature = ""
       if (!root.visualizerActive) {
         root.helperDirty = false
+        root.scheduleApply()
         return
       }
       if (exitCode === 0)
@@ -602,7 +648,7 @@ Scope {
 
   Process {
     id: guiProc
-    command: ["openrgb", "--config", root.visConfigDir, "--startminimized"]
+    command: root.guiCommand()
     environment: ({
       "QT_QPA_PLATFORM": "offscreen",
       "XDG_CONFIG_HOME": root.visStateDir,
@@ -612,6 +658,7 @@ Scope {
       guiStopTimer.stop()
       root.guiStopping = false
       if (!root.visualizerActive) {
+        root.cleanupStaleGui()
         root.scheduleApply()
       } else if (root.helperApplied) {
         guiRestart.restart()

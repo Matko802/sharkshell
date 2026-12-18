@@ -28,6 +28,12 @@ Item {
 
   readonly property int navWidth: 208
   readonly property int pagePadding: 20
+  readonly property real maxCardHeight: Math.max(424, Math.min(680, (Window.window ? Window.window.height : 900) - 80))
+  readonly property real desiredHeight: {
+    const page = swipeRow.children[root.activeTab]
+    const content = page && page.naturalHeight ? page.naturalHeight : 0
+    return Math.max(424, Math.min(root.maxCardHeight, 64 + 10 + content))
+  }
 
   readonly property var tabs: [
     { name: "Appearance", glyph: "wallpaper", key: "appearance" },
@@ -88,14 +94,14 @@ Item {
       { kind: "mode" }, { kind: "bars" }, { kind: "topbar" }, { kind: "thickness" },
       { kind: "fps" }, { kind: "smoothing" }, { kind: "width" }
     ]
-    arr.push({ kind: "rgbStatic" }, { kind: "rgbVisualizer" })
     return arr
   }
   readonly property var openRgbItems: {
     const arr = [
       { kind: "enabled" },
       { kind: "static" },
-      { kind: "visualizer" }
+      { kind: "visualizer" },
+      { kind: "brightness" }
     ]
     if (OpenRgbState.deviceCount > 1)
       arr.push({ kind: "device" })
@@ -124,12 +130,9 @@ Item {
     return -1
   }
 
-  function visualIndex(kind) {
-    for (let i = 0; i < root.visualItems.length; i++) {
-      if (root.visualItems[i].kind === kind)
-        return i
-    }
-    return -1
+  function currentKind() {
+    const item = root.currentItems[root.selIdx]
+    return item ? String(item.kind || "") : ""
   }
 
   property int expandedApp: -1
@@ -197,11 +200,6 @@ Item {
       else if (item.kind === "fps") VisualizerState.cycleFps()
       else if (item.kind === "smoothing") VisualizerState.cycleWaveSmoothing()
       else if (item.kind === "width") VisualizerState.cycleWidth()
-      else if (item.kind === "rgbStatic") OpenRgbState.setMode("static")
-      else if (item.kind === "rgbVisualizer") {
-        if (VisualizerState.visualizerAvailable)
-          OpenRgbState.setMode("visualizer")
-      }
     } else if (key === "openrgb") {
       root.selIdx = i
       if (item.kind === "enabled")
@@ -209,7 +207,7 @@ Item {
       else if (item.kind === "static")
         OpenRgbState.setMode("static")
       else if (item.kind === "visualizer") {
-        if (VisualizerState.visualizerAvailable)
+        if (OpenRgbState.available)
           OpenRgbState.setMode("visualizer")
       } else if (item.kind === "device")
         OpenRgbState.cycleDevice()
@@ -292,10 +290,25 @@ Item {
     root.hoverIdx = -1
     root.hoverTab = -1
     SettingsState.startTab = 0
+    pageFlick.contentY = 0
     VisualizerState.checkBackends()
   }
   function grabFocus() {
     focusTimer.restart()
+  }
+  function ensureVisible(item) {
+    if (!item || !root.shown)
+      return
+    const y = item.mapToItem(swipeContent, 0, 0).y
+    const top = pageFlick.contentY
+    const bottom = top + pageFlick.height
+    const margin = 12
+    if (y < top + margin)
+      pageFlick.contentY = Math.max(0, y - margin)
+    else if (y + item.height > bottom - margin) {
+      const maxY = Math.max(0, pageFlick.contentHeight - pageFlick.height)
+      pageFlick.contentY = Math.min(maxY, y + item.height - pageFlick.height + margin)
+    }
   }
   onShownChanged: {
     if (shown)
@@ -937,40 +950,6 @@ Item {
                       onActivated: root.activate(6)
                     }
                   }
-
-                  SectionTitle { text: "OPENRGB" }
-
-                  Group {
-                    ChoiceRow {
-                      icon: "palette"
-                      label: "Static"
-                      subtitle: "Wallpaper colors without audio reactivity"
-                      selected: OpenRgbState.mode === "static"
-                      active: root.selIdx === root.visualIndex("rgbStatic")
-                      onActivated: {
-                        root.selIdx = root.visualIndex("rgbStatic")
-                        OpenRgbState.setMode("static")
-                      }
-                    }
-
-                    Divider {}
-
-                    ChoiceRow {
-                      icon: "equalizer"
-                      label: "Visualizer"
-                      subtitle: OpenRgbState.available
-                        ? "Official OpenRGB audio-reactive effect"
-                        : "OpenRGB server not detected"
-                      selected: OpenRgbState.mode === "visualizer"
-                      dimmed: !OpenRgbState.available
-                      active: root.selIdx === root.visualIndex("rgbVisualizer")
-                      onActivated: {
-                        root.selIdx = root.visualIndex("rgbVisualizer")
-                        if (OpenRgbState.available)
-                          OpenRgbState.setMode("visualizer")
-                      }
-                    }
-                  }
                 }
 
                 Page {
@@ -1106,8 +1085,15 @@ Item {
                       label: "Brightness"
                       value: OpenRgbState.brightness / 100
                       text: OpenRgbState.brightness + "%"
-                      onUserSet: v => OpenRgbState.setBrightness(v * 100)
-                      onReset: OpenRgbState.resetBrightness()
+                      active: root.selIdx === root.openRgbIndex("brightness")
+                      onUserSet: v => {
+                        root.selIdx = root.openRgbIndex("brightness")
+                        OpenRgbState.setBrightness(v * 100)
+                      }
+                      onReset: {
+                        root.selIdx = root.openRgbIndex("brightness")
+                        OpenRgbState.resetBrightness()
+                      }
                     }
                   }
 
@@ -1477,6 +1463,13 @@ Item {
         return
       }
       if (event.key === Qt.Key_Escape) { SettingsState.close(); event.accepted = true; return }
+      if ((event.key === Qt.Key_Left || event.key === Qt.Key_Right)
+          && root.tabKey() === "openrgb" && root.currentKind() === "brightness") {
+        const step = (event.modifiers & Qt.ShiftModifier) ? 1 : 5
+        OpenRgbState.setBrightness(OpenRgbState.brightness + (event.key === Qt.Key_Right ? step : -step))
+        event.accepted = true
+        return
+      }
       if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
         root.activeTab = event.key === Qt.Key_Right
           ? (root.activeTab + 1) % root.tabs.length
@@ -1601,6 +1594,7 @@ Item {
     id: page
 
     property real viewHeight: 0
+    readonly property real naturalHeight: pageCol.implicitHeight
 
     default property alias contentData: pageCol.data
 
@@ -1635,6 +1629,8 @@ Item {
     property string subtitle: ""
     property bool active: false
     signal activated()
+
+    onActiveChanged: if (row.active) Qt.callLater(() => root.ensureVisible(row))
 
     Layout.fillWidth: true
     Layout.preferredHeight: 58
@@ -1718,6 +1714,8 @@ Item {
     property bool active: false
     signal toggled(bool checked)
 
+    onActiveChanged: if (row.active) Qt.callLater(() => root.ensureVisible(row))
+
     Layout.fillWidth: true
     Layout.preferredHeight: 58
 
@@ -1799,11 +1797,20 @@ Item {
     property string label: ""
     property string text: ""
     property real value: 0
+    property bool active: false
     signal userSet(real v)
     signal reset()
 
+    onActiveChanged: if (row.active) Qt.callLater(() => root.ensureVisible(row))
+
     Layout.fillWidth: true
     Layout.preferredHeight: 70
+
+    Rectangle {
+      anchors.fill: parent
+      color: row.active ? M3.primary : "transparent"
+      Behavior on color { CAnim {} }
+    }
 
     ColumnLayout {
       anchors.fill: parent
@@ -1820,25 +1827,28 @@ Item {
         QIcon {
           name: row.icon
           size: 19
-          color: M3.surfaceVariantOn
+          color: row.active ? M3.primaryOn : M3.surfaceVariantOn
+          Behavior on color { CAnim {} }
         }
 
         NativeText {
           Layout.fillWidth: true
           text: row.label
-          color: M3.surfaceOn
+          color: row.active ? M3.primaryOn : M3.surfaceOn
           font.family: root.fontFamily
           font.pixelSize: 12
           font.weight: Font.DemiBold
           elide: Text.ElideRight
+          Behavior on color { CAnim {} }
         }
 
         NativeText {
           text: row.text
-          color: M3.surfaceVariantOn
+          color: row.active ? M3.primaryOn : M3.surfaceVariantOn
           font.family: root.fontFamily
           font.pixelSize: 11
           horizontalAlignment: Text.AlignRight
+          Behavior on color { CAnim {} }
         }
 
         IconBtn {
@@ -1856,6 +1866,8 @@ Item {
         Layout.preferredHeight: 26
         wheelEnabled: false
         value: row.value
+        accentColor: row.active ? M3.primaryOn : M3.primary
+        trackColor: row.active ? M3.overlay(M3.primaryOn, 0.35) : M3.secondaryContainer
         onUserSet: v => row.userSet(v)
       }
     }
@@ -1871,6 +1883,8 @@ Item {
     property bool active: false
     property bool dimmed: false
     signal activated()
+
+    onActiveChanged: if (row.active) Qt.callLater(() => root.ensureVisible(row))
 
     Layout.fillWidth: true
     Layout.preferredHeight: 58
@@ -1957,6 +1971,8 @@ Item {
     property string valueText: ""
     property bool active: false
     signal activated()
+
+    onActiveChanged: if (row.active) Qt.callLater(() => root.ensureVisible(row))
 
     Layout.fillWidth: true
     Layout.preferredHeight: 56
