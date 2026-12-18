@@ -21,6 +21,7 @@ Item {
   readonly property int gapX: 8
   readonly property int gapY: 4
   readonly property int rows: Math.max(1, Math.floor((height - topMargin - bottomMargin + gapY) / (cellH + gapY)))
+  readonly property int cols: Math.max(1, Math.floor((width - leftMargin * 2 + gapX) / (cellW + gapX)))
   readonly property bool desktopClear: NiriState.focusedWindow === null && !OverviewState.open
   readonly property bool iconsShown: !root.iconsHidden && root.desktopClear
 
@@ -100,42 +101,74 @@ Item {
     root.selectedPaths = []
   }
 
-  function slotPosition(slot) {
+  function cellKey(col, row) {
+    return col + "," + row
+  }
+
+  function clampCell(col, row) {
     return {
-      x: root.leftMargin + Math.floor(slot / root.rows) * (root.cellW + root.gapX),
-      y: root.topMargin + (slot % root.rows) * (root.cellH + root.gapY)
+      col: Math.max(0, Math.min(root.cols - 1, col)),
+      row: Math.max(0, Math.min(root.rows - 1, row))
     }
   }
 
-  function rectOverlaps(a, b) {
-    return a.x < b.x + root.cellW && a.x + root.cellW > b.x && a.y < b.y + root.cellH && a.y + root.cellH > b.y
+  function nearestCell(x, y) {
+    const col = Math.round((x - root.leftMargin) / (root.cellW + root.gapX))
+    const row = Math.round((y - root.topMargin) / (root.cellH + root.gapY))
+    return root.clampCell(col, row)
+  }
+
+  function cellPosition(col, row) {
+    return {
+      x: root.leftMargin + col * (root.cellW + root.gapX),
+      y: root.topMargin + row * (root.cellH + root.gapY)
+    }
+  }
+
+  function freeCellFrom(col, row, occupied) {
+    const total = Math.max(1, root.cols * root.rows)
+    let slot = col * root.rows + row
+    for (let i = 0; i < total; i++) {
+      const nextCol = Math.floor(slot / root.rows) % root.cols
+      const nextRow = slot % root.rows
+      if (!occupied[root.cellKey(nextCol, nextRow)])
+        return { col: nextCol, row: nextRow }
+      slot = (slot + 1) % total
+    }
+    return root.clampCell(col, row)
   }
 
   function rebuildLayout() {
     const out = {}
-    const occupied = []
+    const used = {}
     for (let i = 0; i < root.entries.length; i++) {
       const path = root.entries[i].path
       const saved = root.iconPositions[path]
-      if (!saved)
+      if (!saved || typeof saved.col !== "number" || typeof saved.row !== "number")
         continue
-      const x = Math.max(0, Math.min(root.width - root.cellW, saved.x))
-      const y = Math.max(0, Math.min(root.height - root.cellH, saved.y))
-      out[path] = { x: x, y: y }
-      occupied.push({ x: x, y: y })
+      const cell = root.clampCell(Math.floor(saved.col), Math.floor(saved.row))
+      const key = root.cellKey(cell.col, cell.row)
+      if (used[key])
+        continue
+      used[key] = path
+      const pos = root.cellPosition(cell.col, cell.row)
+      out[path] = { x: pos.x, y: pos.y, col: cell.col, row: cell.row }
     }
     let slot = 0
     for (let i = 0; i < root.entries.length; i++) {
       const path = root.entries[i].path
       if (out[path])
         continue
-      let pos = root.slotPosition(slot)
-      while (occupied.some(function(rect) { return root.rectOverlaps(pos, rect) })) {
+      let col = Math.floor(slot / root.rows)
+      let row = slot % root.rows
+      while (used[root.cellKey(col, row)]) {
         slot++
-        pos = root.slotPosition(slot)
+        col = Math.floor(slot / root.rows)
+        row = slot % root.rows
       }
-      out[path] = pos
-      occupied.push(pos)
+      used[root.cellKey(col, row)] = path
+      const pos = root.cellPosition(col, row)
+      out[path] = { x: pos.x, y: pos.y, col: col, row: row }
       slot++
     }
     root.layout = out
@@ -153,8 +186,8 @@ Item {
     const clean = {}
     for (const key in parsed) {
       const v = parsed[key]
-      if (v && typeof v.x === "number" && typeof v.y === "number" && isFinite(v.x) && isFinite(v.y))
-        clean[key] = { x: v.x, y: v.y }
+      if (v && typeof v.col === "number" && typeof v.row === "number" && isFinite(v.col) && isFinite(v.row))
+        clean[key] = { col: Math.floor(v.col), row: Math.floor(v.row) }
     }
     if (JSON.stringify(clean) === JSON.stringify(root.iconPositions))
       return
@@ -215,11 +248,75 @@ Item {
     if (!root.iconDragging)
       return
     const map = {}
+    const occupied = {}
+    const original = {}
     for (let i = 0; i < root.entries.length; i++) {
       const path = root.entries[i].path
-      const pos = root.dragPositions[path] || root.layout[path]
-      if (pos)
-        map[path] = { x: pos.x, y: pos.y }
+      const pos = root.layout[path]
+      if (!pos || typeof pos.col !== "number" || typeof pos.row !== "number")
+        continue
+      const cell = root.clampCell(pos.col, pos.row)
+      const key = root.cellKey(cell.col, cell.row)
+      if (occupied[key])
+        continue
+      original[path] = cell
+      map[path] = { col: cell.col, row: cell.row }
+      occupied[key] = path
+    }
+    const moved = []
+    for (let i = 0; i < root.entries.length; i++) {
+      const path = root.entries[i].path
+      if (root.dragPositions[path] && original[path])
+        moved.push(path)
+    }
+    if (moved.length === 0) {
+      root.cancelIconDrag()
+      return
+    }
+    const vacated = []
+    for (let i = 0; i < moved.length; i++) {
+      const path = moved[i]
+      const cell = original[path]
+      vacated.push(cell)
+      const key = root.cellKey(cell.col, cell.row)
+      if (occupied[key] === path)
+        delete occupied[key]
+      delete map[path]
+    }
+    const evicted = []
+    for (let i = 0; i < moved.length; i++) {
+      const path = moved[i]
+      const dragPos = root.dragPositions[path]
+      let cell = root.nearestCell(dragPos.x, dragPos.y)
+      let key = root.cellKey(cell.col, cell.row)
+      if (occupied[key]) {
+        const other = occupied[key]
+        evicted.push({ path: other, cell: original[other] || cell })
+        delete occupied[key]
+        delete map[other]
+      }
+      if (occupied[key]) {
+        cell = root.freeCellFrom(cell.col, cell.row, occupied)
+        key = root.cellKey(cell.col, cell.row)
+      }
+      map[path] = { col: cell.col, row: cell.row }
+      occupied[key] = path
+    }
+    for (let i = 0; i < evicted.length; i++) {
+      const item = evicted[i]
+      let cell = null
+      for (let j = 0; j < vacated.length; j++) {
+        const key = root.cellKey(vacated[j].col, vacated[j].row)
+        if (!occupied[key]) {
+          cell = root.clampCell(vacated[j].col, vacated[j].row)
+          break
+        }
+      }
+      if (!cell)
+        cell = root.freeCellFrom(item.cell.col, item.cell.row, occupied)
+      const key = root.cellKey(cell.col, cell.row)
+      map[item.path] = { col: cell.col, row: cell.row }
+      occupied[key] = item.path
     }
     root.dragPositions = ({})
     root.dragOrigins = ({})
@@ -566,7 +663,7 @@ Item {
 
   FileView {
     id: positionsFile
-    path: Quickshell.env("HOME") + "/.cache/quickshell-desktop-positions-v2.json"
+    path: Quickshell.env("HOME") + "/.cache/quickshell-desktop-grid-cells.json"
     watchChanges: true
     printErrors: false
     onLoaded: {
