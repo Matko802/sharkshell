@@ -1382,6 +1382,15 @@ fn rgb_apply_now(state: &mut LookState) {
         .status();
 }
 
+fn refresh_rgb_palette(state: &mut LookState) {
+    let palette = palette_colors(&state.roles);
+    if palette == state.rgb_palette {
+        return;
+    }
+    state.rgb_palette = palette;
+    rgb_apply_now(state);
+}
+
 fn parse_openrgb_devices(text: &str) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut current: Option<(usize, usize)> = None;
@@ -1426,15 +1435,23 @@ fn rgb_detect(state: &mut LookState) {
         .unwrap_or_default();
     let devices = parse_openrgb_devices(&text);
     if ok && !devices.is_empty() {
+        let device = devices[0].0;
+        let led_count = devices[0].1.max(1);
+        let changed = !state.rgb_available
+            || state.rgb_device != device
+            || state.rgb_led_count != led_count;
         state.rgb_available = true;
-        state.rgb_device = devices[0].0;
-        state.rgb_led_count = devices[0].1.max(1);
-        state.rgb_last_signature.clear();
+        state.rgb_device = device;
+        state.rgb_led_count = led_count;
+        if changed {
+            state.rgb_last_signature.clear();
+        }
         if state.rgb_enabled {
             rgb_apply_now(state);
         }
     } else {
         state.rgb_available = false;
+        state.rgb_last_signature.clear();
         state.rgb_next_detect = Instant::now() + Duration::from_secs(5);
     }
 }
@@ -1557,6 +1574,7 @@ fn set_dark_internal(state: &mut LookState, dark: bool, tx: &mpsc::Sender<GenRes
         regenerate(state, tx);
     }
     if applied {
+        refresh_rgb_palette(state);
         prewarm(state, tx);
     }
 }
@@ -1627,7 +1645,7 @@ fn watch_inputs(state: &mut LookState, tx: &mpsc::Sender<GenResult>) {
         }
     }
     if dirty {
-        state.rgb_palette = palette_colors(&state.roles);
+        refresh_rgb_palette(state);
     }
 }
 
@@ -1766,6 +1784,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             {
                                 regenerate(&mut state, &gen_tx);
                             }
+                            refresh_rgb_palette(&mut state);
                             changed = true;
                         }
                     }
@@ -1804,6 +1823,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             } else if !state.wallpaper.is_empty() {
                                 regenerate(&mut state, &gen_tx);
                             }
+                            refresh_rgb_palette(&mut state);
                             changed = true;
                         }
                     }
@@ -1976,11 +1996,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                                 &result.wall,
                             );
                             state.last_theme_sig.clear();
-                            state.rgb_palette = palette_colors(&state.roles);
-                            if state.rgb_enabled && state.rgb_available {
-                                state.rgb_last_signature.clear();
-                                rgb_apply_now(&mut state);
-                            }
+                            refresh_rgb_palette(&mut state);
                         }
                     } else if !state.wallpaper.is_empty()
                         && state.scheme_wall != state.wallpaper
@@ -2025,7 +2041,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                 }
             }
         }
-        if state.rgb_enabled && now >= state.rgb_next_detect {
+        if state.rgb_enabled && !state.rgb_available && now >= state.rgb_next_detect {
             rgb_detect(&mut state);
             changed = true;
         }
