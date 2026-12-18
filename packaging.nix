@@ -5,7 +5,7 @@ let
   qsConfig = pkgs.runCommand "sharkshell-config-${version}" { src = pkgs.lib.cleanSource ./config; } ''
     mkdir -p $out/quickshell
     cp -r $src/. $out/quickshell/
-    substituteInPlace $out/quickshell/SettingsMenu.qml \
+    substituteInPlace $out/quickshell/modules/SettingsMenu.qml \
       --replace-fail '@SHARKSHELL_VERSION@' '${version}'
   '';
 

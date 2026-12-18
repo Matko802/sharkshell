@@ -7,6 +7,11 @@ import QtQuick.Window
 import QtQuick.Layouts
 import QtQuick.Effects
 import Quickshell.Services.Polkit
+import qs.components
+import qs.daemons
+import qs.modules
+import qs.services
+import qs.utils
 
 ShellRoot {
   id: root

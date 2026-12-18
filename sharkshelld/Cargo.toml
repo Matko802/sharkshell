@@ -15,6 +15,10 @@ path = "src/ctl.rs"
 name = "shark-colors"
 path = "src/colors.rs"
 
+[[bin]]
+name = "gamescope-clipboard"
+path = "src/gamescope_clipboard.rs"
+
 [dependencies]
 image = { version = "0.25", default-features = false, features = [
   "bmp",
