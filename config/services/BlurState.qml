@@ -12,6 +12,10 @@ Scope {
   property real radius: root.def
   property bool ready: false
   property bool loading: false
+  property bool _dirty: false
+  property bool _awaiting: false
+  property real _target: root.def
+  property real _remote: root.def
 
   function setRadius(v) {
     v = parseFloat(v)
@@ -19,11 +23,46 @@ Scope {
       return
     v = Math.min(root.max, Math.max(0, v))
     root.radius = v
-    Daemon.send({ op: "blur.set", value: v })
+    root._target = v
+    root._dirty = true
+    root._flush()
   }
 
   function reset() {
     root.setRadius(root.def)
+  }
+
+  function _flush() {
+    if (!root._dirty || ControlState.sliderDrags > 0)
+      return
+    root._dirty = false
+    root._awaiting = true
+    awaitTimer.restart()
+    Daemon.send({ op: "blur.set", value: root._target })
+  }
+
+  function _applySnapshot(value) {
+    root._remote = value
+    if (ControlState.sliderDrags > 0 || root._dirty)
+      return
+    if (root._awaiting) {
+      if (Math.abs(value - root._target) > 0.001)
+        return
+      root._awaiting = false
+      awaitTimer.stop()
+    }
+    root.radius = value
+  }
+
+  Timer {
+    id: awaitTimer
+    interval: 750
+    repeat: false
+    onTriggered: {
+      root._awaiting = false
+      if (ControlState.sliderDrags === 0 && !root._dirty)
+        root.radius = root._remote
+    }
   }
 
   IpcHandler {
@@ -33,12 +72,20 @@ Scope {
   }
 
   Connections {
+    target: ControlState
+    function onSliderDragsChanged() {
+      if (ControlState.sliderDrags === 0)
+        root._flush()
+    }
+  }
+
+  Connections {
     target: Daemon
     function onMessage(msg) {
       if (!msg || msg.type !== "blur")
         return
       if (msg.radius !== undefined)
-        root.radius = Math.min(root.max, Math.max(0, Number(msg.radius) || 0))
+        root._applySnapshot(Math.min(root.max, Math.max(0, Number(msg.radius) || 0)))
       root.ready = true
     }
   }

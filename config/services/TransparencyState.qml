@@ -21,12 +21,23 @@ Scope {
   readonly property string niriBlur: root.niriDir + "/niri/blur.kdl"
   readonly property string niriCorners: root.niriDir + "/niri/corners.kdl"
 
+  property bool _amountDirty: false
+  property bool _flagDirty: false
+  property bool _awaitAmount: false
+  property bool _awaitFlag: false
+  property real _targetAmount: root.amount
+  property bool _targetFlag: root.transparent
+  property real _remoteAmount: root.amount
+  property bool _remoteFlag: root.transparent
+
   function setTransparent(v) {
     v = !!v
     if (root.transparent === v)
       return
     root.transparent = v
-    Daemon.send({ op: "transparency.set", value: v })
+    root._targetFlag = v
+    root._flagDirty = true
+    root._flush()
   }
 
   function toggle() {
@@ -39,11 +50,74 @@ Scope {
       return
     v = Math.min(root.amountMax, Math.max(0, v))
     root.amount = v
-    Daemon.send({ op: "transparency.setAmount", value: v })
+    root._targetAmount = v
+    root._amountDirty = true
+    root._flush()
   }
 
   function resetAmount() {
     root.setAmount(root.amountDef)
+  }
+
+  function _flush() {
+    if (ControlState.sliderDrags > 0)
+      return
+    if (root._amountDirty) {
+      root._amountDirty = false
+      root._awaitAmount = true
+      Daemon.send({ op: "transparency.setAmount", value: root._targetAmount })
+    }
+    if (root._flagDirty) {
+      root._flagDirty = false
+      root._awaitFlag = true
+      Daemon.send({ op: "transparency.set", value: root._targetFlag })
+    }
+    if (root._awaitAmount || root._awaitFlag)
+      awaitTimer.restart()
+  }
+
+  function _applyAmount(value) {
+    root._remoteAmount = value
+    if (ControlState.sliderDrags > 0 || root._amountDirty)
+      return
+    if (root._awaitAmount) {
+      if (Math.abs(value - root._targetAmount) > 0.001)
+        return
+      root._awaitAmount = false
+      if (!root._awaitFlag)
+        awaitTimer.stop()
+    }
+    root.amount = value
+  }
+
+  function _applyFlag(value) {
+    root._remoteFlag = value
+    if (ControlState.sliderDrags > 0 || root._flagDirty)
+      return
+    if (root._awaitFlag) {
+      if (value !== root._targetFlag)
+        return
+      root._awaitFlag = false
+      if (!root._awaitAmount)
+        awaitTimer.stop()
+    }
+    root.transparent = value
+  }
+
+  Timer {
+    id: awaitTimer
+    interval: 750
+    repeat: false
+    onTriggered: {
+      root._awaitAmount = false
+      root._awaitFlag = false
+      if (ControlState.sliderDrags === 0) {
+        if (!root._amountDirty)
+          root.amount = root._remoteAmount
+        if (!root._flagDirty)
+          root.transparent = root._remoteFlag
+      }
+    }
   }
 
   IpcHandler {
@@ -55,14 +129,22 @@ Scope {
   }
 
   Connections {
+    target: ControlState
+    function onSliderDragsChanged() {
+      if (ControlState.sliderDrags === 0)
+        root._flush()
+    }
+  }
+
+  Connections {
     target: Daemon
     function onMessage(msg) {
       if (!msg || msg.type !== "transparency")
         return
       if (msg.transparent !== undefined)
-        root.transparent = !!msg.transparent
+        root._applyFlag(!!msg.transparent)
       if (msg.amount !== undefined)
-        root.amount = Math.min(root.amountMax, Math.max(0, Number(msg.amount) || 0))
+        root._applyAmount(Math.min(root.amountMax, Math.max(0, Number(msg.amount) || 0)))
     }
   }
 }

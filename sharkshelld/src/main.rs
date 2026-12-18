@@ -8,7 +8,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -391,6 +391,22 @@ fn main() {
     serve(None)
 }
 
+fn hold_power_key_inhibitor() -> Option<Child> {
+    Command::new("systemd-inhibit")
+        .args([
+            "--what=handle-power-key",
+            "--mode=block",
+            "--who=sharkshell",
+            "--why=Power key handling is owned by sharkshell",
+            "cat",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
 fn serve(child: Option<Child>) -> ! {
     let (listener, clients, state) = match start_daemon() {
         Some(parts) => parts,
@@ -405,6 +421,8 @@ fn serve(child: Option<Child>) -> ! {
         clients: clients.clone(),
         state: state.clone(),
     };
+
+    let _inhibitor = hold_power_key_inhibitor();
 
     let (idle_tx, idle_rx) = mpsc::channel::<Value>();
     let (look_tx, look_rx) = mpsc::channel::<Value>();
