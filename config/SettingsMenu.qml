@@ -958,15 +958,15 @@ Item {
                     ChoiceRow {
                       icon: "equalizer"
                       label: "Visualizer"
-                      subtitle: VisualizerState.visualizerAvailable
-                        ? "React to audio with wallpaper colors"
-                        : "Install sharkvis or cava to enable"
+                      subtitle: OpenRgbState.available
+                        ? "Official OpenRGB audio-reactive effect"
+                        : "OpenRGB server not detected"
                       selected: OpenRgbState.mode === "visualizer"
-                      dimmed: !VisualizerState.visualizerAvailable
+                      dimmed: !OpenRgbState.available
                       active: root.selIdx === root.visualIndex("rgbVisualizer")
                       onActivated: {
                         root.selIdx = root.visualIndex("rgbVisualizer")
-                        if (VisualizerState.visualizerAvailable)
+                        if (OpenRgbState.available)
                           OpenRgbState.setMode("visualizer")
                       }
                     }
@@ -984,7 +984,7 @@ Item {
                       icon: "brightness"
                       label: "Enable lighting"
                       subtitle: OpenRgbState.available
-                        ? "Control RGB lighting with wallpaper colors"
+                        ? "Control RGB lighting with OpenRGB"
                         : "OpenRGB server not detected"
                       checked: OpenRgbState.enabled
                       active: root.selIdx === root.openRgbIndex("enabled")
@@ -1013,15 +1013,15 @@ Item {
                     ChoiceRow {
                       icon: "equalizer"
                       label: "Visualizer"
-                      subtitle: VisualizerState.visualizerAvailable
-                        ? "Audio-reactive lighting with wallpaper colors"
-                        : "Install sharkvis or cava to enable"
+                      subtitle: OpenRgbState.available
+                        ? "Official OpenRGB audio-reactive effect"
+                        : "OpenRGB server not detected"
                       selected: OpenRgbState.mode === "visualizer"
-                      dimmed: !VisualizerState.visualizerAvailable
+                      dimmed: !OpenRgbState.available
                       active: root.selIdx === root.openRgbIndex("visualizer")
                       onActivated: {
                         root.selIdx = root.openRgbIndex("visualizer")
-                        if (VisualizerState.visualizerAvailable)
+                        if (OpenRgbState.available)
                           OpenRgbState.setMode("visualizer")
                       }
                     }
@@ -1071,7 +1071,7 @@ Item {
 
                           NativeText {
                             Layout.fillWidth: true
-                            text: "Follows the active wallpaper's dynamic theme"
+                            text: "Applied in Static mode"
                             color: M3.surfaceVariantOn
                             font.family: root.fontFamily
                             font.pixelSize: 11

@@ -2,11 +2,16 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Quickshell.Services.Pipewire
 
 Scope {
   id: root
 
   readonly property string cacheDir: Quickshell.env("HOME") + "/.cache/sharkshell"
+  readonly property string visStateDir: root.cacheDir + "/openrgb-visualizer"
+  readonly property string visConfigDir: root.visStateDir + "/OpenRGB"
+  readonly property string helperScript: Quickshell.shellPath("openrgb_visualizer.py")
+  readonly property int effectFps: 60
   readonly property var modes: ["static", "visualizer"]
   readonly property var modeLabels: ["Static", "Visualizer"]
   readonly property int brightnessDef: 100
@@ -36,20 +41,92 @@ Scope {
   readonly property bool ready: root.enabledLoaded && root.modeLoaded
     && root.brightnessLoaded && root.deviceLoaded
 
-  property var visLevels: []
-  property double lastVisFrame: 0
   property var pendingArgs: null
   property string pendingSignature: ""
   property string lastSignature: ""
 
   readonly property bool visualizerActive: root.enabled && root.mode === "visualizer"
-    && root.ready && root.available && VisualizerState.visualizerAvailable
+    && root.ready && root.available
+  readonly property string sinkKey: {
+    const sink = Pipewire.defaultAudioSink
+    return sink ? String(sink.id) + ":" + String(sink.description || sink.name || "") : ""
+  }
+  readonly property string wantedHelperSignature: root.visualizerActive
+    ? String(root.brightness) + "|" + root.sinkKey : ""
+  property string helperRunningSignature: ""
+  property bool helperDirty: false
+  property bool helperApplied: false
+  property bool guiStopping: false
 
-  readonly property var wallpaperColors: [
-    DynamicTheme.role("primary", "#eeb7d1"),
-    DynamicTheme.role("secondary", "#dfbdcc"),
-    DynamicTheme.role("tertiary", "#f3d5ff")
-  ]
+  readonly property var wallpaperColors: root.paletteColors()
+
+  function hueDistance(a, b) {
+    const d = Math.abs(a - b) % 360
+    return d > 180 ? 360 - d : d
+  }
+
+  function paletteColors() {
+    const roles = DynamicTheme.roles || {}
+    const seen = {}
+    const candidates = []
+    for (const key in roles) {
+      const raw = String(roles[key] || "")
+      if (!DynamicColor.isValid(raw))
+        continue
+      const color = raw.toLowerCase()
+      if (seen[color])
+        continue
+      seen[color] = true
+      const hsl = DynamicColor.toHsl(color)
+      if (!hsl)
+        continue
+      const chroma = hsl.s * (1 - Math.abs(2 * hsl.l - 1))
+      const score = chroma * (0.4 + 0.6 * hsl.s)
+        * (0.6 + 0.4 * (1 - Math.abs(2 * hsl.l - 1)))
+      if (chroma < 0.12 || score <= 0.15)
+        continue
+      candidates.push({ color: color, hue: hsl.h * 360, score: score })
+    }
+    candidates.sort((a, b) => b.score - a.score)
+    const picks = []
+    for (let pass = 0; pass < 2 && picks.length < 3; pass++) {
+      for (let i = 0; i < candidates.length && picks.length < 3; i++) {
+        const candidate = candidates[i]
+        if (pass === 0) {
+          let tooClose = false
+          for (let j = 0; j < picks.length; j++) {
+            if (root.hueDistance(picks[j].hue, candidate.hue) < 40) {
+              tooClose = true
+              break
+            }
+          }
+          if (tooClose)
+            continue
+        }
+        let duplicate = false
+        for (let j = 0; j < picks.length; j++) {
+          if (picks[j].color === candidate.color) {
+            duplicate = true
+            break
+          }
+        }
+        if (!duplicate)
+          picks.push(candidate)
+      }
+    }
+    if (picks.length === 0) {
+      return [
+        DynamicTheme.role("primary", "#eeb7d1"),
+        DynamicTheme.role("secondary", "#dfbdcc"),
+        DynamicTheme.role("tertiary", "#f3d5ff")
+      ]
+    }
+    if (picks.length === 1)
+      picks.push(picks[0])
+    if (picks.length === 2)
+      picks.push(picks[0])
+    return [picks[0].color, picks[1].color, picks[2].color]
+  }
 
   function modeLabel(m) {
     const i = root.modes.indexOf(m || root.mode)
@@ -121,47 +198,6 @@ Scope {
     detectProc.running = true
   }
 
-  function sampleLevels(arr, n) {
-    const out = []
-    if (!arr || arr.length === 0 || n <= 0)
-      return out
-    for (let i = 0; i < n; i++) {
-      const start = Math.floor(i * arr.length / n)
-      const end = Math.max(start + 1, Math.floor((i + 1) * arr.length / n))
-      let sum = 0
-      let count = 0
-      for (let j = start; j < end && j < arr.length; j++) {
-        sum += arr[j]
-        count++
-      }
-      out.push(count > 0 ? sum / count : 0)
-    }
-    return out
-  }
-
-  function handleFrame(data) {
-    const parts = String(data).split(";")
-    const arr = []
-    for (let i = 0; i < parts.length; i++) {
-      const v = parseInt(parts[i], 10)
-      if (!isNaN(v))
-        arr.push(Util.clampPct(v))
-    }
-    if (arr.length === 0)
-      return
-    const raw = root.sampleLevels(arr, root.ledCount)
-    const prev = root.visLevels || []
-    const next = []
-    for (let i = 0; i < raw.length; i++) {
-      const p = prev[i] || 0
-      const t = raw[i]
-      const factor = t > p ? 0.7 : 0.35
-      next.push(p + (t - p) * factor)
-    }
-    root.visLevels = next
-    root.lastVisFrame = Date.now()
-  }
-
   function gradientColor(t) {
     t = Math.max(0, Math.min(1, t))
     const stops = root.wallpaperColors
@@ -187,18 +223,6 @@ Scope {
     for (let i = 0; i < n; i++) {
       const t = n === 1 ? 0 : i / (n - 1)
       out.push(root.applyBrightness(root.gradientColor(t), 1))
-    }
-    return out
-  }
-
-  function visualizerColors(levels) {
-    const n = Math.max(1, root.ledCount)
-    const out = []
-    for (let i = 0; i < n; i++) {
-      const lvl = Math.max(0, Math.min(100, (levels && levels[i]) || 0)) / 100
-      const base = root.gradientColor(n === 1 ? 0 : i / (n - 1))
-      const boosted = DynamicColor.mix(base, "#ffffff", lvl * 0.25)
-      out.push(root.applyBrightness(boosted, 0.12 + 0.88 * lvl))
     }
     return out
   }
@@ -259,7 +283,7 @@ Scope {
       root.sendArgs(root.offCommand(), "off:" + root.deviceIndex)
       return
     }
-    if (root.visualizerActive)
+    if (root.visualizerActive || root.guiStopping)
       return
     const colors = root.staticColors()
     const hex = root.hexTriple(colors)
@@ -272,21 +296,41 @@ Scope {
     applyTimer.restart()
   }
 
-  function pushVisualFrame() {
+  function helperArgs() {
+    return ["python3", root.helperScript, "apply",
+      "--state-dir", root.visStateDir,
+      "--brightness", String(root.brightness),
+      "--fps", String(root.effectFps)]
+  }
+
+  function requestHelper() {
     if (!root.visualizerActive)
       return
-    const now = Date.now()
-    let levels = root.visLevels || []
-    if (root.lastVisFrame > 0 && now - root.lastVisFrame > 800) {
-      const decayed = []
-      for (let i = 0; i < root.ledCount; i++)
-        decayed.push((levels[i] || 0) * 0.85)
-      levels = decayed
-      root.visLevels = levels
+    if (helperProc.running) {
+      root.helperDirty = root.helperRunningSignature !== root.wantedHelperSignature
+      return
     }
-    const colors = root.visualizerColors(levels)
-    const hex = root.hexTriple(colors)
-    root.sendArgs(root.colorsCommand(colors), "d:" + root.deviceIndex + ":" + hex.join(","))
+    const sig = root.wantedHelperSignature
+    if (!sig)
+      return
+    root.helperDirty = false
+    root.helperRunningSignature = sig
+    helperProc.command = root.helperArgs()
+    helperProc.running = true
+  }
+
+  function startVisualizerGui() {
+    if (!root.visualizerActive || !root.helperApplied || root.guiStopping || guiProc.running)
+      return
+    guiProc.running = true
+  }
+
+  function stopVisualizerGui() {
+    if (guiProc.running) {
+      root.guiStopping = true
+      guiStopTimer.restart()
+      guiProc.running = false
+    }
   }
 
   onEnabledChanged: {
@@ -298,8 +342,6 @@ Scope {
   onModeChanged: {
     if (root.modeLoaded)
       modeFile.setText(root.mode)
-    root.visLevels = []
-    root.lastVisFrame = 0
     root.scheduleApply()
   }
 
@@ -307,58 +349,60 @@ Scope {
     if (root.brightnessLoaded)
       brightnessFile.setText(String(root.brightness))
     root.lastSignature = ""
-    root.scheduleApply()
+    if (root.visualizerActive)
+      root.requestHelper()
+    else
+      root.scheduleApply()
   }
 
   onDeviceIndexChanged: {
     if (root.deviceLoaded)
       deviceFile.setText(String(root.deviceIndex))
-    root.visLevels = []
-    root.lastVisFrame = 0
     root.lastSignature = ""
-    root.scheduleApply()
+    if (!root.visualizerActive)
+      root.scheduleApply()
   }
 
   onLedCountChanged: {
-    root.visLevels = []
     root.lastSignature = ""
-    root.scheduleApply()
+    if (!root.visualizerActive)
+      root.scheduleApply()
   }
 
   onReadyChanged: root.scheduleApply()
 
+  onWantedHelperSignatureChanged: {
+    if (root.visualizerActive)
+      root.requestHelper()
+  }
+
+  onSinkKeyChanged: {
+    if (root.visualizerActive)
+      root.requestHelper()
+  }
+
   onVisualizerActiveChanged: {
+    root.lastSignature = ""
     if (root.visualizerActive) {
-      root.visLevels = []
-      root.lastVisFrame = 0
-      visRestart.stop()
-      if (!visProc.running)
-        visProc.running = true
+      root.helperApplied = false
+      root.helperDirty = false
+      root.requestHelper()
     } else {
-      visRestart.stop()
-      if (visProc.running)
-        visProc.running = false
-      root.visLevels = []
-      root.lastVisFrame = 0
-      root.scheduleApply()
+      root.helperDirty = false
+      root.stopVisualizerGui()
+      if (!root.guiStopping)
+        root.scheduleApply()
     }
   }
 
   Component.onCompleted: root.detect()
 
   Connections {
-    target: VisualizerState
-    function onVisualizerAvailableChanged() {
-      root.lastSignature = ""
-      root.scheduleApply()
-    }
-  }
-
-  Connections {
     target: DynamicTheme
     function onRolesChanged() {
       root.lastSignature = ""
-      root.scheduleApply()
+      if (!root.visualizerActive)
+        root.scheduleApply()
     }
   }
 
@@ -375,6 +419,8 @@ Scope {
         + " available=" + root.available
         + " device=" + root.deviceIndex
         + " leds=" + root.ledCount
+        + " visualizer=" + root.visualizerActive
+        + " helper=" + root.helperApplied
     }
   }
 
@@ -445,21 +491,40 @@ Scope {
   }
 
   Timer {
-    id: visTimer
-    interval: Math.max(70, Math.round(1000 / Math.min(Math.max(VisualizerState.renderFps, 1), 12)))
-    repeat: true
-    running: root.visualizerActive
-    triggeredOnStart: true
-    onTriggered: root.pushVisualFrame()
+    id: helperRetry
+    interval: 5000
+    repeat: false
+    onTriggered: {
+      if (root.visualizerActive)
+        root.requestHelper()
+    }
   }
 
   Timer {
-    id: visRestart
-    interval: 800
+    id: guiRestart
+    interval: 2000
     repeat: false
     onTriggered: {
-      if (root.visualizerActive && !visProc.running)
-        visProc.running = true
+      if (!root.visualizerActive)
+        return
+      if (root.guiStopping || guiProc.running)
+        return
+      root.requestHelper()
+    }
+  }
+
+  Timer {
+    id: guiStopTimer
+    interval: 1000
+    repeat: false
+    onTriggered: {
+      if (guiProc.running) {
+        guiStopTimer.restart()
+        return
+      }
+      root.guiStopping = false
+      if (!root.visualizerActive)
+        root.scheduleApply()
     }
   }
 
@@ -512,14 +577,45 @@ Scope {
   }
 
   Process {
-    id: visProc
-    command: Daemon.guarded(["sh", "-c", VisualizerState.command("bars", 32)])
-    stdout: SplitParser {
-      onRead: data => root.handleFrame(data)
+    id: helperProc
+    onExited: exitCode => {
+      const sig = root.helperRunningSignature
+      root.helperRunningSignature = ""
+      if (!root.visualizerActive) {
+        root.helperDirty = false
+        return
+      }
+      if (exitCode === 0)
+        root.helperApplied = true
+      if (root.helperDirty || root.wantedHelperSignature !== sig) {
+        root.helperDirty = false
+        root.requestHelper()
+        return
+      }
+      if (exitCode === 0) {
+        root.startVisualizerGui()
+      } else {
+        helperRetry.restart()
+      }
     }
-    onExited: {
-      if (root.visualizerActive)
-        visRestart.restart()
+  }
+
+  Process {
+    id: guiProc
+    command: ["openrgb", "--config", root.visConfigDir, "--startminimized"]
+    environment: ({
+      "QT_QPA_PLATFORM": "offscreen",
+      "XDG_CONFIG_HOME": root.visStateDir,
+      "XDG_CACHE_HOME": root.visStateDir + "/cache"
+    })
+    onExited: exitCode => {
+      guiStopTimer.stop()
+      root.guiStopping = false
+      if (!root.visualizerActive) {
+        root.scheduleApply()
+      } else if (root.helperApplied) {
+        guiRestart.restart()
+      }
     }
   }
 }
