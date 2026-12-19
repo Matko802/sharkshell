@@ -75,8 +75,8 @@ Scope {
     let hue = max === r ? 60 * (((g - b) / delta) % 6) : max === g ? 60 * ((b - r) / delta + 2) : 60 * ((r - g) / delta + 4)
     if (hue < 0)
       hue += 360
-    const sat = Math.min(1, (delta / max) * 1.9)
-    const val = Math.min(1, max * 1.3)
+    const sat = 1
+    const val = 1
     const c = val * sat
     const x = c * (1 - Math.abs((hue / 60) % 2 - 1))
     const m = val - c

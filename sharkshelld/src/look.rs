@@ -1159,10 +1159,23 @@ impl LookState {
             niri_reload_at: None,
             next_watch: Instant::now() + Duration::from_millis(400),
         };
-        let saved =
-            fs::read_to_string(cache.join("dynamic-scheme.json")).unwrap_or_default();
-        if let Some(parsed) = parse_scheme_text(&saved, None) {
-            let _ = apply_scheme_value(&mut state, &parsed);
+        let mode = if dark_mode { "dark" } else { "light" };
+        let (active_text, active_wall) = if dark_mode {
+            (state.scheme_text_dark.clone(), state.scheme_wall_dark.clone())
+        } else {
+            (state.scheme_text_light.clone(), state.scheme_wall_light.clone())
+        };
+        let active = parse_scheme_text(&active_text, Some(mode))
+            .map(|parsed| (parsed, active_wall))
+            .or_else(|| {
+                let fallback =
+                    fs::read_to_string(cache.join("dynamic-scheme.json")).unwrap_or_default();
+                let fallback_wall =
+                    read_trim(&cache.join("dynamic-scheme-wall")).unwrap_or_default();
+                parse_scheme_text(&fallback, Some(mode)).map(|parsed| (parsed, fallback_wall))
+            });
+        if let Some((parsed, wall)) = active {
+            let _ = apply_scheme_for_wall(&mut state, &parsed, &wall);
             if state.seed.is_empty() {
                 state.seed = cached_seed_for_wall(&state.scheme_wall);
             }
@@ -1302,8 +1315,8 @@ fn intense_led_color(hex: &str) -> [u8; 3] {
     if hue < 0.0 {
         hue += 360.0;
     }
-    let sat = ((delta / max) * 1.9).min(1.0);
-    let val = (max * 1.3).min(1.0);
+    let sat = 1.0;
+    let val = 1.0;
     let c = val * sat;
     let x = c * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
     let m = val - c;
@@ -1448,9 +1461,12 @@ fn write_input(state: &mut LookState, kind: &str, content: &str) {
 fn save_theme_cache(state: &mut LookState, obj: &Value, mode: &str, wall: &str) {
     let text = serde_json::to_string(obj).unwrap_or_default();
     let cache = sharkshell_cache();
-    let _ = write_file(&cache.join("dynamic-scheme.json"), &text);
-    let _ = write_file(&cache.join("dynamic-scheme-wall"), wall);
-    let _ = write_file(&cache.join("dynamic-scheme-mode"), mode);
+    let active_mode = if state.dark_mode { "dark" } else { "light" };
+    if mode == active_mode {
+        let _ = write_file(&cache.join("dynamic-scheme.json"), &text);
+        let _ = write_file(&cache.join("dynamic-scheme-wall"), wall);
+        let _ = write_file(&cache.join("dynamic-scheme-mode"), mode);
+    }
     if mode == "dark" {
         state.scheme_text_dark = text.clone();
         state.scheme_wall_dark = wall.to_string();
