@@ -94,42 +94,6 @@ Item {
       NotificationServer.clearAll()
     }
   }
-  property int mediaIdx: 0
-  onMediaIdxChanged: {
-    if (mediaIdx < 0) mediaIdx = 0
-    if (Mpris.players.values && Mpris.players.values.length > 0 && mediaIdx >= Mpris.players.values.length) mediaIdx = Mpris.players.values.length - 1
-    if (Mpris.players.values.length === 0) mediaIdx = 0
-  }
-  Connections {
-    target: Mpris.players
-    function onValuesChanged() {
-      if (Mpris.players.values && root.mediaIdx >= Mpris.players.values.length) root.mediaIdx = Math.max(0, Mpris.players.values.length - 1)
-      if (Mpris.players.values && Mpris.players.values.length > 0) {
-        const last = Mpris.players.values ? Mpris.players.values.length - 1 : -1
-        const p = Mpris.players.values[last]
-        if (p && p.isPlaying) root.mediaIdx = last
-      }
-    }
-  }
-  property var _wasPlaying: []
-  Timer {
-    interval: 1000
-    running: root.shown && root.activeTab === 2
-    repeat: true
-    triggeredOnStart: true
-    onTriggered: {
-      const vals = Mpris.players.values || []
-      const prev = root._wasPlaying
-      let latest = -1
-      for (let i = 0; i < vals.length; i++) {
-        if (vals[i] && vals[i].isPlaying && prev[i] !== true)
-          latest = i
-      }
-      root._wasPlaying = vals.map(v => !!(v && v.isPlaying))
-      if (latest >= 0)
-        root.mediaIdx = latest
-    }
-  }
 
   property var sysVals: ["--", "--", "--", "--"]
   property var cpuHist: []
@@ -1015,7 +979,7 @@ Item {
                   property var waveHistory: []
                   readonly property int historyCap: 2048
                   readonly property int visBars: VisualizerState.bars
-                 property var cur: (Mpris.players.values && Mpris.players.values.length > root.mediaIdx) ? Mpris.players.values[root.mediaIdx] : null
+                 property var cur: MediaState.current
                  property string rawArt: cur && cur.trackArtUrl ? String(cur.trackArtUrl) : ""
                  property bool artFallback: false
                  onRawArtChanged: artFallback = false
@@ -1475,16 +1439,16 @@ Item {
                               model: Mpris.players.values ? Mpris.players.values.length : 0
                               delegate: Rectangle {
                                 required property int index
-                                implicitWidth: (tabHover.containsMouse) ? (index === root.mediaIdx ? 18 : 10) : 6
+                                implicitWidth: (tabHover.containsMouse) ? (index === MediaState.index ? 18 : 10) : 6
                                 implicitHeight: (tabHover.containsMouse) ? 8 : 6
                                 radius: M3.shapeFull
-                                color: index === root.mediaIdx ? M3.primary : M3.surfaceVariantOn
+                                color: index === MediaState.index ? M3.primary : M3.surfaceVariantOn
                                 Behavior on implicitWidth { NumberAnimation { duration: 120 } }
                                 Behavior on implicitHeight { NumberAnimation { duration: 120 } }
                                 MouseArea {
                                   anchors.fill: parent
                                   cursorShape: Qt.PointingHandCursor
-                                  onClicked: root.mediaIdx = index
+                                  onClicked: MediaState.select(index)
                                 }
                               }
                             }

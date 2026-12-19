@@ -14,6 +14,8 @@ fn spec(name: &str) -> Option<(&'static str, &'static str)> {
         "clipboard" => Some(("clipboard", "toggle")),
         "clockmenu" => Some(("clock", "toggle")),
         "perfprofile" => Some(("perf", "cycle")),
+        "playpause" => Some(("media", "playPause")),
+        "calculator" => Some(("apps", "calculator")),
         _ => None,
     }
 }

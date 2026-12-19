@@ -15,6 +15,7 @@ Rectangle {
   property bool active: true
   property bool swallowClicks: false
   property bool open: false
+  property bool surfaceBlur: true
   property real restY: 0
   readonly property real contentHeight: qs.implicitHeight
   readonly property bool shown: root.offsetScale < 1
@@ -25,7 +26,7 @@ Rectangle {
 
   signal activity()
 
-  color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
+  color: M3.overlay(M3.surfaceContainerLow, root.surfaceBlur ? Theme.surfaceAlpha : 1)
   border.color: M3.borderActive
   border.width: Pixel.hairline(root.dpr)
   radius: M3.shapeExtraLarge
