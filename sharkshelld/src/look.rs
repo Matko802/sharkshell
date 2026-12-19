@@ -75,14 +75,6 @@ fn hex_rgb(hex: &str) -> [u8; 3] {
     [r, g, b]
 }
 
-fn rgb_hex(r: f64, g: f64, b: f64) -> String {
-    let c = |v: f64| -> String {
-        let v = v.round().clamp(0.0, 255.0) as u8;
-        format!("{:02x}", v)
-    };
-    format!("#{}{}{}", c(r), c(g), c(b))
-}
-
 fn to_camel(name: &str) -> String {
     let parts: Vec<&str> = name.split('_').collect();
     let mut out = parts.first().copied().unwrap_or("").to_string();
@@ -1146,7 +1138,7 @@ impl LookState {
         if let Some(parsed) = parse_scheme_text(&saved, None) {
             let _ = apply_scheme_value(&mut state, &parsed);
         }
-        state.rgb_palette = palette_colors(&state.roles);
+        state.rgb_palette = vec![workspace_rgb_color(&state.roles)];
         state
     }
 
@@ -1226,121 +1218,16 @@ impl LookState {
     }
 }
 
-fn palette_colors(roles: &HashMap<String, String>) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut candidates: Vec<(f64, f64, String)> = Vec::new();
-    for value in roles.values() {
-        let color = match valid_color(value) {
-            Some(color) => color,
-            None => continue,
-        };
-        if !seen.insert(color.clone()) {
-            continue;
-        }
-        let [r, g, b] = hex_rgb(&color);
-        let rf = r as f64 / 255.0;
-        let gf = g as f64 / 255.0;
-        let bf = b as f64 / 255.0;
-        let max = rf.max(gf).max(bf);
-        let min = rf.min(gf).min(bf);
-        let l = (max + min) / 2.0;
-        let chroma = max - min;
-        let s = if chroma == 0.0 {
-            0.0
-        } else {
-            chroma / (1.0 - (2.0 * l - 1.0).abs())
-        };
-        let hue = if chroma == 0.0 {
-            0.0
-        } else if max == rf {
-            60.0 * (((gf - bf) / chroma) % 6.0)
-        } else if max == gf {
-            60.0 * (((bf - rf) / chroma) + 2.0)
-        } else {
-            60.0 * (((rf - gf) / chroma) + 4.0)
-        };
-        let hue = if hue < 0.0 { hue + 360.0 } else { hue };
-        let score =
-            chroma * (0.4 + 0.6 * s) * (0.6 + 0.4 * (1.0 - (2.0 * l - 1.0).abs()));
-        if chroma < 0.12 || score <= 0.15 {
-            continue;
-        }
-        candidates.push((score, hue, color));
-    }
-    candidates.sort_by(|a, b| {
-        b.0.partial_cmp(&a.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    let mut picks: Vec<(f64, String)> = Vec::new();
-    for pass in 0..2 {
-        for (_score, hue, color) in &candidates {
-            if picks.len() >= 3 {
-                break;
-            }
-            if pass == 0 {
-                let too_close = picks.iter().any(|(existing_hue, _)| {
-                    let d = (existing_hue - hue).abs() % 360.0;
-                    let d = if d > 180.0 { 360.0 - d } else { d };
-                    d < 40.0
-                });
-                if too_close {
-                    continue;
-                }
-            }
-            if picks.iter().any(|(_, existing)| existing == color) {
-                continue;
-            }
-            picks.push((*hue, color.clone()));
-        }
-    }
-    if picks.is_empty() {
-        return vec![
-            theme_role(roles, "primary", "#eeb7d1"),
-            theme_role(roles, "secondary", "#dfbdcc"),
-            theme_role(roles, "tertiary", "#f3d5ff"),
-        ];
-    }
-    if picks.len() == 1 {
-        let first = picks[0].1.clone();
-        picks.push((picks[0].0, first));
-    }
-    if picks.len() == 2 {
-        picks.push((picks[0].0, picks[0].1.clone()));
-    }
-    picks
-        .into_iter()
-        .take(3)
-        .map(|(_, color)| color)
-        .collect()
-}
-
-fn rgb_mix(a: &str, b: &str, t: f64) -> String {
-    let ca = hex_rgb(a);
-    let cb = hex_rgb(b);
-    let t = t.clamp(0.0, 1.0);
-    let mix = |x: u8, y: u8| x as f64 + (y as f64 - x as f64) * t;
-    rgb_hex(
-        mix(ca[0], cb[0]),
-        mix(ca[1], cb[1]),
-        mix(ca[2], cb[2]),
-    )
-}
-
-fn rgb_gradient(stops: &[String], t: f64) -> String {
-    let t = t.clamp(0.0, 1.0);
-    if stops.is_empty() {
-        return "#ffffff".into();
-    }
-    if stops.len() == 1 {
-        return stops[0].clone();
-    }
-    let pos = t * (stops.len() - 1) as f64;
-    let idx = (pos.floor() as usize).min(stops.len() - 2);
-    rgb_mix(&stops[idx], &stops[idx + 1], pos - idx as f64)
+fn workspace_rgb_color(roles: &HashMap<String, String>) -> String {
+    theme_role(roles, "primary", "#ffffff")
 }
 
 fn rgb_static_color(state: &LookState) -> String {
-    rgb_gradient(&state.rgb_palette, 0.0)
+    state
+        .rgb_palette
+        .first()
+        .cloned()
+        .unwrap_or_else(|| workspace_rgb_color(&state.roles))
 }
 
 fn rgb_apply_now(state: &mut LookState) {
@@ -1369,7 +1256,7 @@ fn rgb_apply_now(state: &mut LookState) {
 }
 
 fn refresh_rgb_palette(state: &mut LookState) {
-    let palette = palette_colors(&state.roles);
+    let palette = vec![workspace_rgb_color(&state.roles)];
     if palette == state.rgb_palette {
         return;
     }
