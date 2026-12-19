@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use crate::colors::get_colours_for_wall;
+use crate::colors::{get_colours_for_wall, seed_hex_for_cached_image};
 use crate::{cache_dir, home, niri_socket, Ctx};
 
 const BLUR_DEF: f64 = 16.0;
@@ -190,6 +190,30 @@ fn apply_scheme_value(state: &mut LookState, obj: &Value) -> bool {
     if let Some(variant) = obj.get("variant").and_then(Value::as_str) {
         if !variant.is_empty() {
             state.variant = variant.to_string();
+        }
+    }
+    if let Some(seed) = obj.get("seed").and_then(Value::as_str) {
+        if let Some(color) = valid_color(seed) {
+            state.seed = color;
+        }
+    }
+    true
+}
+
+fn apply_scheme_for_wall(state: &mut LookState, obj: &Value, wall: &str) -> bool {
+    if !apply_scheme_value(state, obj) {
+        return false;
+    }
+    state.scheme_wall = wall.to_string();
+    if obj
+        .get("seed")
+        .and_then(Value::as_str)
+        .and_then(valid_color)
+        .is_none()
+    {
+        let seed = cached_seed_for_wall(wall);
+        if !seed.is_empty() {
+            state.seed = seed;
         }
     }
     true
@@ -1008,6 +1032,7 @@ fn reload_niri() {
 struct LookState {
     dark_mode: bool,
     roles: HashMap<String, String>,
+    seed: String,
     scheme: String,
     flavour: String,
     variant: String,
@@ -1091,6 +1116,7 @@ impl LookState {
         let mut state = Self {
             dark_mode,
             roles: HashMap::new(),
+            seed: String::new(),
             scheme: "dynamic".into(),
             flavour: "default".into(),
             variant: "tonalspot".into(),
@@ -1137,8 +1163,11 @@ impl LookState {
             fs::read_to_string(cache.join("dynamic-scheme.json")).unwrap_or_default();
         if let Some(parsed) = parse_scheme_text(&saved, None) {
             let _ = apply_scheme_value(&mut state, &parsed);
+            if state.seed.is_empty() {
+                state.seed = cached_seed_for_wall(&state.scheme_wall);
+            }
         }
-        state.rgb_palette = vec![workspace_rgb_color(&state.roles)];
+        state.rgb_palette = vec![rgb_color(&state)];
         state
     }
 
@@ -1222,12 +1251,34 @@ fn workspace_rgb_color(roles: &HashMap<String, String>) -> String {
     theme_role(roles, "primary", "#ffffff")
 }
 
+fn cached_seed_for_wall(wall: &str) -> String {
+    if wall.is_empty() {
+        return String::new();
+    }
+    let source = if is_video(wall) {
+        video_frame(wall)
+    } else {
+        wall.to_string()
+    };
+    seed_hex_for_cached_image(&source, Path::new(&source))
+        .and_then(|seed| valid_color(&seed))
+        .unwrap_or_default()
+}
+
+fn rgb_color(state: &LookState) -> String {
+    if !state.seed.is_empty() {
+        state.seed.clone()
+    } else {
+        workspace_rgb_color(&state.roles)
+    }
+}
+
 fn rgb_static_color(state: &LookState) -> String {
     state
         .rgb_palette
         .first()
         .cloned()
-        .unwrap_or_else(|| workspace_rgb_color(&state.roles))
+        .unwrap_or_else(|| rgb_color(state))
 }
 
 fn rgb_apply_now(state: &mut LookState) {
@@ -1256,7 +1307,7 @@ fn rgb_apply_now(state: &mut LookState) {
 }
 
 fn refresh_rgb_palette(state: &mut LookState) {
-    let palette = vec![workspace_rgb_color(&state.roles)];
+    let palette = vec![rgb_color(state)];
     if palette == state.rgb_palette {
         return;
     }
@@ -1433,9 +1484,8 @@ fn set_dark_internal(state: &mut LookState, dark: bool, tx: &mpsc::Sender<GenRes
         && cached_wall == &state.wallpaper
         && parse_scheme_text(cached_text, Some(mode))
             .map(|obj| {
-                apply_scheme_value(state, &obj);
-                state.scheme_wall = state.wallpaper.clone();
-                true
+                let wall = state.wallpaper.clone();
+                apply_scheme_for_wall(state, &obj, &wall)
             })
             .unwrap_or(false)
     {
@@ -1648,9 +1698,8 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             let use_cached = cached_wall == &state.wallpaper
                                 && parse_scheme_text(cached_text, Some(mode))
                                     .map(|obj| {
-                                        apply_scheme_value(&mut state, &obj);
-                                        state.scheme_wall = state.wallpaper.clone();
-                                        true
+                                        let wall = state.wallpaper.clone();
+                                        apply_scheme_for_wall(&mut state, &obj, &wall)
                                     })
                                     .unwrap_or(false);
                             if use_cached {
@@ -1689,9 +1738,8 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                                 && cached_wall == &state.wallpaper
                                 && parse_scheme_text(cached_text, Some(mode))
                                     .map(|obj| {
-                                        apply_scheme_value(&mut state, &obj);
-                                        state.scheme_wall = state.wallpaper.clone();
-                                        true
+                                        let wall = state.wallpaper.clone();
+                                        apply_scheme_for_wall(&mut state, &obj, &wall)
                                     })
                                     .unwrap_or(false);
                             if use_cached {
@@ -1863,8 +1911,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                         && result.mode
                             == if state.dark_mode { "dark" } else { "light" }
                     {
-                        if apply_scheme_value(&mut state, &obj) {
-                            state.scheme_wall = result.wall.clone();
+                        if apply_scheme_for_wall(&mut state, &obj, &result.wall) {
                             state.retry_wall.clear();
                             save_theme_cache(
                                 &mut state,

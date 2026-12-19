@@ -407,20 +407,31 @@ fn score_image(thumb: &Path) -> Result<Hct, Box<dyn Error>> {
     Ok(score_colors(&colors, false).unwrap_or_else(|| Hct::new(Rgb::new(0, 0, 0))))
 }
 
-fn get_score_for_image(thumb: &Path, cache_base: &Path) -> Result<Hct, Box<dyn Error>> {
+fn score_hex(value: u32) -> String {
+    hex_colour(Rgb::from_u32(value))
+}
+
+fn get_score_for_image(thumb: &Path, cache_base: &Path) -> Result<(Hct, String), Box<dyn Error>> {
     let score_cache = cache_base.join("score.json");
     if let Ok(text) = fs::read_to_string(&score_cache) {
         if let Ok(value) = text.trim().parse::<u32>() {
-            return Ok(Hct::new(Rgb::from_u32(value)));
+            let rgb = Rgb::from_u32(value);
+            return Ok((Hct::new(rgb), score_hex(value)));
         }
     }
     let score = score_image(thumb)?;
+    let value = Rgb::from(score).as_argb_u32();
     fs::create_dir_all(cache_base)?;
-    fs::write(
-        &score_cache,
-        Rgb::from(score).as_argb_u32().to_string(),
-    )?;
-    Ok(score)
+    fs::write(&score_cache, value.to_string())?;
+    Ok((score, score_hex(value)))
+}
+
+pub fn seed_hex_for_cached_image(wall_arg: &str, wall: &Path) -> Option<String> {
+    let (scheme_cache, _) = cache_dirs();
+    let wall_key = stable_source_key(wall_arg, wall).ok()?;
+    let text = fs::read_to_string(scheme_cache.join(&wall_key).join("score.json")).ok()?;
+    let value = text.trim().parse::<u32>().ok()?;
+    Some(score_hex(value))
 }
 
 fn hex_to_hct(hex: &str) -> Hct {
@@ -781,12 +792,13 @@ fn gen_scheme(
     out
 }
 
-fn result(flavour: &str, mode: &str, variant: &str, colours: Value) -> Value {
+fn result(flavour: &str, mode: &str, variant: &str, seed: &str, colours: Value) -> Value {
     json!({
         "name": "dynamic",
         "flavour": flavour,
         "mode": mode,
         "variant": variant,
+        "seed": seed,
         "colours": colours,
     })
 }
@@ -846,14 +858,14 @@ pub fn get_colours_for_wall(
         .join(&variant)
         .join(flavour)
         .join(format!("{mode}.json"));
+    let (primary, seed) = get_score_for_image(&thumb, &cache_base)?;
     if let Ok(text) = fs::read_to_string(&cache_file) {
         if let Ok(colours) = serde_json::from_str::<Value>(&text) {
             if colours.is_object() {
-                return Ok(result(flavour, &mode, &variant, colours));
+                return Ok(result(flavour, &mode, &variant, &seed, colours));
             }
         }
     }
-    let primary = get_score_for_image(&thumb, &cache_base)?;
     let colours = gen_scheme(&mode, &variant, flavour, primary);
     if let Some(parent) = cache_file.parent() {
         fs::create_dir_all(parent)?;
@@ -863,6 +875,7 @@ pub fn get_colours_for_wall(
         flavour,
         &mode,
         &variant,
+        &seed,
         serde_json::to_value(colours)?,
     ))
 }
