@@ -490,6 +490,21 @@ fn niri_corners_text(radius: f64) -> String {
     )
 }
 
+fn niri_keys_text() -> String {
+    [
+        "binds {",
+        "  XF86PowerOff allow-when-locked=true { spawn \"powermenu\"; }",
+        "  XF86Calculator { spawn \"calculator\"; }",
+        "  XF86AudioRaiseVolume allow-when-locked=true { spawn \"wpctl\" \"set-volume\" \"-l\" \"1.0\" \"@DEFAULT_AUDIO_SINK@\" \"5%+\"; }",
+        "  XF86AudioLowerVolume allow-when-locked=true { spawn \"wpctl\" \"set-volume\" \"@DEFAULT_AUDIO_SINK@\" \"5%-\"; }",
+        "  XF86AudioMute allow-when-locked=true { spawn \"wpctl\" \"set-mute\" \"@DEFAULT_AUDIO_SINK@\" \"toggle\"; }",
+        "  XF86AudioPlay allow-when-locked=true { spawn \"playpause\"; }",
+        "}",
+    ]
+    .join("\n")
+        + "\n"
+}
+
 fn kitty_transparency_text(transparent: bool, amount: f64) -> String {
     let opacity = if transparent {
         let value = ((1.0 - amount) * 100.0).round() / 100.0;
@@ -1638,6 +1653,7 @@ fn apply_outputs(ctx: &Ctx, state: &mut LookState) {
     let trans_file = niri_dir().join("transparency.kdl");
     let blur_file = niri_dir().join("blur.kdl");
     let corners_file = niri_dir().join("corners.kdl");
+    let keys_file = niri_dir().join("keys.kdl");
 
     if write_file(&kitty_dynamic, &kitty_text(&colors)) {
         kitty_changed = true;
@@ -1666,6 +1682,9 @@ fn apply_outputs(ctx: &Ctx, state: &mut LookState) {
         niri_changed = true;
     }
     if write_file(&corners_file, &niri_corners_text(state.corner_radius)) {
+        niri_changed = true;
+    }
+    if write_file(&keys_file, &niri_keys_text()) {
         niri_changed = true;
     }
     if write_file(
