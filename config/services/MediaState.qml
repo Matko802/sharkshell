@@ -18,6 +18,12 @@ Scope {
     return p && p.positionSupported ? p.position : 0
   }
   readonly property real length: root.current && root.current.lengthSupported ? root.current.length : 0
+  readonly property string artUrl: {
+    const p = root.current
+    return p && p.trackArtUrl ? String(p.trackArtUrl) : ""
+  }
+
+  onArtUrlChanged: Daemon.send({ op: "look.art", art: root.artUrl })
 
   property var _prevStates: ({})
 
@@ -139,4 +145,6 @@ Scope {
     running: root.current !== null
     onTriggered: root._positionTick = (root._positionTick + 1) % 1000000
   }
+
+  Component.onCompleted: Daemon.send({ op: "look.art", art: root.artUrl })
 }

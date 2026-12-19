@@ -452,6 +452,7 @@ name = "sharkshelld"
 version = "2.5.0"
 dependencies = [
  "image",
+ "indexmap",
  "jpeg-encoder",
  "libc",
  "material-colors",

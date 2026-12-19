@@ -9,7 +9,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use crate::colors::{get_colours_for_wall, seed_hex_for_cached_image};
+use crate::colors::{get_colours_for_wall, scheme_from_seed, seed_hex_for_cached_image};
+use crate::cover::{extract as extract_cover, CoverPalette};
 use crate::{cache_dir, home, niri_socket, Ctx};
 
 const BLUR_DEF: f64 = 16.0;
@@ -219,6 +220,25 @@ fn apply_scheme_for_wall(state: &mut LookState, obj: &Value, wall: &str) -> bool
     true
 }
 
+fn cover_active(state: &LookState) -> bool {
+    !state.cover_art.is_empty() && state.cover_palette.is_some()
+}
+
+fn apply_cover_scheme(state: &mut LookState) -> bool {
+    if !cover_active(state) {
+        return false;
+    }
+    let scheme = if state.dark_mode {
+        state.cover_dark.clone()
+    } else {
+        state.cover_light.clone()
+    };
+    scheme
+        .as_ref()
+        .map(|obj| apply_scheme_value(state, obj))
+        .unwrap_or(false)
+}
+
 fn is_video(path: &str) -> bool {
     let lower = path.to_lowercase();
     let ext = lower.rsplit('.').next().unwrap_or("");
@@ -310,6 +330,42 @@ struct GenResult {
     mode: String,
     apply: bool,
     result: Option<Value>,
+}
+
+struct CoverGenResult {
+    art: String,
+    palette: Option<CoverPalette>,
+    dark: Option<Value>,
+    light: Option<Value>,
+}
+
+fn spawn_cover_generation(tx: mpsc::Sender<CoverGenResult>, art: String, flavour: String) {
+    thread::spawn(move || {
+        let palette = extract_cover(&art);
+        let (dark, light) = match &palette {
+            Some(palette) => (
+                Some(scheme_from_seed(
+                    "dark",
+                    &palette.variant,
+                    &flavour,
+                    &palette.seed,
+                )),
+                Some(scheme_from_seed(
+                    "light",
+                    &palette.variant,
+                    &flavour,
+                    &palette.seed,
+                )),
+            ),
+            None => (None, None),
+        };
+        let _ = tx.send(CoverGenResult {
+            art,
+            palette,
+            dark,
+            light,
+        });
+    });
 }
 
 fn spawn_generation(tx: mpsc::Sender<GenResult>, wall: String, mode: String, apply: bool) {
@@ -1048,6 +1104,14 @@ struct LookState {
     prewarm_inflight: bool,
     retry_at: Option<Instant>,
     retry_wall: String,
+    cover_art: String,
+    cover_palette: Option<CoverPalette>,
+    cover_dark: Option<Value>,
+    cover_light: Option<Value>,
+    cover_generating: bool,
+    cover_gen_art: String,
+    cover_retry_at: Option<Instant>,
+    cover_retry_art: String,
     transparency: bool,
     amount: f64,
     blur_radius: f64,
@@ -1132,6 +1196,14 @@ impl LookState {
             prewarm_inflight: false,
             retry_at: None,
             retry_wall: String::new(),
+            cover_art: String::new(),
+            cover_palette: None,
+            cover_dark: None,
+            cover_light: None,
+            cover_generating: false,
+            cover_gen_art: String::new(),
+            cover_retry_at: None,
+            cover_retry_art: String::new(),
             transparency,
             amount,
             blur_radius,
@@ -1180,7 +1252,7 @@ impl LookState {
                 state.seed = cached_seed_for_wall(&state.scheme_wall);
             }
         }
-        state.rgb_palette = vec![rgb_color(&state)];
+        state.rgb_palette = rgb_palette_for_state(&state);
         state
     }
 
@@ -1258,6 +1330,25 @@ impl LookState {
             ctx.publish(message);
         }
     }
+}
+
+fn rgb_palette_for_state(state: &LookState) -> Vec<String> {
+    if cover_active(state) {
+        if let Some(palette) = &state.cover_palette {
+            let mut out = Vec::new();
+            for color in [&palette.pair.0, &palette.pair.1] {
+                if let Some(value) = valid_color(color) {
+                    if !out.contains(&value) {
+                        out.push(value);
+                    }
+                }
+            }
+            if !out.is_empty() {
+                return out;
+            }
+        }
+    }
+    vec![rgb_color(state)]
 }
 
 fn workspace_rgb_color(roles: &HashMap<String, String>) -> String {
@@ -1363,7 +1454,7 @@ fn rgb_apply_now(state: &mut LookState) {
 }
 
 fn refresh_rgb_palette(state: &mut LookState) {
-    let palette = vec![rgb_color(state)];
+    let palette = rgb_palette_for_state(state);
     if palette == state.rgb_palette {
         return;
     }
@@ -1521,6 +1612,61 @@ fn regenerate(state: &mut LookState, tx: &mpsc::Sender<GenResult>) {
     spawn_generation(tx.clone(), wall, mode, true);
 }
 
+fn restore_wallpaper_theme(state: &mut LookState, tx: &mpsc::Sender<GenResult>) {
+    let mode = if state.dark_mode { "dark" } else { "light" };
+    let (cached_text, cached_wall) = if state.dark_mode {
+        (&state.scheme_text_dark, &state.scheme_wall_dark)
+    } else {
+        (&state.scheme_text_light, &state.scheme_wall_light)
+    };
+    let applied = !state.wallpaper.is_empty()
+        && cached_wall == &state.wallpaper
+        && parse_scheme_text(cached_text, Some(mode))
+            .map(|obj| {
+                let wall = state.wallpaper.clone();
+                apply_scheme_for_wall(state, &obj, &wall)
+            })
+            .unwrap_or(false);
+    if applied {
+        state.last_theme_sig.clear();
+        prewarm(state, tx);
+    } else if !state.wallpaper.is_empty() {
+        regenerate(state, tx);
+    }
+}
+
+fn set_cover_art(
+    state: &mut LookState,
+    art: String,
+    cover_tx: &mpsc::Sender<CoverGenResult>,
+    gen_tx: &mpsc::Sender<GenResult>,
+) -> bool {
+    let art = art.trim().to_string();
+    if art == state.cover_art {
+        return false;
+    }
+    state.cover_art = art.clone();
+    state.cover_retry_at = None;
+    state.cover_retry_art.clear();
+    if art.is_empty() {
+        state.cover_palette = None;
+        state.cover_dark = None;
+        state.cover_light = None;
+        state.cover_generating = false;
+        state.cover_gen_art.clear();
+        restore_wallpaper_theme(state, gen_tx);
+        refresh_rgb_palette(state);
+        return true;
+    }
+    if state.cover_generating && state.cover_gen_art == art {
+        return true;
+    }
+    state.cover_generating = true;
+    state.cover_gen_art = art.clone();
+    spawn_cover_generation(cover_tx.clone(), art, state.flavour.clone());
+    true
+}
+
 fn set_dark_internal(state: &mut LookState, dark: bool, tx: &mpsc::Sender<GenResult>) {
     if state.dark_mode == dark {
         return;
@@ -1539,7 +1685,10 @@ fn set_dark_internal(state: &mut LookState, dark: bool, tx: &mpsc::Sender<GenRes
     } else {
         &state.scheme_wall_light
     };
-    let applied = if !state.wallpaper.is_empty()
+    let cover = cover_active(state);
+    let applied = if cover {
+        apply_cover_scheme(state)
+    } else if !state.wallpaper.is_empty()
         && cached_wall == &state.wallpaper
         && parse_scheme_text(cached_text, Some(mode))
             .map(|obj| {
@@ -1552,12 +1701,14 @@ fn set_dark_internal(state: &mut LookState, dark: bool, tx: &mpsc::Sender<GenRes
     } else {
         false
     };
-    if !applied && !state.wallpaper.is_empty() {
+    if !applied && !cover && !state.wallpaper.is_empty() {
         regenerate(state, tx);
     }
     if applied {
         refresh_rgb_palette(state);
-        prewarm(state, tx);
+        if !cover {
+            prewarm(state, tx);
+        }
     }
 }
 
@@ -1719,6 +1870,7 @@ fn apply_outputs(ctx: &Ctx, state: &mut LookState) {
 
 pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
     let (gen_tx, gen_rx) = mpsc::channel::<GenResult>();
+    let (cover_tx, cover_rx) = mpsc::channel::<CoverGenResult>();
     let mut state = LookState::load();
     let _ = write_file(
         &sharkshell_cache().join("dynamic-theme-dark"),
@@ -1763,6 +1915,9 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                                     .unwrap_or(false);
                             if use_cached {
                                 state.last_theme_sig.clear();
+                                if cover_active(&state) {
+                                    let _ = apply_cover_scheme(&mut state);
+                                }
                                 prewarm(&mut state, &gen_tx);
                             } else if state.roles.is_empty()
                                 || state.scheme_wall != state.wallpaper
@@ -1803,11 +1958,26 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                                     .unwrap_or(false);
                             if use_cached {
                                 state.last_theme_sig.clear();
+                                if cover_active(&state) {
+                                    let _ = apply_cover_scheme(&mut state);
+                                }
                                 prewarm(&mut state, &gen_tx);
                             } else if !state.wallpaper.is_empty() {
                                 regenerate(&mut state, &gen_tx);
                             }
                             refresh_rgb_palette(&mut state);
+                            changed = true;
+                        }
+                    }
+                    "look.art" | "look.cover" | "theme.art" | "media.art" => {
+                        let art = message
+                            .get("art")
+                            .or_else(|| message.get("artUrl"))
+                            .or_else(|| message.get("url"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        if set_cover_art(&mut state, art, &cover_tx, &gen_tx) {
                             changed = true;
                         }
                     }
@@ -1979,6 +2149,9 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                                 &result.wall,
                             );
                             state.last_theme_sig.clear();
+                            if cover_active(&state) {
+                                let _ = apply_cover_scheme(&mut state);
+                            }
                             refresh_rgb_palette(&mut state);
                         }
                     } else if !state.wallpaper.is_empty()
@@ -2009,6 +2182,33 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
             }
         }
 
+        while let Ok(result) = cover_rx.try_recv() {
+            if result.art != state.cover_art || result.art != state.cover_gen_art {
+                continue;
+            }
+            state.cover_generating = false;
+            state.cover_gen_art.clear();
+            match result.palette {
+                Some(palette) => {
+                    state.cover_palette = Some(palette);
+                    state.cover_dark = result.dark;
+                    state.cover_light = result.light;
+                    state.cover_retry_at = None;
+                    state.cover_retry_art.clear();
+                    if apply_cover_scheme(&mut state) {
+                        state.last_theme_sig.clear();
+                        refresh_rgb_palette(&mut state);
+                        changed = true;
+                    }
+                }
+                None => {
+                    state.cover_retry_art = result.art;
+                    state.cover_retry_at =
+                        Some(Instant::now() + Duration::from_millis(5000));
+                }
+            }
+        }
+
         let now = Instant::now();
         if now >= state.next_watch {
             state.next_watch = now + Duration::from_millis(400);
@@ -2021,6 +2221,24 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                     && !state.wallpaper.is_empty()
                 {
                     regenerate(&mut state, &gen_tx);
+                }
+            }
+        }
+        if let Some(retry_at) = state.cover_retry_at {
+            if now >= retry_at {
+                state.cover_retry_at = None;
+                if !state.cover_art.is_empty()
+                    && state.cover_art == state.cover_retry_art
+                    && !state.cover_generating
+                {
+                    state.cover_generating = true;
+                    state.cover_gen_art = state.cover_art.clone();
+                    spawn_cover_generation(
+                        cover_tx.clone(),
+                        state.cover_art.clone(),
+                        state.flavour.clone(),
+                    );
+                    state.cover_retry_art.clear();
                 }
             }
         }

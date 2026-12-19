@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 
 mod apps;
 mod colors;
+mod cover;
 mod idle;
 mod look;
 mod media;

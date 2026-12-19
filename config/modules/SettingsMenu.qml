@@ -482,7 +482,7 @@ Item {
                       icon: "brightness"
                       label: "Static colors"
                       subtitle: StaticRgbState.available
-                        ? "Override RGB with wallpaper colors"
+                        ? "Override RGB with cover and wallpaper colors"
                         : "OpenRGB server not detected"
                       checked: StaticRgbState.enabled
                       active: root.selIdx === 2

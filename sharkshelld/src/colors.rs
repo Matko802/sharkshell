@@ -803,6 +803,19 @@ fn result(flavour: &str, mode: &str, variant: &str, seed: &str, colours: Value) 
     })
 }
 
+pub fn scheme_from_seed(mode: &str, variant: &str, flavour: &str, seed: &str) -> Value {
+    let seed = seed.trim().trim_start_matches('#').to_lowercase();
+    let primary = hex_to_hct(&seed);
+    let colours = gen_scheme(mode, variant, flavour, primary);
+    result(
+        flavour,
+        mode,
+        variant,
+        &seed,
+        serde_json::to_value(colours).unwrap_or(Value::Null),
+    )
+}
+
 pub fn get_colours_for_wall(
     wall_arg: &str,
     wall: &Path,
