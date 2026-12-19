@@ -10,6 +10,13 @@ Scope {
   readonly property var players: (Mpris.players && Mpris.players.values) ? Mpris.players.values : []
   property int index: 0
   readonly property var current: (root.players.length > 0 && root.index >= 0 && root.index < root.players.length) ? root.players[root.index] : null
+  property int _positionTick: 0
+  readonly property real position: {
+    root._positionTick
+    const p = root.current
+    return p && p.positionSupported ? p.position : 0
+  }
+  readonly property real length: root.current && root.current.lengthSupported ? root.current.length : 0
 
   property var _prevStates: ({})
 
@@ -93,5 +100,12 @@ Scope {
     running: root.players.length > 0
     triggeredOnStart: true
     onTriggered: root.follow()
+  }
+
+  Timer {
+    interval: 250
+    repeat: true
+    running: root.current !== null
+    onTriggered: root._positionTick = (root._positionTick + 1) % 1000000
   }
 }

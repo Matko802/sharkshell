@@ -1289,7 +1289,7 @@ Item {
                             border.color: M3.outlineVariant
                             border.width: progressBar.hovered ? 1 / root.dpr : 0
                             clip: true
-                            property real fillW: width * Math.max(0, Math.min(1, mediaSingle.cur ? mediaSingle.cur.position / Math.max(1, mediaSingle.cur.length) : 0))
+                            property real fillW: width * Math.max(0, Math.min(1, MediaState.position / Math.max(1, MediaState.length)))
                             Behavior on width { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                             Behavior on height { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                             Rectangle {
@@ -1298,7 +1298,7 @@ Item {
                               anchors.verticalCenter: parent.verticalCenter
                               height: progressBar.hovered ? 8 : 6
                               radius: M3.shapeFull
-                              width: parent.width * Math.max(0, Math.min(1, (mediaSingle.cur ? mediaSingle.cur.position / Math.max(1, mediaSingle.cur.length) : 0)))
+                              width: parent.width * Math.max(0, Math.min(1, MediaState.position / Math.max(1, MediaState.length)))
                               color: M3.primary
                             }
                           }
@@ -1307,7 +1307,7 @@ Item {
                             anchors.left: parent.left
                             anchors.leftMargin: 6
                             anchors.verticalCenter: parent.verticalCenter
-                            text: progressBar.fmtTime(mediaSingle.cur ? mediaSingle.cur.position : 0)
+                            text: progressBar.fmtTime(MediaState.position)
                             color: M3.surfaceVariantOn
                             font.family: Theme.fontFamily
                             font.pixelSize: 9
@@ -1325,7 +1325,7 @@ Item {
                               anchors.left: parent.left
                               anchors.leftMargin: 6
                               anchors.verticalCenter: parent.verticalCenter
-                              text: progressBar.fmtTime(mediaSingle.cur ? mediaSingle.cur.position : 0)
+                              text: progressBar.fmtTime(MediaState.position)
                               color: M3.primaryOn
                               font.family: Theme.fontFamily
                               font.pixelSize: 9
@@ -1336,7 +1336,7 @@ Item {
                             anchors.right: parent.right
                             anchors.rightMargin: 6
                             anchors.verticalCenter: parent.verticalCenter
-                            text: progressBar.fmtTime(mediaSingle.cur ? mediaSingle.cur.length : 0)
+                            text: progressBar.fmtTime(MediaState.length)
                             color: M3.surfaceVariantOn
                             font.family: Theme.fontFamily
                             font.pixelSize: 9
@@ -1353,7 +1353,7 @@ Item {
                             Text {
                               x: progBox.width - 6 - width
                               anchors.verticalCenter: parent.verticalCenter
-                              text: progressBar.fmtTime(mediaSingle.cur ? mediaSingle.cur.length : 0)
+                              text: progressBar.fmtTime(MediaState.length)
                               color: M3.primaryOn
                               font.family: Theme.fontFamily
                               font.pixelSize: 9
