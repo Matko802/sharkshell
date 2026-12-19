@@ -1202,7 +1202,7 @@ Item {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onPressed: if (mediaSingle.cur) mediaSingle.cur.previous()
+                                onPressed: MediaState.previousTrack()
                               }
                             }
                             Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: M3.outlineVariant }
@@ -1225,7 +1225,7 @@ Item {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onPressed: if (mediaSingle.cur) mediaSingle.cur.togglePlaying()
+                                onPressed: MediaState.playPause()
                               }
                             }
                             Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: M3.outlineVariant }
@@ -1252,7 +1252,7 @@ Item {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onPressed: if (mediaSingle.cur) mediaSingle.cur.next()
+                                onPressed: MediaState.nextTrack()
                               }
                             }
                           }
