@@ -17,6 +17,7 @@ Scope {
   property int visWidth: 140
   property double waveSmoothing: 0.5
   property bool topbar: false
+  property bool followMusic: false
   property bool sharkvisAvailable: false
   property bool cavaAvailable: false
   readonly property bool visualizerAvailable: root.sharkvisAvailable || root.cavaAvailable
@@ -114,6 +115,12 @@ Scope {
   function toggleTopbar() {
     root.topbar = !root.topbar
   }
+  function setFollowMusic(v) {
+    root.followMusic = !!v
+  }
+  function toggleFollowMusic() {
+    root.followMusic = !root.followMusic
+  }
 
   FileView {
     id: modeFile
@@ -193,6 +200,17 @@ Scope {
     onFileChanged: reload()
   }
   FileView {
+    id: followMusicFile
+    path: root.cacheDir + "/visualizer-follow-music"
+    watchChanges: true
+    printErrors: false
+    onLoaded: {
+      var t = text().trim().toLowerCase()
+      root.followMusic = (t === "1" || t === "true" || t === "on")
+    }
+    onFileChanged: reload()
+  }
+  FileView {
     id: cavaConfFile
     path: root.cacheDir + "/cava.conf"
     printErrors: false
@@ -238,4 +256,5 @@ Scope {
   }
   onWaveSmoothingChanged: waveSmoothFile.setText(String(root.waveSmoothing))
   onTopbarChanged: topbarFile.setText(root.topbar ? "1" : "0")
+  onFollowMusicChanged: followMusicFile.setText(root.followMusic ? "1" : "0")
 }

@@ -12,6 +12,7 @@ Scope {
   property string selectedKey: ""
   readonly property var current: (root.players.length > 0 && root.index >= 0 && root.index < root.players.length) ? root.players[root.index] : null
   property int _positionTick: 0
+  property string _sentArt: ""
   readonly property real position: {
     root._positionTick
     const p = root.current
@@ -23,7 +24,15 @@ Scope {
     return p && p.trackArtUrl ? String(p.trackArtUrl) : ""
   }
 
-  onArtUrlChanged: Daemon.send({ op: "look.art", art: root.artUrl })
+  function syncArt() {
+    const art = root.artUrl
+    if (art === root._sentArt)
+      return
+    root._sentArt = art
+    Daemon.send({ op: "look.art", art: art })
+  }
+
+  onArtUrlChanged: root.syncArt()
 
   property var _prevStates: ({})
 
@@ -85,10 +94,12 @@ Scope {
     if (latest >= 0) {
       if (latest !== root.index || root.playerKey(vals[latest], latest) !== root.selectedKey)
         root.select(latest)
+      root.syncArt()
       return
     }
     if (root.selectedKey === "" && vals.length > 0)
       root.select(anyPlaying >= 0 ? anyPlaying : Math.min(root.index, vals.length - 1))
+    root.syncArt()
   }
 
   function playPause() {
@@ -128,11 +139,22 @@ Scope {
       root.clamp()
       if (root.players.length === 0)
         root._prevStates = ({})
+      root.syncArt()
+    }
+  }
+
+  Connections {
+    target: Daemon
+    function onConnectedChanged() {
+      if (!Daemon.connected)
+        return
+      root._sentArt = ""
+      root.syncArt()
     }
   }
 
   Timer {
-    interval: 400
+    interval: 100
     repeat: true
     running: root.players.length > 0
     triggeredOnStart: true
@@ -146,5 +168,5 @@ Scope {
     onTriggered: root._positionTick = (root._positionTick + 1) % 1000000
   }
 
-  Component.onCompleted: Daemon.send({ op: "look.art", art: root.artUrl })
+  Component.onCompleted: root.syncArt()
 }

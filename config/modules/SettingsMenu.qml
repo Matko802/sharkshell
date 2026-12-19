@@ -79,7 +79,7 @@ Item {
     return arr
   }
 
-  readonly property var visualItems: !VisualizerState.visualizerAvailable ? [] : [{ kind: "mode" }, { kind: "bars" }, { kind: "topbar" }, { kind: "thickness" }, { kind: "fps" }, { kind: "smoothing" }, { kind: "width" }]
+  readonly property var visualItems: !VisualizerState.visualizerAvailable ? [] : [{ kind: "mode" }, { kind: "bars" }, { kind: "topbar" }, { kind: "thickness" }, { kind: "fps" }, { kind: "smoothing" }, { kind: "width" }, { kind: "followMusic" }]
   readonly property var currentItems: root.activeTab === 0 ? root.themeItems : (root.activeTab === 5 ? root.appsItems : (root.activeTab === 3 ? root.visualItems : (root.activeTab === 2 || root.activeTab === 4 || root.activeTab === 6 ? [] : root.audioModel)))
 
   property int expandedApp: -1
@@ -153,7 +153,8 @@ Item {
       else if (i === 3) VisualizerState.cycleThickness()
       else if (i === 4) VisualizerState.cycleFps()
       else if (i === 5) VisualizerState.cycleWaveSmoothing()
-      else VisualizerState.cycleWidth()
+      else if (i === 6) VisualizerState.cycleWidth()
+      else VisualizerState.toggleFollowMusic()
     } else {
       root.selIdx = i
       if (item.type === "source")
@@ -482,7 +483,7 @@ Item {
                       icon: "brightness"
                       label: "Static colors"
                       subtitle: StaticRgbState.available
-                        ? "Override RGB with cover and wallpaper colors"
+                        ? "Override RGB with wallpaper colors"
                         : "OpenRGB server not detected"
                       checked: StaticRgbState.enabled
                       active: root.selIdx === 2
@@ -902,6 +903,20 @@ Item {
                       valueText: VisualizerState.widthLabel()
                       active: root.selIdx === 6
                       onActivated: root.activate(6)
+                    }
+
+                    Divider {}
+
+                    SwitchRow {
+                      icon: "music"
+                      label: "Follow music"
+                      subtitle: "Use album cover colors for the shell and RGB"
+                      checked: VisualizerState.followMusic
+                      active: root.selIdx === 7
+                      onToggled: v => {
+                        root.selIdx = 7
+                        VisualizerState.setFollowMusic(v)
+                      }
                     }
                   }
                 }

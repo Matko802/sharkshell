@@ -221,7 +221,7 @@ fn apply_scheme_for_wall(state: &mut LookState, obj: &Value, wall: &str) -> bool
 }
 
 fn cover_active(state: &LookState) -> bool {
-    !state.cover_art.is_empty() && state.cover_palette.is_some()
+    state.cover_follow && !state.cover_art.is_empty() && state.cover_palette.is_some()
 }
 
 fn apply_cover_scheme(state: &mut LookState) -> bool {
@@ -1104,6 +1104,7 @@ struct LookState {
     prewarm_inflight: bool,
     retry_at: Option<Instant>,
     retry_wall: String,
+    cover_follow: bool,
     cover_art: String,
     cover_palette: Option<CoverPalette>,
     cover_dark: Option<Value>,
@@ -1129,6 +1130,7 @@ struct LookState {
     watch_blur: String,
     watch_corner: String,
     watch_rgb: String,
+    watch_follow: String,
     last_theme_sig: String,
     last_theme_publish: String,
     last_trans_publish: String,
@@ -1177,6 +1179,10 @@ impl LookState {
         let watch_rgb_raw = read_trim(&cache.join("static-rgb-enabled")).unwrap_or_default();
         let watch_rgb = watch_rgb_raw.to_lowercase();
         let rgb_enabled = matches!(watch_rgb.as_str(), "1" | "true" | "on");
+        let watch_follow = read_trim(&cache.join("visualizer-follow-music"))
+            .unwrap_or_default()
+            .to_lowercase();
+        let cover_follow = matches!(watch_follow.as_str(), "1" | "true" | "on");
         let mut state = Self {
             dark_mode,
             roles: HashMap::new(),
@@ -1196,6 +1202,7 @@ impl LookState {
             prewarm_inflight: false,
             retry_at: None,
             retry_wall: String::new(),
+            cover_follow,
             cover_art: String::new(),
             cover_palette: None,
             cover_dark: None,
@@ -1221,6 +1228,7 @@ impl LookState {
             watch_blur,
             watch_corner,
             watch_rgb,
+            watch_follow,
             last_theme_sig: String::new(),
             last_theme_publish: String::new(),
             last_trans_publish: String::new(),
@@ -1649,13 +1657,24 @@ fn set_cover_art(
     state.cover_retry_at = None;
     state.cover_retry_art.clear();
     if art.is_empty() {
+        let had_palette = state.cover_palette.is_some();
         state.cover_palette = None;
         state.cover_dark = None;
         state.cover_light = None;
         state.cover_generating = false;
         state.cover_gen_art.clear();
-        restore_wallpaper_theme(state, gen_tx);
-        refresh_rgb_palette(state);
+        if had_palette {
+            restore_wallpaper_theme(state, gen_tx);
+            refresh_rgb_palette(state);
+        }
+        return true;
+    }
+    if !state.cover_follow {
+        state.cover_palette = None;
+        state.cover_dark = None;
+        state.cover_light = None;
+        state.cover_generating = false;
+        state.cover_gen_art.clear();
         return true;
     }
     if state.cover_generating && state.cover_gen_art == art {
@@ -1664,6 +1683,43 @@ fn set_cover_art(
     state.cover_generating = true;
     state.cover_gen_art = art.clone();
     spawn_cover_generation(cover_tx.clone(), art, state.flavour.clone());
+    true
+}
+
+fn set_cover_follow(
+    state: &mut LookState,
+    enabled: bool,
+    cover_tx: &mpsc::Sender<CoverGenResult>,
+    gen_tx: &mpsc::Sender<GenResult>,
+) -> bool {
+    if state.cover_follow == enabled {
+        return false;
+    }
+    state.cover_follow = enabled;
+    state.cover_retry_at = None;
+    state.cover_retry_art.clear();
+    state.cover_generating = false;
+    state.cover_gen_art.clear();
+    if !enabled {
+        let had_palette = state.cover_palette.is_some();
+        state.cover_palette = None;
+        state.cover_dark = None;
+        state.cover_light = None;
+        if had_palette {
+            restore_wallpaper_theme(state, gen_tx);
+            refresh_rgb_palette(state);
+        }
+        return true;
+    }
+    if !state.cover_art.is_empty() {
+        state.cover_generating = true;
+        state.cover_gen_art = state.cover_art.clone();
+        spawn_cover_generation(
+            cover_tx.clone(),
+            state.cover_art.clone(),
+            state.flavour.clone(),
+        );
+    }
     true
 }
 
@@ -1712,7 +1768,11 @@ fn set_dark_internal(state: &mut LookState, dark: bool, tx: &mpsc::Sender<GenRes
     }
 }
 
-fn watch_inputs(state: &mut LookState, tx: &mpsc::Sender<GenResult>) {
+fn watch_inputs(
+    state: &mut LookState,
+    tx: &mpsc::Sender<GenResult>,
+    cover_tx: &mpsc::Sender<CoverGenResult>,
+) {
     let cache = sharkshell_cache();
     let mut dirty = false;
 
@@ -1773,6 +1833,16 @@ fn watch_inputs(state: &mut LookState, tx: &mpsc::Sender<GenResult>) {
                         state.rgb_next_detect = Instant::now();
                     }
                 }
+                dirty = true;
+            }
+        }
+    }
+    if let Some(raw) = read_trim(&cache.join("visualizer-follow-music")) {
+        let text = raw.to_lowercase();
+        if text != state.watch_follow {
+            state.watch_follow = text.clone();
+            let enabled = matches!(text.as_str(), "1" | "true" | "on");
+            if set_cover_follow(state, enabled, cover_tx, tx) {
                 dirty = true;
             }
         }
@@ -1882,7 +1952,12 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
 
     loop {
         let mut changed = false;
-        match rx.recv_timeout(Duration::from_millis(100)) {
+        let wait = if state.cover_generating || state.generating || state.prewarm_inflight {
+            Duration::from_millis(5)
+        } else {
+            Duration::from_millis(100)
+        };
+        match rx.recv_timeout(wait) {
             Ok(message) => {
                 let op = message.get("op").and_then(Value::as_str).unwrap_or("");
                 match op {
@@ -2183,7 +2258,10 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
         }
 
         while let Ok(result) = cover_rx.try_recv() {
-            if result.art != state.cover_art || result.art != state.cover_gen_art {
+            if !state.cover_follow
+                || result.art != state.cover_art
+                || result.art != state.cover_gen_art
+            {
                 continue;
             }
             state.cover_generating = false;
@@ -2212,7 +2290,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
         let now = Instant::now();
         if now >= state.next_watch {
             state.next_watch = now + Duration::from_millis(400);
-            watch_inputs(&mut state, &gen_tx);
+            watch_inputs(&mut state, &gen_tx, &cover_tx);
         }
         if let Some(retry_at) = state.retry_at {
             if now >= retry_at {
@@ -2227,7 +2305,8 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
         if let Some(retry_at) = state.cover_retry_at {
             if now >= retry_at {
                 state.cover_retry_at = None;
-                if !state.cover_art.is_empty()
+                if state.cover_follow
+                    && !state.cover_art.is_empty()
                     && state.cover_art == state.cover_retry_art
                     && !state.cover_generating
                 {
