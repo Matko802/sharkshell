@@ -8,6 +8,7 @@ pkgs.rustPlatform.buildRustPackage {
 
   src = ./sharkshelld;
   cargoLock.lockFile = ./sharkshelld/Cargo.lock;
+  nativeBuildInputs = [ pkgs.cmake pkgs.nasm ];
 
   meta = {
     description = "Sharkshell state daemon (niri IPC, desktop watching, system stats)";

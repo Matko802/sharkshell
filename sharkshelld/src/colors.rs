@@ -2,22 +2,20 @@ use std::collections::BTreeMap;
 use std::env;
 use std::error::Error;
 use std::fs::{self, File};
-use std::io::{BufWriter, Read};
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use image::imageops::FilterType;
-use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage};
-use jpeg_encoder::{ColorType, Encoder};
+#[path = "artwork.rs"]
+mod artwork;
+
+use image::{DynamicImage, RgbaImage};
 use material_colors::blend;
 use material_colors::color::Rgb;
-use material_colors::dislike::fix_if_disliked;
-use material_colors::dynamic_color::{DynamicScheme, Platform, SpecVersion, Variant};
+use material_colors::dynamic_color::{DynamicScheme, Variant};
 use material_colors::hct::Hct;
-use material_colors::quantize::{Quantizer, QuantizerCelebi};
 use material_colors::utils::math::{
-    difference_degrees, rotate_direction, sanitize_degrees_double, sanitize_degrees_int,
+    difference_degrees, rotate_direction, sanitize_degrees_double,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -115,327 +113,81 @@ fn cache_dirs() -> (PathBuf, PathBuf) {
     )
 }
 
-fn open_rgb(path: &Path) -> Result<RgbImage, Box<dyn Error>> {
-    let reader = ImageReader::open(path)?.with_guessed_format()?;
-    let mut decoder = reader.into_decoder()?;
-    let orientation = decoder
-        .orientation()
-        .unwrap_or(Orientation::NoTransforms);
-    let mut image = DynamicImage::from_decoder(decoder)?;
-    image.apply_orientation(orientation);
-    Ok(image.to_rgb8())
+fn open_rgba(path: &Path) -> Result<RgbaImage, Box<dyn Error>> {
+    artwork::decode_rgba(&fs::read(path)?, true)
 }
 
-fn round_aspect<F>(number: f64, key: F) -> u32
-where
-    F: Fn(u32) -> f64,
-{
-    let floor = number.floor() as u32;
-    let ceil = number.ceil() as u32;
-    let chosen = if key(floor) <= key(ceil) { floor } else { ceil };
-    chosen.max(1)
-}
+const ARTWORK_CACHE_VERSION: &str = "v3";
 
-fn thumbnail_size(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32, u32) {
-    if max_width >= width && max_height >= height {
-        return (width, height);
+fn median_tone(image: &RgbaImage) -> f64 {
+    let sampled = artwork::resample_artwork(image);
+    let count = sampled.pixels().len();
+    if count == 0 {
+        return 0.0;
     }
-    let aspect = f64::from(width) / f64::from(height);
-    let mut x = max_width;
-    let mut y = max_height;
-    if f64::from(x) / f64::from(y) >= aspect {
-        x = round_aspect(f64::from(y) * aspect, |candidate| {
-            (aspect - f64::from(candidate) / f64::from(y)).abs()
-        });
-    } else {
-        y = round_aspect(f64::from(x) / aspect, |candidate| {
-            if candidate == 0 {
-                0.0
-            } else {
-                (aspect - f64::from(x) / f64::from(candidate)).abs()
-            }
-        });
-    }
-    (x, y)
-}
-
-fn reduce_box(image: &RgbImage, factor_x: u32, factor_y: u32) -> RgbImage {
-    let width = image.width().div_ceil(factor_x);
-    let height = image.height().div_ceil(factor_y);
-    let mut output = RgbImage::new(width, height);
-    for oy in 0..height {
-        let start_y = oy * factor_y;
-        let end_y = (start_y + factor_y).min(image.height());
-        for ox in 0..width {
-            let start_x = ox * factor_x;
-            let end_x = (start_x + factor_x).min(image.width());
-            let mut sums = [0u64; 3];
-            let mut count = 0u64;
-            for y in start_y..end_y {
-                for x in start_x..end_x {
-                    let pixel = image.get_pixel(x, y).0;
-                    sums[0] += u64::from(pixel[0]);
-                    sums[1] += u64::from(pixel[1]);
-                    sums[2] += u64::from(pixel[2]);
-                    count += 1;
-                }
-            }
-            let count = count.max(1);
-            output.put_pixel(
-                ox,
-                oy,
-                image::Rgb([
-                    (sums[0] / count) as u8,
-                    (sums[1] / count) as u8,
-                    (sums[2] / count) as u8,
-                ]),
-            );
-        }
-    }
-    output
-}
-
-fn pil_thumbnail(image: RgbImage, max_width: u32, max_height: u32) -> RgbImage {
-    let (target_width, target_height) = thumbnail_size(
-        image.width(),
-        image.height(),
-        max_width,
-        max_height,
-    );
-    if (target_width, target_height) == (image.width(), image.height()) {
-        return image;
-    }
-    let factor_x = (image.width() / target_width / 2).max(1);
-    let factor_y = (image.height() / target_height / 2).max(1);
-    let reduced = if factor_x > 1 || factor_y > 1 {
-        reduce_box(&image, factor_x, factor_y)
-    } else {
-        image
-    };
-    DynamicImage::ImageRgb8(reduced)
-        .resize_exact(target_width, target_height, FilterType::Triangle)
-        .to_rgb8()
-}
-
-fn make_thumb(source: &Path, cache: &Path) -> Result<PathBuf, Box<dyn Error>> {
-    let thumb = cache.join("thumbnail.jpg");
-    if thumb.exists() {
-        return Ok(thumb);
-    }
-    let image = pil_thumbnail(open_rgb(source)?, 128, 128);
-    fs::create_dir_all(cache)?;
-    let file = File::create(&thumb)?;
-    let writer = BufWriter::new(file);
-    let encoder = Encoder::new(writer, 75);
-    encoder.encode(
-        image.as_raw(),
-        image.width() as u16,
-        image.height() as u16,
-        ColorType::Rgb,
-    )?;
-    Ok(thumb)
-}
-
-fn mean(values: &[f64]) -> f64 {
-    if values.is_empty() {
-        0.0
-    } else {
-        values.iter().sum::<f64>() / values.len() as f64
-    }
-}
-
-fn stddev(values: &[f64], mean_value: f64) -> f64 {
-    if values.is_empty() {
-        0.0
-    } else {
-        (values
-            .iter()
-            .map(|value| (value - mean_value).powi(2))
-            .sum::<f64>()
-            / values.len() as f64)
-            .sqrt()
-    }
-}
-
-fn colourfulness(image: &RgbImage) -> f64 {
-    let mut rg_diffs = Vec::with_capacity(image.pixels().len());
-    let mut yb_diffs = Vec::with_capacity(image.pixels().len());
-    for pixel in image.pixels() {
-        let [r, g, b] = pixel.0;
-        let r = f64::from(r);
-        let g = f64::from(g);
-        let b = f64::from(b);
-        rg_diffs.push((r - g).abs());
-        yb_diffs.push((0.5 * (r + g) - b).abs());
-    }
-    let mean_rg = mean(&rg_diffs);
-    let mean_yb = mean(&yb_diffs);
-    let std_rg = stddev(&rg_diffs, mean_rg);
-    let std_yb = stddev(&yb_diffs, mean_yb);
-    (std_rg.powi(2) + std_yb.powi(2)).sqrt() + 0.3 * (mean_rg.powi(2) + mean_yb.powi(2)).sqrt()
-}
-
-fn get_variant(image: &RgbImage) -> &'static str {
-    let value = colourfulness(image);
-    if value < 10.0 {
-        "neutral"
-    } else if value < 20.0 {
-        "content"
-    } else {
-        "tonalspot"
-    }
-}
-
-fn median_pixel(image: &RgbImage) -> Rgb {
-    let count = image.pixels().len();
     let mut red = Vec::with_capacity(count);
     let mut green = Vec::with_capacity(count);
     let mut blue = Vec::with_capacity(count);
-    for pixel in image.pixels() {
-        red.push(pixel.0[0]);
-        green.push(pixel.0[1]);
-        blue.push(pixel.0[2]);
+    for pixel in sampled.pixels() {
+        let [r, g, b, a] = pixel.0;
+        if a < 128 {
+            continue;
+        }
+        red.push(r);
+        green.push(g);
+        blue.push(b);
+    }
+    if red.is_empty() {
+        return Hct::new(Rgb::new(0, 0, 0)).get_tone();
     }
     red.sort_unstable();
     green.sort_unstable();
     blue.sort_unstable();
-    let mid = count / 2;
-    Rgb::new(red[mid], green[mid], blue[mid])
+    let mid = red.len() / 2;
+    Hct::new(Rgb::new(red[mid], green[mid], blue[mid])).get_tone()
 }
 
-fn get_smart_opts(wall: &Path, cache: &Path) -> Result<(String, String), Box<dyn Error>> {
-    let opts_cache = cache.join("smart.json");
-    if let Ok(text) = fs::read_to_string(&opts_cache) {
-        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) {
-            if let (Some(Value::String(mode)), Some(Value::String(variant))) =
-                (map.get("mode"), map.get("variant"))
-            {
-                return Ok((mode.clone(), variant.clone()));
-            }
-        }
-    }
-    let thumb = make_thumb(wall, cache)?;
-    let image = open_rgb(&thumb)?;
-    let variant = get_variant(&image).to_string();
-    let hct = Hct::new(median_pixel(&image));
-    let mode = if hct.get_tone() > 60.0 {
-        "light"
-    } else {
-        "dark"
-    }
-    .to_string();
-    fs::create_dir_all(cache)?;
-    fs::write(
-        &opts_cache,
-        serde_json::to_string(&json!({ "variant": variant, "mode": mode }))?,
-    )?;
-    Ok((mode, variant))
+fn cached_seed(cache_dir: &Path) -> Option<Rgb> {
+    let text = fs::read_to_string(cache_dir.join("score.json")).ok()?;
+    let value = text.trim().parse::<u32>().ok()?;
+    Some(Rgb::from_u32(value))
 }
 
-fn score_colors(colors: &[(Rgb, u32)], filter_enabled: bool) -> Option<Hct> {
-    let mut colors_hct = Vec::with_capacity(colors.len());
-    let mut hue_population = [0u64; 360];
-    let mut population_sum = 0u64;
-    for (rgb, population) in colors {
-        let hct = Hct::new(*rgb);
-        colors_hct.push(hct);
-        let mut hue = hct.get_hue() as i32;
-        if hue < 0 {
-            hue = 0;
-        }
-        if hue > 359 {
-            hue = 359;
-        }
-        hue_population[hue as usize] += u64::from(*population);
-        population_sum += u64::from(*population);
+fn artwork_seed(source: &Path, cache_dir: &Path) -> Result<(Rgb, Option<RgbaImage>), Box<dyn Error>> {
+    if let Some(seed) = cached_seed(cache_dir) {
+        return Ok((seed, None));
     }
-    if population_sum == 0 {
-        return None;
-    }
-    let mut hue_excited_proportions = [0.0f64; 360];
-    for (hue, population) in hue_population.iter().enumerate() {
-        let proportion = *population as f64 / population_sum as f64;
-        for i in (hue as i32 - 14)..(hue as i32 + 16) {
-            let neighbor_hue = sanitize_degrees_int(i) as usize;
-            hue_excited_proportions[neighbor_hue] += proportion;
-        }
-    }
-    let mut scored = Vec::with_capacity(colors_hct.len());
-    for hct in colors_hct {
-        let hue = sanitize_degrees_int(hct.get_hue().round_ties_even() as i32) as usize;
-        let proportion = hue_excited_proportions[hue];
-        if filter_enabled && (hct.get_chroma() < 5.0 || proportion <= 0.01) {
-            continue;
-        }
-        let proportion_score = proportion * 100.0 * 0.7;
-        let chroma_weight = if hct.get_chroma() < 48.0 { 0.1 } else { 0.3 };
-        let chroma_score = (hct.get_chroma() - 48.0) * chroma_weight;
-        scored.push((hct, proportion_score + chroma_score));
-    }
-    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    let mut primary = None;
-    for cutoff in (0..=20).rev() {
-        for (hct, _) in &scored {
-            if hct.get_chroma() > f64::from(cutoff) && hct.get_tone() > f64::from(cutoff * 3) {
-                primary = Some(*hct);
-                break;
-            }
-        }
-        if primary.is_some() {
-            break;
-        }
-    }
-    match primary {
-        Some(hct) => Some(fix_if_disliked(hct)),
-        None if filter_enabled => score_colors(colors, false),
-        None => None,
-    }
-}
-
-fn score_image(thumb: &Path) -> Result<Hct, Box<dyn Error>> {
-    let image = open_rgb(thumb)?;
-    let pixels: Vec<Rgb> = image
-        .pixels()
-        .map(|pixel| Rgb::new(pixel.0[0], pixel.0[1], pixel.0[2]))
-        .collect();
-    let result = QuantizerCelebi::quantize(&pixels, 128);
-    let colors: Vec<(Rgb, u32)> = result
-        .color_to_count
-        .iter()
-        .map(|(color, count)| (*color, *count))
-        .collect();
-    Ok(score_colors(&colors, false).unwrap_or_else(|| Hct::new(Rgb::new(0, 0, 0))))
+    let image = open_rgba(source)?;
+    let seed = artwork::select_artwork_seed(&image);
+    fs::create_dir_all(cache_dir)?;
+    fs::write(cache_dir.join("score.json"), seed.as_argb_u32().to_string())?;
+    Ok((seed, Some(image)))
 }
 
 fn score_hex(value: u32) -> String {
     hex_colour(Rgb::from_u32(value))
 }
 
-fn get_score_for_image(thumb: &Path, cache_base: &Path) -> Result<(Hct, String), Box<dyn Error>> {
-    let score_cache = cache_base.join("score.json");
-    if let Ok(text) = fs::read_to_string(&score_cache) {
-        if let Ok(value) = text.trim().parse::<u32>() {
-            let rgb = Rgb::from_u32(value);
-            return Ok((Hct::new(rgb), score_hex(value)));
-        }
-    }
-    let score = score_image(thumb)?;
-    let value = Rgb::from(score).as_argb_u32();
-    fs::create_dir_all(cache_base)?;
-    fs::write(&score_cache, value.to_string())?;
-    Ok((score, score_hex(value)))
-}
-
 pub fn seed_hex_for_cached_image(wall_arg: &str, wall: &Path) -> Option<String> {
     let (scheme_cache, _) = cache_dirs();
     let wall_key = stable_source_key(wall_arg, wall).ok()?;
-    let text = fs::read_to_string(scheme_cache.join(&wall_key).join("score.json")).ok()?;
+    let text = fs::read_to_string(
+        scheme_cache
+            .join(&wall_key)
+            .join(ARTWORK_CACHE_VERSION)
+            .join("score.json"),
+    )
+    .ok()?;
     let value = text.trim().parse::<u32>().ok()?;
     Some(score_hex(value))
 }
 
+fn hex_to_rgb(hex: &str) -> Rgb {
+    Rgb::from_u32(u32::from_str_radix(hex, 16).unwrap_or(0))
+}
+
 fn hex_to_hct(hex: &str) -> Hct {
-    Hct::new(Rgb::from_u32(u32::from_str_radix(hex, 16).unwrap_or(0)))
+    Hct::new(hex_to_rgb(hex))
 }
 
 fn lighten(color: Hct, amount: f64) -> Hct {
@@ -635,17 +387,10 @@ fn gen_scheme(
     mode: &str,
     variant: &str,
     flavour: &str,
-    primary: Hct,
+    seed: Rgb,
 ) -> BTreeMap<String, String> {
     let is_light = mode == "light";
-    let scheme = DynamicScheme::from_spec(
-        primary,
-        scheme_variant(variant),
-        !is_light,
-        Some(0.0),
-        Platform::Phone,
-        SpecVersion::Spec2025,
-    );
+    let scheme = artwork::dynamic_scheme(seed, scheme_variant(variant), !is_light);
     let mut colors: BTreeMap<String, Hct> = dynamic_colours(&scheme)
         .into_iter()
         .map(|(name, color)| (name, Hct::new(color)))
@@ -692,15 +437,6 @@ fn gen_scheme(
         }
         colors.insert(name.to_string(), value);
         colors.insert(format!("{name}Selection"), selection);
-    }
-    if variant == "neutral" {
-        for value in colors.values_mut() {
-            *value = Hct::from(
-                value.get_hue(),
-                (value.get_chroma() - 15.0).max(0.0),
-                value.get_tone(),
-            );
-        }
     }
     if flavour == "hard" {
         let mut targets = vec!["background".to_string()];
@@ -805,8 +541,8 @@ fn result(flavour: &str, mode: &str, variant: &str, seed: &str, colours: Value) 
 
 pub fn scheme_from_seed(mode: &str, variant: &str, flavour: &str, seed: &str) -> Value {
     let seed = seed.trim().trim_start_matches('#').to_lowercase();
-    let primary = hex_to_hct(&seed);
-    let colours = gen_scheme(mode, variant, flavour, primary);
+    let seed_rgb = hex_to_rgb(&seed);
+    let colours = gen_scheme(mode, variant, flavour, seed_rgb);
     result(
         flavour,
         mode,
@@ -826,60 +562,67 @@ pub fn get_colours_for_wall(
 ) -> Result<Value, Box<dyn Error>> {
     let (scheme_cache, wallpaper_cache) = cache_dirs();
     let wall_key = stable_source_key(wall_arg, wall)?;
-    let cache = wallpaper_cache.join(&wall_key);
-    let mut mode = mode_arg.to_string();
-    let mut variant = variant_arg.to_string();
-    if !no_smart {
-        let (smart_mode, smart_variant) = get_smart_opts(wall, &cache)?;
-        if mode == "auto" {
-            mode = smart_mode;
-        }
-        if variant == "auto" {
-            variant = smart_variant;
-        }
-    }
-    if mode == "auto" {
-        mode = "dark".into();
-    }
-    if variant == "auto" {
-        variant = "tonalspot".into();
-    }
-    let flavour = if flavour_arg == "default" || flavour_arg == "hard" {
-        flavour_arg
-    } else {
-        "default"
-    };
+    let cache_base = scheme_cache.join(&wall_key);
+    let art_cache = cache_base.join(ARTWORK_CACHE_VERSION);
+    let wallpaper_dir = wallpaper_cache.join(&wall_key);
     let is_gif = wall
         .extension()
         .and_then(|extension| extension.to_str())
         .map(|extension| extension.eq_ignore_ascii_case("gif"))
         .unwrap_or(false);
     let thumb_source = if is_gif {
-        let first_frame = cache.join("first_frame.png");
+        let first_frame = wallpaper_dir.join("first_frame.png");
         if !first_frame.exists() {
-            let image = open_rgb(wall)?;
-            fs::create_dir_all(&cache)?;
-            DynamicImage::ImageRgb8(image).save(&first_frame)?;
+            let image = open_rgba(wall)?;
+            fs::create_dir_all(&wallpaper_dir)?;
+            DynamicImage::ImageRgba8(image).save(&first_frame)?;
         }
         first_frame
     } else {
         wall.to_path_buf()
     };
-    let thumb = make_thumb(&thumb_source, &cache)?;
-    let cache_base = scheme_cache.join(&wall_key);
-    let cache_file = cache_base
+    let (seed, loaded) = artwork_seed(&thumb_source, &art_cache)?;
+    let mut mode = mode_arg.to_string();
+    let mut variant = variant_arg.to_string();
+    if !no_smart && variant == "auto" {
+        variant = artwork::variant_name(artwork::artwork_palette_style(seed)).to_string();
+    }
+    if variant == "auto" {
+        variant = "tonalspot".into();
+    }
+    if mode == "auto" {
+        if no_smart {
+            mode = "dark".into();
+        } else {
+            let tone = match &loaded {
+                Some(image) => median_tone(image),
+                None => median_tone(&open_rgba(&thumb_source)?),
+            };
+            mode = if tone > 60.0 {
+                "light".to_string()
+            } else {
+                "dark".to_string()
+            };
+        }
+    }
+    let flavour = if flavour_arg == "default" || flavour_arg == "hard" {
+        flavour_arg
+    } else {
+        "default"
+    };
+    let cache_file = art_cache
         .join(&variant)
         .join(flavour)
         .join(format!("{mode}.json"));
-    let (primary, seed) = get_score_for_image(&thumb, &cache_base)?;
+    let seed_hex = score_hex(seed.as_argb_u32());
     if let Ok(text) = fs::read_to_string(&cache_file) {
         if let Ok(colours) = serde_json::from_str::<Value>(&text) {
             if colours.is_object() {
-                return Ok(result(flavour, &mode, &variant, &seed, colours));
+                return Ok(result(flavour, &mode, &variant, &seed_hex, colours));
             }
         }
     }
-    let colours = gen_scheme(&mode, &variant, flavour, primary);
+    let colours = gen_scheme(&mode, &variant, flavour, seed);
     if let Some(parent) = cache_file.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -888,7 +631,7 @@ pub fn get_colours_for_wall(
         flavour,
         &mode,
         &variant,
-        &seed,
+        &seed_hex,
         serde_json::to_value(colours)?,
     ))
 }

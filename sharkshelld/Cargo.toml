@@ -41,6 +41,7 @@ libc = "0.2"
 material-colors = { version = "0.5", features = [ "quantize" ] }
 serde_json = "1"
 sha2 = "0.10"
+turbojpeg = "1.6.0"
 
 [profile.release]
 opt-level = "s"

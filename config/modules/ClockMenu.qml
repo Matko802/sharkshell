@@ -1013,9 +1013,10 @@ Item {
                           id: msLeft
                           Layout.fillWidth: true
                           Layout.fillHeight: true
-                          Layout.leftMargin: 24
+                          Layout.leftMargin: 12
                           Layout.rightMargin: 12
-                          Layout.bottomMargin: 6
+                          Layout.topMargin: 8
+                          Layout.bottomMargin: 8
                           spacing: 6
 
                         ColumnLayout {
@@ -1169,7 +1170,6 @@ Item {
 
                         Rectangle {
                           Layout.alignment: Qt.AlignHCenter
-                          Layout.topMargin: -4
                           implicitWidth: 148
                           implicitHeight: 36
                           color: M3.surfaceContainerHighest
@@ -1261,7 +1261,6 @@ Item {
                         Rectangle {
                           id: progressBar
                           Layout.alignment: Qt.AlignHCenter
-                          Layout.topMargin: 4
                           implicitWidth: 220
                           Layout.preferredHeight: 18
                           color: "transparent"
@@ -1378,6 +1377,8 @@ Item {
                           Layout.fillHeight: true
                           Layout.preferredWidth: msRight.height
                           Layout.fillWidth: false
+                          Layout.topMargin: 8
+                          Layout.bottomMargin: 8
                           Layout.rightMargin: 12
                           clip: true
                         Image {

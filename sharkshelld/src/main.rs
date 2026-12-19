@@ -17,6 +17,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 mod apps;
+mod artwork;
 mod colors;
 mod cover;
 mod idle;

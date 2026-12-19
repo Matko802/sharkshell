@@ -4,15 +4,11 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
 use material_colors::color::Rgb as MaterialRgb;
-use material_colors::dynamic_color::{
-    DynamicScheme, MaterialDynamicColors, Platform, SpecVersion, Variant,
-};
-use material_colors::hct::Hct;
-use material_colors::score::Score;
+use material_colors::dynamic_color::{MaterialDynamicColors, Variant};
+
+use crate::artwork;
 
 type Rgb = (u8, u8, u8);
-
-const ARTWORK_FALLBACK_SEED: MaterialRgb = MaterialRgb::new(0x42, 0x85, 0xF4);
 
 #[derive(Clone)]
 pub struct CoverPalette {
@@ -134,68 +130,21 @@ fn resolve_art(url: &str) -> Option<PathBuf> {
 }
 
 fn select_artwork_seed(img: &image::RgbaImage) -> MaterialRgb {
-    let w = img.width() as usize;
-    let h = img.height() as usize;
-    if w == 0 || h == 0 {
-        return ARTWORK_FALLBACK_SEED;
-    }
-    let sample_w = w.min(128);
-    let sample_h = h.min(128);
-    let mut colors = indexmap::IndexMap::with_hasher(Default::default());
-    for sy in 0..sample_h {
-        let y = (sy * h / sample_h) as u32;
-        for sx in 0..sample_w {
-            let x = (sx * w / sample_w) as u32;
-            let px = img.get_pixel(x, y).0;
-            if px[3] < 128 {
-                continue;
-            }
-            let rgb = MaterialRgb::new(px[0], px[1], px[2]);
-            *colors.entry(rgb).or_insert(0u32) += 1;
-        }
-    }
-    if colors.is_empty() {
-        return ARTWORK_FALLBACK_SEED;
-    }
-    let ranked = Score::score(&colors, None, Some(ARTWORK_FALLBACK_SEED), None);
-    ranked.first().copied().unwrap_or(ARTWORK_FALLBACK_SEED)
+    artwork::select_artwork_seed(img)
 }
 
 fn artwork_palette_style(seed: MaterialRgb) -> Variant {
-    if seed == ARTWORK_FALLBACK_SEED {
-        Variant::Monochrome
-    } else {
-        let chroma = Hct::new(seed).get_chroma();
-        if chroma < 24.0 {
-            Variant::Neutral
-        } else if chroma < 48.0 {
-            Variant::TonalSpot
-        } else {
-            Variant::Vibrant
-        }
-    }
+    artwork::artwork_palette_style(seed)
 }
 
 fn variant_name(variant: Variant) -> &'static str {
-    match variant {
-        Variant::Monochrome => "monochrome",
-        Variant::Neutral => "neutral",
-        Variant::TonalSpot => "tonalspot",
-        _ => "vibrant",
-    }
+    artwork::variant_name(variant)
 }
 
 fn palette_from_image(img: &image::RgbaImage) -> CoverPalette {
     let seed = select_artwork_seed(img);
     let style = artwork_palette_style(seed);
-    let scheme = DynamicScheme::from_spec(
-        Hct::new(seed),
-        style,
-        true,
-        Some(0.0),
-        Platform::Phone,
-        SpecVersion::Spec2025,
-    );
+    let scheme = artwork::dynamic_scheme(seed, style, true);
     let primary = MaterialDynamicColors::primary().get_rgb(&scheme);
     let container = MaterialDynamicColors::primary_container().get_rgb(&scheme);
     let a = (primary.red, primary.green, primary.blue);
@@ -211,7 +160,7 @@ fn palette_from_image(img: &image::RgbaImage) -> CoverPalette {
 pub fn extract(url: &str) -> Option<CoverPalette> {
     let path = resolve_art(url)?;
     let bytes = fs::read(&path).ok()?;
-    let img = match image::load_from_memory(&bytes) {
+    let img = match artwork::decode_rgba(&bytes, false) {
         Ok(img) => img,
         Err(_) => {
             if url.starts_with("http://") || url.starts_with("https://") {
@@ -220,7 +169,6 @@ pub fn extract(url: &str) -> Option<CoverPalette> {
             return None;
         }
     };
-    let img = img.to_rgba8();
     Some(palette_from_image(&img))
 }
 
