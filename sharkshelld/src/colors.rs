@@ -880,12 +880,14 @@ pub fn get_colours_for_wall(
     ))
 }
 
+#[allow(dead_code)]
 fn usage() {
     eprintln!(
         "usage: shark-colors WALLPAPER [--mode dark|light|auto] [--variant tonalspot|vibrant|expressive|fidelity|fruitsalad|monochrome|neutral|rainbow|content|auto] [--flavour default|hard] [--no-smart]"
     );
 }
 
+#[allow(dead_code)]
 fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut wallpaper: Option<String> = None;
@@ -969,6 +971,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[allow(dead_code)]
 fn main() {
     if let Err(error) = run() {
         eprintln!("{error}");

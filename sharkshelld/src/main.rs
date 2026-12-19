@@ -1836,18 +1836,6 @@ const EV_KEY: u16 = 0x01;
 const EV_ABS: u16 = 0x03;
 const EV_REL: u16 = 0x02;
 
-fn eviocgbit(event_type: u32, length: u32) -> libc::c_ulong {
-    const READ: u32 = 2;
-    ((READ << 30) | (length << 16) | ((b'E' as u32) << 8) | (0x20 + event_type)) as libc::c_ulong
-}
-
-fn bit_set(bits: &[u8], index: u32) -> bool {
-    let byte = (index / 8) as usize;
-    bits.get(byte)
-        .map(|value| value & (1 << (index % 8)) != 0)
-        .unwrap_or(false)
-}
-
 pub fn read_text(path: impl AsRef<Path>) -> String {
     fs::read_to_string(path).unwrap_or_default()
 }
