@@ -1281,11 +1281,54 @@ fn rgb_static_color(state: &LookState) -> String {
         .unwrap_or_else(|| rgb_color(state))
 }
 
+fn intense_led_color(hex: &str) -> [u8; 3] {
+    let [r, g, b] = hex_rgb(hex);
+    let rf = r as f64 / 255.0;
+    let gf = g as f64 / 255.0;
+    let bf = b as f64 / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let delta = max - min;
+    if delta <= f64::EPSILON {
+        return [r, g, b];
+    }
+    let mut hue = if max == rf {
+        60.0 * (((gf - bf) / delta) % 6.0)
+    } else if max == gf {
+        60.0 * ((bf - rf) / delta + 2.0)
+    } else {
+        60.0 * ((rf - gf) / delta + 4.0)
+    };
+    if hue < 0.0 {
+        hue += 360.0;
+    }
+    let sat = ((delta / max) * 1.9).min(1.0);
+    let val = (max * 1.3).min(1.0);
+    let c = val * sat;
+    let x = c * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
+    let m = val - c;
+    let (rp, gp, bp) = if hue < 60.0 {
+        (c, x, 0.0)
+    } else if hue < 120.0 {
+        (x, c, 0.0)
+    } else if hue < 180.0 {
+        (0.0, c, x)
+    } else if hue < 240.0 {
+        (0.0, x, c)
+    } else if hue < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    let to_byte = |v: f64| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    [to_byte(rp), to_byte(gp), to_byte(bp)]
+}
+
 fn rgb_apply_now(state: &mut LookState) {
     if !state.rgb_enabled || !state.rgb_available {
         return;
     }
-    let [r, g, b] = hex_rgb(&rgb_static_color(state));
+    let [r, g, b] = intense_led_color(&rgb_static_color(state));
     let joined = format!("{:02X}{:02X}{:02X}", r, g, b);
     let signature = format!("s:{}:{}", state.rgb_device, joined);
     if signature == state.rgb_last_signature {

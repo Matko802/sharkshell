@@ -60,9 +60,40 @@ Scope {
     return out
   }
 
+  function intenseColor(hex) {
+    let h = String(hex || "#000000").replace("#", "")
+    if (!/^[0-9a-fA-F]{6}$/.test(h))
+      return "#000000"
+    const r = parseInt(h.slice(0, 2), 16) / 255
+    const g = parseInt(h.slice(2, 4), 16) / 255
+    const b = parseInt(h.slice(4, 6), 16) / 255
+    const max = Math.max(r, g, b)
+    const min = Math.min(r, g, b)
+    const delta = max - min
+    if (delta <= 0)
+      return "#" + h.toUpperCase()
+    let hue = max === r ? 60 * (((g - b) / delta) % 6) : max === g ? 60 * ((b - r) / delta + 2) : 60 * ((r - g) / delta + 4)
+    if (hue < 0)
+      hue += 360
+    const sat = Math.min(1, (delta / max) * 1.9)
+    const val = Math.min(1, max * 1.3)
+    const c = val * sat
+    const x = c * (1 - Math.abs((hue / 60) % 2 - 1))
+    const m = val - c
+    let rp = 0, gp = 0, bp = 0
+    if (hue < 60) { rp = c; gp = x; bp = 0 }
+    else if (hue < 120) { rp = x; gp = c; bp = 0 }
+    else if (hue < 180) { rp = 0; gp = c; bp = x }
+    else if (hue < 240) { rp = 0; gp = x; bp = c }
+    else if (hue < 300) { rp = x; gp = 0; bp = c }
+    else { rp = c; gp = 0; bp = x }
+    const toHex = v => Math.round(Math.max(0, Math.min(1, v + m)) * 255).toString(16).padStart(2, "0").toUpperCase()
+    return "#" + toHex(rp) + toHex(gp) + toHex(bp)
+  }
+
   function colorsCommand(colors) {
     return ["openrgb", "--device", String(root.deviceIndex), "--mode", "Static",
-      "--color", root.hexTriple(colors.slice(0, 1)).join(",")]
+      "--color", root.hexTriple([root.intenseColor(colors[0])]).join(",")]
   }
 
   function applyNow() {
