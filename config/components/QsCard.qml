@@ -251,11 +251,9 @@ Rectangle {
       Layout.preferredHeight: root.appsExpanded ? Math.min(appsCol.implicitHeight, 150) : 0
       visible: root.appsExpanded || height > 0.5
       Behavior on Layout.preferredHeight {
-        SpringAnimation {
-          spring: 6
-          damping: 0.3
-          mass: 1
-          epsilon: 0.01
+        NumberAnimation {
+          duration: 180
+          easing.type: Easing.OutCubic
         }
       }
       contentWidth: width
@@ -437,11 +435,9 @@ Rectangle {
         Layout.preferredHeight: shown ? Math.min(wifiInner.implicitHeight, 220) : 0
         visible: shown || height > 0.5
         Behavior on Layout.preferredHeight {
-          SpringAnimation {
-            spring: 6
-            damping: 0.3
-            mass: 1
-            epsilon: 0.01
+          NumberAnimation {
+            duration: 180
+            easing.type: Easing.OutCubic
           }
         }
         clip: true

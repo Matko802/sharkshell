@@ -1324,31 +1324,16 @@ fn rgb_gradient(stops: &[String], t: f64) -> String {
     rgb_mix(&stops[idx], &stops[idx + 1], pos - idx as f64)
 }
 
-fn rgb_static_colors(state: &LookState) -> Vec<String> {
-    let n = state.rgb_led_count.max(1);
-    let mut out = Vec::new();
-    for i in 0..n {
-        let t = if n == 1 {
-            0.0
-        } else {
-            i as f64 / (n - 1) as f64
-        };
-        out.push(rgb_gradient(&state.rgb_palette, t));
-    }
-    out
+fn rgb_static_color(state: &LookState) -> String {
+    rgb_gradient(&state.rgb_palette, 0.0)
 }
 
 fn rgb_apply_now(state: &mut LookState) {
     if !state.rgb_enabled || !state.rgb_available {
         return;
     }
-    let colors = rgb_static_colors(state);
-    let mut hex: Vec<String> = Vec::new();
-    for color in &colors {
-        let [r, g, b] = hex_rgb(color);
-        hex.push(format!("{:02X}{:02X}{:02X}", r, g, b));
-    }
-    let joined = hex.join(",");
+    let [r, g, b] = hex_rgb(&rgb_static_color(state));
+    let joined = format!("{:02X}{:02X}{:02X}", r, g, b);
     let signature = format!("s:{}:{}", state.rgb_device, joined);
     if signature == state.rgb_last_signature {
         return;
@@ -1359,7 +1344,7 @@ fn rgb_apply_now(state: &mut LookState) {
             "--device",
             &state.rgb_device.to_string(),
             "--mode",
-            "Direct",
+            "Static",
             "--color",
             &joined,
         ])

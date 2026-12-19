@@ -359,6 +359,7 @@ ShellRoot {
         height: Math.max(0, card.height - 2)
         radius: Math.max(0, card.radius - 1)
         color: "transparent"
+        visible: ccCard.shown
       }
     }
   }

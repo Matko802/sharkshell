@@ -61,8 +61,8 @@ Scope {
   }
 
   function colorsCommand(colors) {
-    return ["openrgb", "--device", String(root.deviceIndex), "--mode", "Direct",
-      "--color", root.hexTriple(colors).join(",")]
+    return ["openrgb", "--device", String(root.deviceIndex), "--mode", "Static",
+      "--color", root.hexTriple(colors.slice(0, 1)).join(",")]
   }
 
   function applyNow() {
