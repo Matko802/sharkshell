@@ -319,8 +319,18 @@ fn variant_name(variant: Variant) -> &'static str {
     artwork::variant_name(variant)
 }
 
-fn palette_from_image(img: &image::RgbaImage) -> CoverPalette {
-    let seed = select_artwork_seed(img);
+fn seed_rgb(seed: &str) -> Option<MaterialRgb> {
+    let value = seed.trim().trim_start_matches('#');
+    if value.len() != 6 || !value.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return None;
+    }
+    let red = u8::from_str_radix(&value[0..2], 16).ok()?;
+    let green = u8::from_str_radix(&value[2..4], 16).ok()?;
+    let blue = u8::from_str_radix(&value[4..6], 16).ok()?;
+    Some(MaterialRgb::new(red, green, blue))
+}
+
+fn palette_from_seed_rgb(seed: MaterialRgb) -> CoverPalette {
     let style = artwork_palette_style(seed);
     let scheme = artwork::dynamic_scheme(seed, style, true);
     let primary = MaterialDynamicColors::primary().get_rgb(&scheme);
@@ -333,6 +343,14 @@ fn palette_from_image(img: &image::RgbaImage) -> CoverPalette {
         variant: variant_name(style).to_string(),
         pair: (hex_color(pair.0), hex_color(pair.1)),
     }
+}
+
+pub fn palette_from_seed(seed: &str) -> Option<CoverPalette> {
+    Some(palette_from_seed_rgb(seed_rgb(seed)?))
+}
+
+fn palette_from_image(img: &image::RgbaImage) -> CoverPalette {
+    palette_from_seed_rgb(select_artwork_seed(img))
 }
 
 pub fn extract(url: &str) -> Option<CoverPalette> {
@@ -371,6 +389,16 @@ mod tests {
         assert_eq!(palette.seed, "#ff0092");
         assert_eq!(palette.variant, "vibrant");
         assert_eq!(palette.pair, ("#ff6ea9".into(), "#ff88b5".into()));
+    }
+
+    #[test]
+    fn palette_from_seed_matches_image_palette() {
+        let img = solid(32, 32, (0xff, 0x00, 0x92));
+        let from_image = palette_from_image(&img);
+        let from_seed = palette_from_seed(&from_image.seed).unwrap();
+        assert_eq!(from_seed.seed, from_image.seed);
+        assert_eq!(from_seed.variant, from_image.variant);
+        assert_eq!(from_seed.pair, from_image.pair);
     }
 
     #[test]

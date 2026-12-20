@@ -9,8 +9,10 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use crate::colors::{get_colours_for_wall, scheme_from_seed, seed_hex_for_cached_image};
-use crate::cover::{extract as extract_cover, CoverPalette};
+use crate::colors::{
+    get_colours_for_wall, scheme_from_seed, seed_hex_for_cached_image, SCHEME_CACHE_VERSION,
+};
+use crate::cover::{extract as extract_cover, palette_from_seed, CoverPalette};
 use crate::{cache_dir, home, niri_socket, Ctx};
 
 const BLUR_DEF: f64 = 16.0;
@@ -161,6 +163,9 @@ fn parse_scheme_text(text: &str, expected_mode: Option<&str>) -> Option<Value> {
         }
         serde_json::from_str::<Value>(&trimmed[start..=end]).ok()
     })?;
+    if parsed.get("version").and_then(Value::as_str) != Some(SCHEME_CACHE_VERSION) {
+        return None;
+    }
     if let Some(mode) = expected_mode {
         if let Some(obj_mode) = parsed.get("mode").and_then(Value::as_str) {
             if (obj_mode == "dark" || obj_mode == "light") && obj_mode != mode {
@@ -1340,17 +1345,30 @@ impl LookState {
     }
 }
 
+fn palette_pair_colors(pair: &(String, String)) -> Vec<String> {
+    let mut out = Vec::new();
+    for color in [&pair.0, &pair.1] {
+        if let Some(value) = valid_color(color) {
+            if !out.contains(&value) {
+                out.push(value);
+            }
+        }
+    }
+    out
+}
+
 fn rgb_palette_for_state(state: &LookState) -> Vec<String> {
     if cover_active(state) {
         if let Some(palette) = &state.cover_palette {
-            let mut out = Vec::new();
-            for color in [&palette.pair.0, &palette.pair.1] {
-                if let Some(value) = valid_color(color) {
-                    if !out.contains(&value) {
-                        out.push(value);
-                    }
-                }
+            let out = palette_pair_colors(&palette.pair);
+            if !out.is_empty() {
+                return out;
             }
+        }
+    }
+    if !state.seed.is_empty() {
+        if let Some(palette) = palette_from_seed(&state.seed) {
+            let out = palette_pair_colors(&palette.pair);
             if !out.is_empty() {
                 return out;
             }

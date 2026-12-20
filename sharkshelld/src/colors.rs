@@ -117,7 +117,7 @@ fn open_rgba(path: &Path) -> Result<RgbaImage, Box<dyn Error>> {
     artwork::decode_rgba(&fs::read(path)?, true)
 }
 
-const ARTWORK_CACHE_VERSION: &str = "v3";
+pub const SCHEME_CACHE_VERSION: &str = "v4";
 
 fn median_tone(image: &RgbaImage) -> f64 {
     let sampled = artwork::resample_artwork(image);
@@ -174,7 +174,7 @@ pub fn seed_hex_for_cached_image(wall_arg: &str, wall: &Path) -> Option<String> 
     let text = fs::read_to_string(
         scheme_cache
             .join(&wall_key)
-            .join(ARTWORK_CACHE_VERSION)
+            .join(SCHEME_CACHE_VERSION)
             .join("score.json"),
     )
     .ok()?;
@@ -531,6 +531,7 @@ fn gen_scheme(
 fn result(flavour: &str, mode: &str, variant: &str, seed: &str, colours: Value) -> Value {
     json!({
         "name": "dynamic",
+        "version": SCHEME_CACHE_VERSION,
         "flavour": flavour,
         "mode": mode,
         "variant": variant,
@@ -563,7 +564,7 @@ pub fn get_colours_for_wall(
     let (scheme_cache, wallpaper_cache) = cache_dirs();
     let wall_key = stable_source_key(wall_arg, wall)?;
     let cache_base = scheme_cache.join(&wall_key);
-    let art_cache = cache_base.join(ARTWORK_CACHE_VERSION);
+    let art_cache = cache_base.join(SCHEME_CACHE_VERSION);
     let wallpaper_dir = wallpaper_cache.join(&wall_key);
     let is_gif = wall
         .extension()
