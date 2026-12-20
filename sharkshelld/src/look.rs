@@ -79,12 +79,15 @@ fn hex_rgb(hex: &str) -> [u8; 3] {
 }
 
 fn to_camel(name: &str) -> String {
-    let parts: Vec<&str> = name.split('_').collect();
-    let mut out = parts.first().copied().unwrap_or("").to_string();
-    for part in parts.iter().skip(1) {
+    let mut out = String::with_capacity(name.len());
+    for (i, part) in name.split('_').enumerate() {
+        if i == 0 {
+            out.push_str(part);
+            continue;
+        }
         let mut chars = part.chars();
         if let Some(first) = chars.next() {
-            out.push_str(&first.to_uppercase().to_string());
+            out.extend(first.to_uppercase());
             out.push_str(chars.as_str());
         }
     }
@@ -105,11 +108,12 @@ fn to_snake(name: &str) -> String {
 }
 
 fn theme_role(roles: &HashMap<String, String>, name: &str, fallback: &str) -> String {
-    for key in [name.to_string(), to_camel(name), to_snake(name)] {
-        if let Some(value) = roles.get(&key) {
-            if let Some(color) = valid_color(value) {
-                return color;
-            }
+    if let Some(color) = roles.get(name).and_then(|value| valid_color(value)) {
+        return color;
+    }
+    for key in [to_camel(name), to_snake(name)] {
+        if let Some(color) = roles.get(&key).and_then(|value| valid_color(value)) {
+            return color;
         }
     }
     if let Some(value) = valid_color(fallback) {
@@ -1856,7 +1860,7 @@ fn watch_inputs(
     state: &mut LookState,
     tx: &mpsc::Sender<GenResult>,
     cover_tx: &mpsc::Sender<CoverGenResult>,
-) {
+) -> bool {
     let cache = sharkshell_cache();
     let mut dirty = false;
 
@@ -1934,6 +1938,7 @@ fn watch_inputs(
     if dirty {
         refresh_rgb_palette(state);
     }
+    dirty
 }
 
 fn apply_outputs(ctx: &Ctx, state: &mut LookState) {
@@ -2036,6 +2041,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
 
     loop {
         let mut changed = false;
+        let mut publish = false;
         let wait = if state.cover_generating || state.generating || state.prewarm_inflight {
             Duration::from_millis(5)
         } else {
@@ -2364,6 +2370,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                         refresh_rgb_palette(&mut state);
                         changed = true;
                     }
+                    publish = true;
                 }
                 None => {
                     state.cover_retry_art = result.art;
@@ -2376,7 +2383,9 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
         let now = Instant::now();
         if now >= state.next_watch {
             state.next_watch = now + Duration::from_millis(400);
-            watch_inputs(&mut state, &gen_tx, &cover_tx);
+            if watch_inputs(&mut state, &gen_tx, &cover_tx) {
+                publish = true;
+            }
         }
         if let Some(retry_at) = state.retry_at {
             if now >= retry_at {
@@ -2385,6 +2394,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                     && !state.wallpaper.is_empty()
                 {
                     regenerate(&mut state, &gen_tx);
+                    publish = true;
                 }
             }
         }
@@ -2429,6 +2439,8 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
         if !state.generating && !state.prewarm_inflight {
             prewarm(&mut state, &gen_tx);
         }
-        state.publish_all(&ctx);
+        if publish || changed {
+            state.publish_all(&ctx);
+        }
     }
 }

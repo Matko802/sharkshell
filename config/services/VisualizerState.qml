@@ -28,7 +28,7 @@ Scope {
   readonly property var fpsOptions: [10, 15, 20, 30, 45, 60]
   readonly property var waveSmoothOptions: [0, 0.25, 0.5, 0.75, 0.9, 0.95]
   readonly property string cacheDir: Quickshell.env("HOME") + "/.cache/sharkshell"
-  readonly property string localSharkvis: "/mnt/ssd/My-Files/Projects/sharkvis/target/release/sharkvis"
+  readonly property string localSharkvis: "/mnt/ssd/My-Files/Projects/linux stuff/sharkvis/target/release/sharkvis"
 
   function cavaConfText() {
     return "[general]\nbars = " + root.bars + "\nframerate = " + root.renderFps + "\n[input]\nmethod = pulse\nsource = auto\n[output]\nmethod = raw\nraw_target = /dev/stdout\ndata_format = ascii\nascii_max_range = 100\nbar_delimiter = 59\nframe_delimiter = 10\n"

@@ -507,7 +507,10 @@ Item {
           root.lastDisplay = now
           if (VisualizerState.mode === "wave") {
             root.waveLevels = VisualizerState.stabilize(root.waveLevels, arr)
-            root.waveHistory = root.waveHistory.concat(root.waveLevels).slice(-root.historyCap)
+            var history = root.waveHistory.concat(root.waveLevels)
+            if (history.length > root.historyCap)
+              history = history.slice(history.length - root.historyCap)
+            root.waveHistory = history
           } else {
             root.levels = arr
           }

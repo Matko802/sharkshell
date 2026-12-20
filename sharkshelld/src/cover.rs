@@ -1,7 +1,9 @@
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 use material_colors::color::Rgb as MaterialRgb;
 use material_colors::dynamic_color::{MaterialDynamicColors, Variant};
@@ -359,12 +361,25 @@ pub struct CoverExtract {
     pub ratio: f64,
 }
 
-fn liquid_cache_file(bytes: &[u8]) -> Option<PathBuf> {
-    let dir = cache_dir()?.join("liquid");
-    fs::create_dir_all(&dir).ok()?;
+fn content_hash(bytes: &[u8]) -> u64 {
     let mut h = DefaultHasher::new();
     bytes.hash(&mut h);
-    Some(dir.join(format!("{:016x}.png", h.finish())))
+    h.finish()
+}
+
+fn liquid_cache_path(hash: u64) -> Option<PathBuf> {
+    let dir = cache_dir()?.join("liquid");
+    fs::create_dir_all(&dir).ok()?;
+    Some(dir.join(format!("{:016x}.png", hash)))
+}
+
+fn liquid_cache_file(bytes: &[u8]) -> Option<PathBuf> {
+    liquid_cache_path(content_hash(bytes))
+}
+
+fn palette_cache() -> &'static Mutex<HashMap<u64, (CoverPalette, f64)>> {
+    static CACHE: OnceLock<Mutex<HashMap<u64, (CoverPalette, f64)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn image_ratio(img: &image::RgbaImage) -> f64 {
@@ -399,6 +414,22 @@ fn write_liquid_texture(bytes: &[u8], img: &image::RgbaImage) -> Option<(String,
 pub fn extract(url: &str) -> Option<CoverExtract> {
     let path = resolve_art(url)?;
     let bytes = fs::read(&path).ok()?;
+    let hash = content_hash(&bytes);
+    let cached = palette_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&hash).cloned());
+    if let Some((palette, ratio)) = cached {
+        if let Some(liquid) = liquid_cache_path(hash) {
+            if liquid.exists() {
+                return Some(CoverExtract {
+                    palette,
+                    liquid_path: Some(liquid.to_string_lossy().to_string()),
+                    ratio,
+                });
+            }
+        }
+    }
     let img = match artwork::decode_rgba(&bytes, false) {
         Ok(img) => img,
         Err(_) => {
@@ -415,6 +446,12 @@ pub fn extract(url: &str) -> Option<CoverExtract> {
         .map(|(_, ratio)| *ratio)
         .unwrap_or_else(|| image_ratio(&img));
     let liquid_path = liquid.map(|(path, _)| path);
+    if let Ok(mut cache) = palette_cache().lock() {
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(hash, (palette.clone(), ratio));
+    }
     Some(CoverExtract {
         palette,
         liquid_path,

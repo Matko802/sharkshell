@@ -1071,7 +1071,10 @@ Item {
                                 if (arr.length > 0) {
                                   if (VisualizerState.mode === "wave") {
                                     mediaSingle.waveLevels = VisualizerState.stabilize(mediaSingle.waveLevels, arr)
-                                    mediaSingle.waveHistory = mediaSingle.waveHistory.concat(mediaSingle.waveLevels).slice(-mediaSingle.historyCap)
+                                    var history = mediaSingle.waveHistory.concat(mediaSingle.waveLevels)
+                                    if (history.length > mediaSingle.historyCap)
+                                      history = history.slice(history.length - mediaSingle.historyCap)
+                                    mediaSingle.waveHistory = history
                                   } else {
                                     mediaSingle.levels = arr
                                   }
