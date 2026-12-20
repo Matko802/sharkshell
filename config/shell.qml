@@ -17,6 +17,7 @@ ShellRoot {
   id: root
   property bool barEnabled: true
   readonly property bool staticRgbEnabled: StaticRgbState.enabled
+  readonly property var mediaState: MediaState
   readonly property var activeTop: ToplevelManager.activeToplevel
   readonly property bool fsActive: root.activeTop != null && root.activeTop.fullscreen
   readonly property bool barShown: barEnabled && (!root.fsActive

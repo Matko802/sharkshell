@@ -93,11 +93,9 @@ pub fn resample_artwork(img: &RgbaImage) -> RgbaImage {
     }
     let mut out = RgbaImage::new(out_w, out_h);
     for dy in 0..out_h {
-        let sy = (((f64::from(dy) + 0.5) * f64::from(h) / f64::from(out_h)).floor() as u32)
-            .min(h - 1);
+        let sy = (((u64::from(dy) * 2 + 1) * u64::from(h) - 1) / (2 * u64::from(out_h))) as u32;
         for dx in 0..out_w {
-            let sx = (((f64::from(dx) + 0.5) * f64::from(w) / f64::from(out_w)).floor() as u32)
-                .min(w - 1);
+            let sx = (((u64::from(dx) * 2 + 1) * u64::from(w) - 1) / (2 * u64::from(out_w))) as u32;
             out.put_pixel(dx, dy, *img.get_pixel(sx, sy));
         }
     }
@@ -221,6 +219,24 @@ mod tests {
         assert_eq!((sampled.width(), sampled.height()), (128, 42));
         let sampled = resample_artwork(&solid(100, 100, MaterialRgb::new(10, 20, 30)));
         assert_eq!((sampled.width(), sampled.height()), (128, 128));
+    }
+
+    #[test]
+    fn resampling_matches_skia_nearest() {
+        let mut img = RgbaImage::new(256, 256);
+        for y in 0..256 {
+            for x in 0..256 {
+                img.put_pixel(x, y, image::Rgba([x as u8, y as u8, 0, 255]));
+            }
+        }
+        let sampled = resample_artwork(&img);
+        assert_eq!(sampled.get_pixel(0, 0).0, [0, 0, 0, 255]);
+        assert_eq!(sampled.get_pixel(1, 0).0, [2, 0, 0, 255]);
+        assert_eq!(sampled.get_pixel(0, 1).0, [0, 2, 0, 255]);
+        let wide = RgbaImage::from_fn(300, 200, |x, y| image::Rgba([x as u8, y as u8, 0, 255]));
+        let sampled = resample_artwork(&wide);
+        assert_eq!((sampled.width(), sampled.height()), (128, 85));
+        assert_eq!(sampled.get_pixel(0, 0).0, [1, 1, 0, 255]);
     }
 
     #[test]
