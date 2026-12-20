@@ -7,6 +7,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use material_colors::color::Rgb as MaterialRgb;
+use material_colors::hct::Hct;
 use serde_json::{json, Value};
 
 use crate::colors::{
@@ -1375,7 +1377,24 @@ fn palette_pair_colors(pair: &(String, String)) -> Vec<String> {
     out
 }
 
+fn roles_rgb_palette(roles: &HashMap<String, String>) -> Vec<String> {
+    let primary = theme_role(roles, "primary", "");
+    let container = theme_role(roles, "primary_container", "");
+    let mut out = palette_pair_colors(&(primary, container));
+    if out.is_empty() {
+        let primary = theme_role(roles, "primary", "#ffffff");
+        out = palette_pair_colors(&(primary, String::new()));
+    }
+    out
+}
+
 fn rgb_palette_for_state(state: &LookState) -> Vec<String> {
+    if !state.roles.is_empty() {
+        let out = roles_rgb_palette(&state.roles);
+        if !out.is_empty() {
+            return out;
+        }
+    }
     if cover_active(state) {
         if let Some(palette) = &state.cover_palette {
             let out = palette_pair_colors(&palette.pair);
@@ -1431,45 +1450,21 @@ fn rgb_static_color(state: &LookState) -> String {
 
 fn intense_led_color(hex: &str) -> [u8; 3] {
     let [r, g, b] = hex_rgb(hex);
-    let rf = r as f64 / 255.0;
-    let gf = g as f64 / 255.0;
-    let bf = b as f64 / 255.0;
-    let max = rf.max(gf).max(bf);
-    let min = rf.min(gf).min(bf);
-    let delta = max - min;
-    if delta <= f64::EPSILON {
-        return [r, g, b];
-    }
-    let mut hue = if max == rf {
-        60.0 * (((gf - bf) / delta) % 6.0)
-    } else if max == gf {
-        60.0 * ((bf - rf) / delta + 2.0)
+    let base = Hct::new(MaterialRgb::new(r, g, b));
+    let chroma = base.get_chroma();
+    let led_chroma = if chroma < 6.0 {
+        chroma
+    } else if chroma < 24.0 {
+        (chroma * 1.2).min(28.0)
+    } else if chroma < 48.0 {
+        (chroma * 1.4).min(56.0)
     } else {
-        60.0 * ((rf - gf) / delta + 4.0)
+        (chroma * 1.25).min(96.0)
     };
-    if hue < 0.0 {
-        hue += 360.0;
-    }
-    let sat = 1.0;
-    let val = 1.0;
-    let c = val * sat;
-    let x = c * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
-    let m = val - c;
-    let (rp, gp, bp) = if hue < 60.0 {
-        (c, x, 0.0)
-    } else if hue < 120.0 {
-        (x, c, 0.0)
-    } else if hue < 180.0 {
-        (0.0, c, x)
-    } else if hue < 240.0 {
-        (0.0, x, c)
-    } else if hue < 300.0 {
-        (x, 0.0, c)
-    } else {
-        (c, 0.0, x)
-    };
-    let to_byte = |v: f64| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
-    [to_byte(rp), to_byte(gp), to_byte(bp)]
+    let led_tone = (base.get_tone() + 32.0).clamp(72.0, 82.0);
+    let led = Hct::from(base.get_hue(), led_chroma, led_tone);
+    let rgb = MaterialRgb::from(led);
+    [rgb.red, rgb.green, rgb.blue]
 }
 
 fn rgb_apply_now(state: &mut LookState) {
