@@ -7,8 +7,6 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use material_colors::color::Rgb as MaterialRgb;
-use material_colors::hct::Hct;
 use serde_json::{json, Value};
 
 use crate::colors::{
@@ -1388,27 +1386,50 @@ fn roles_rgb_palette(roles: &HashMap<String, String>) -> Vec<String> {
     out
 }
 
-fn rgb_palette_for_state(state: &LookState) -> Vec<String> {
-    if !state.roles.is_empty() {
-        let out = roles_rgb_palette(&state.roles);
-        if !out.is_empty() {
-            return out;
+fn seed_rgb_palette(seed: &str, variant: &str) -> Vec<String> {
+    let Some(seed) = valid_color(seed) else {
+        return Vec::new();
+    };
+    if variant == "monochrome" || seed == "#4285f4" {
+        if let Some(palette) = palette_from_seed(&seed) {
+            let mut out = palette_pair_colors(&palette.pair);
+            if out.len() == 2 {
+                let a = hex_rgb(&out[0]);
+                let b = hex_rgb(&out[1]);
+                let sa = u16::from(a[0]) + u16::from(a[1]) + u16::from(a[2]);
+                let sb = u16::from(b[0]) + u16::from(b[1]) + u16::from(b[2]);
+                if sa < sb {
+                    out.swap(0, 1);
+                }
+            }
+            if !out.is_empty() {
+                return out;
+            }
         }
+        return vec!["#ffffff".to_string()];
     }
+    vec![seed]
+}
+
+fn rgb_palette_for_state(state: &LookState) -> Vec<String> {
     if cover_active(state) {
         if let Some(palette) = &state.cover_palette {
-            let out = palette_pair_colors(&palette.pair);
+            let out = seed_rgb_palette(&palette.seed, &palette.variant);
             if !out.is_empty() {
                 return out;
             }
         }
     }
     if !state.seed.is_empty() {
-        if let Some(palette) = palette_from_seed(&state.seed) {
-            let out = palette_pair_colors(&palette.pair);
-            if !out.is_empty() {
-                return out;
-            }
+        let out = seed_rgb_palette(&state.seed, &state.variant);
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    if !state.roles.is_empty() {
+        let out = roles_rgb_palette(&state.roles);
+        if !out.is_empty() {
+            return out;
         }
     }
     vec![rgb_color(state)]
@@ -1450,16 +1471,47 @@ fn rgb_static_color(state: &LookState) -> String {
 
 fn intense_led_color(hex: &str) -> [u8; 3] {
     let [r, g, b] = hex_rgb(hex);
-    let base = Hct::new(MaterialRgb::new(r, g, b));
-    let chroma = base.get_chroma();
-    if chroma < 1.0 {
-        return [r, g, b];
+    let rf = f64::from(r) / 255.0;
+    let gf = f64::from(g) / 255.0;
+    let bf = f64::from(b) / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let delta = max - min;
+    let sat_in = if max > 0.0 { delta / max } else { 0.0 };
+    if sat_in < 0.15 {
+        let gray = (max * 255.0).round().clamp(0.0, 255.0) as u8;
+        return [gray, gray, gray];
     }
-    let led_chroma = (chroma * 2.0 + 18.0).min(112.0);
-    let led_tone = (base.get_tone() - 12.0).clamp(56.0, 68.0);
-    let led = Hct::from(base.get_hue(), led_chroma, led_tone);
-    let rgb = MaterialRgb::from(led);
-    [rgb.red, rgb.green, rgb.blue]
+    let mut hue = if max == rf {
+        60.0 * (((gf - bf) / delta) % 6.0)
+    } else if max == gf {
+        60.0 * ((bf - rf) / delta + 2.0)
+    } else {
+        60.0 * ((rf - gf) / delta + 4.0)
+    };
+    if hue < 0.0 {
+        hue += 360.0;
+    }
+    let sat = (sat_in * 1.6 + 0.2).min(1.0);
+    let val = (max * 0.35 + 0.58).clamp(0.72, 0.94);
+    let c = val * sat;
+    let x = c * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
+    let m = val - c;
+    let (rp, gp, bp) = if hue < 60.0 {
+        (c, x, 0.0)
+    } else if hue < 120.0 {
+        (x, c, 0.0)
+    } else if hue < 180.0 {
+        (0.0, c, x)
+    } else if hue < 240.0 {
+        (0.0, x, c)
+    } else if hue < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    let to_byte = |v: f64| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    [to_byte(rp), to_byte(gp), to_byte(bp)]
 }
 
 fn rgb_apply_now(state: &mut LookState) {
