@@ -130,7 +130,7 @@ Item {
 
   function tick() {
     const now = Date.now()
-    let dt = root._lastTick > 0 ? now - root._lastTick : 33
+    let dt = root._lastTick > 0 ? now - root._lastTick : 66
     root._lastTick = now
     dt = Math.max(0, Math.min(dt, 100))
     root.rotationTimeMs = (root.rotationTimeMs + dt) % 8190000
@@ -154,7 +154,7 @@ Item {
   Component.onCompleted: root.setPath(root.filePath, root.sourceRatio)
 
   Timer {
-    interval: 33
+    interval: 66
     repeat: true
     running: !root.paused && (root.crossfadeActive || (root.playing && root.ready))
     onRunningChanged: {

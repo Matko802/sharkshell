@@ -96,7 +96,8 @@ Item {
 
     TopbarVisualizer {
       id: rightVisualizer
-      visible: !root.rightOnly && VisualizerState.topbar && rightVisualizer.hasAudio && !IdleManager.gaming && !rightVisualizer.mediaMenuOpen
+      active: !root.rightOnly
+      visible: rightVisualizer.active && VisualizerState.topbar && rightVisualizer.hasAudio && !IdleManager.gaming && !LockState.locked && !rightVisualizer.mediaMenuOpen
     }
     Tray {
       visible: !root.rightOnly
@@ -355,6 +356,7 @@ Item {
     Layout.preferredHeight: visHeight
     Layout.alignment: Qt.AlignVCenter
 
+    property bool active: true
     property var levels: []
     property var waveLevels: []
     property var waveHistory: []
@@ -363,7 +365,7 @@ Item {
     readonly property int idleMs: 20000
     readonly property int silenceMs: 1500
     readonly property int hideMs: 400
-    readonly property bool visWanted: VisualizerState.topbar && VisualizerState.visualizerAvailable && !IdleManager.gaming && !root.mediaMenuOpen
+    readonly property bool visWanted: root.active && VisualizerState.topbar && VisualizerState.visualizerAvailable && !IdleManager.gaming && !LockState.locked && !root.mediaMenuOpen && (root.QsWindow?.window?.visible ?? true)
     readonly property bool mediaMenuOpen: ClockState.open && ClockState.tab === 2
 
     property bool hasAudio: false
@@ -503,9 +505,12 @@ Item {
           root.noteSignal()
           if (now - root.lastDisplay < root.displayInterval) return
           root.lastDisplay = now
-          root.levels = arr
-          root.waveLevels = VisualizerState.stabilize(root.waveLevels, arr)
-          root.waveHistory = root.waveHistory.concat(root.waveLevels).slice(-root.historyCap)
+          if (VisualizerState.mode === "wave") {
+            root.waveLevels = VisualizerState.stabilize(root.waveLevels, arr)
+            root.waveHistory = root.waveHistory.concat(root.waveLevels).slice(-root.historyCap)
+          } else {
+            root.levels = arr
+          }
         }
       }
     }

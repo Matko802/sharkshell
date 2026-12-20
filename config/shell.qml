@@ -502,6 +502,8 @@ ShellRoot {
     id: window
 
     readonly property bool wallpaperPaused: {
+      if (IdleManager.gaming || LockState.locked || OverviewState.open)
+        return true
       const mode = WallpaperState.pauseMode
       if (mode === "fullscreen")
         return root.fsActive

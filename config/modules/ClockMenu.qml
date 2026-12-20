@@ -1058,7 +1058,7 @@ Item {
                           clip: true
                           Process {
                             id: visProc
-                            running: root.shown && root.activeTab === 2 && VisualizerState.visualizerAvailable
+                            running: root.shown && root.activeTab === 2 && VisualizerState.visualizerAvailable && !LockState.locked
                             command: Daemon.guarded(["sh", "-c", VisualizerState.command(VisualizerState.mode, VisualizerState.bars)])
                             stdout: SplitParser {
                               onRead: data => {
@@ -1069,9 +1069,12 @@ Item {
                                   if (!isNaN(v)) arr.push(Util.clampPct(v))
                                 }
                                 if (arr.length > 0) {
-                                  mediaSingle.levels = arr
-                                  mediaSingle.waveLevels = VisualizerState.stabilize(mediaSingle.waveLevels, arr)
-                                  mediaSingle.waveHistory = mediaSingle.waveHistory.concat(mediaSingle.waveLevels).slice(-mediaSingle.historyCap)
+                                  if (VisualizerState.mode === "wave") {
+                                    mediaSingle.waveLevels = VisualizerState.stabilize(mediaSingle.waveLevels, arr)
+                                    mediaSingle.waveHistory = mediaSingle.waveHistory.concat(mediaSingle.waveLevels).slice(-mediaSingle.historyCap)
+                                  } else {
+                                    mediaSingle.levels = arr
+                                  }
                                 }
                               }
                             }
@@ -1094,7 +1097,6 @@ Item {
                                   anchors.right: parent.right
                                   height: Math.max(2, parent.height * ((mediaSingle.levels[index] || 0) / 100))
                                   color: M3.surfaceOn
-                                  Behavior on height { NumberAnimation { duration: 90; easing.type: Easing.OutCubic } }
                                 }
                               }
                             }
