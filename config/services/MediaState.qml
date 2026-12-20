@@ -26,7 +26,7 @@ Scope {
   }
 
   function syncArt() {
-    const art = root.artUrl
+    const art = root.playing ? root.artUrl : ""
     if (art === root._sentArt)
       return
     root._sentArt = art
@@ -34,6 +34,7 @@ Scope {
   }
 
   onArtUrlChanged: root.syncArt()
+  onPlayingChanged: root.syncArt()
 
   property var _prevStates: ({})
 
