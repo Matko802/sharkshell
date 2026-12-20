@@ -240,6 +240,20 @@ ShellRoot {
   AvatarPicker {
     id: avatarPicker
   }
+  ColorPicker {
+    id: colorPicker
+    onPreparing: {
+      launcher.forceClose()
+      emojiPicker.forceClose()
+      clipboard.forceClose()
+      PowerState.forceClose()
+      wallpaperPicker.forceClose()
+      avatarPicker.forceClose()
+      ControlState.close()
+      ClockState.close()
+      SettingsState.close()
+    }
+  }
   PowerMenu {
     id: powerMenu
   }
