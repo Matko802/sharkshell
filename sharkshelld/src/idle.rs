@@ -160,7 +160,7 @@ fn task_running() -> bool {
         }
         if let Ok(comm) = fs::read_to_string(entry.path().join("comm")) {
             let comm = comm.trim();
-            if comm == "nh" || comm == "nix" || comm == "nixos-rebuild" {
+            if matches!(comm, "nh" | "nix" | "nixos-rebuild" | "opencode") {
                 return true;
             }
         }
@@ -186,6 +186,7 @@ struct IdleState {
     audio_active: bool,
     task_running: bool,
     idle_seconds: i64,
+    suspend_seconds: i64,
     off_seconds: i64,
     lock_stage_armed: bool,
     screen_off_stage_armed: bool,
@@ -231,6 +232,7 @@ impl IdleState {
             audio_active: false,
             task_running: false,
             idle_seconds: 0,
+            suspend_seconds: 0,
             off_seconds: 0,
             lock_stage_armed: true,
             screen_off_stage_armed: true,
@@ -273,6 +275,7 @@ impl IdleState {
 
     fn restart_timers(&mut self) {
         self.idle_seconds = 0;
+        self.suspend_seconds = 0;
         self.off_seconds = 0;
         self.lock_stage_armed = true;
         self.screen_off_stage_armed = true;
@@ -392,11 +395,13 @@ impl IdleState {
     fn tick(&mut self, ctx: &Ctx) {
         if !self.enabled {
             self.idle_seconds = 0;
+            self.suspend_seconds = 0;
             self.off_seconds = 0;
             return;
         }
         if !self.native_idle {
             self.idle_seconds = 0;
+            self.suspend_seconds = 0;
             self.off_seconds = 0;
             self.check_inhibitors(ctx);
             return;
@@ -404,8 +409,10 @@ impl IdleState {
         if self.locked {
             if self.session_inhibited() {
                 self.idle_seconds = 0;
+                self.suspend_seconds = 0;
             } else {
                 self.idle_seconds += 1;
+                self.suspend_seconds += 1;
             }
             self.off_seconds += 1;
             let locked_off = self.locked_screen_off_sec();
@@ -416,10 +423,9 @@ impl IdleState {
                 self.set_screen(true);
                 self.screen_off_stage_armed = false;
             }
-            if !self.session_inhibited()
-                && self.suspend_stage_armed
+            if self.suspend_stage_armed
                 && self.suspend_timeout > 0
-                && self.idle_seconds >= self.suspend_timeout
+                && self.suspend_seconds >= self.suspend_timeout
             {
                 let _ = Command::new("systemctl").arg("suspend").spawn();
                 self.suspend_stage_armed = false;
@@ -429,6 +435,7 @@ impl IdleState {
         }
         if self.inhibited() {
             self.idle_seconds = 0;
+            self.suspend_seconds = 0;
             self.off_seconds = 0;
             self.lock_stage_armed = true;
             self.screen_off_stage_armed = true;
@@ -439,11 +446,9 @@ impl IdleState {
         self.idle_seconds += 1;
         self.off_seconds += 1;
         if self.session_inhibited() {
-            self.lock_stage_armed = true;
-            self.screen_off_stage_armed = true;
-            self.suspend_stage_armed = true;
-            self.publish(ctx);
-            return;
+            self.suspend_seconds = 0;
+        } else {
+            self.suspend_seconds += 1;
         }
         if self.lock_stage_armed && self.lock_timeout > 0 && self.idle_seconds >= self.lock_timeout {
             self.lock_request += 1;
@@ -463,7 +468,7 @@ impl IdleState {
         }
         if self.suspend_stage_armed
             && self.suspend_timeout > 0
-            && self.idle_seconds >= self.suspend_timeout
+            && self.suspend_seconds >= self.suspend_timeout
         {
             let _ = Command::new("systemctl").arg("suspend").spawn();
             self.suspend_stage_armed = false;
@@ -498,6 +503,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             state.native_idle = idle;
                             if !idle {
                                 state.idle_seconds = 0;
+                                state.suspend_seconds = 0;
                                 state.off_seconds = 0;
                             }
                             state.publish(&ctx);
@@ -521,6 +527,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                                     state.undim();
                                 } else {
                                     state.idle_seconds = 0;
+                                    state.suspend_seconds = 0;
                                     state.lock_stage_armed = true;
                                     state.undim();
                                     state.set_screen(false);
@@ -562,6 +569,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                                         state.undim();
                                     } else {
                                         state.idle_seconds = 0;
+                                        state.suspend_seconds = 0;
                                         state.lock_stage_armed = true;
                                         state.undim();
                                         state.set_screen(false);
@@ -576,6 +584,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                                 state.native_idle = value;
                                 if !value {
                                     state.idle_seconds = 0;
+                                    state.suspend_seconds = 0;
                                     state.off_seconds = 0;
                                 }
                             }
