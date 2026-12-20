@@ -102,11 +102,13 @@ pub fn resample_artwork(img: &RgbaImage) -> RgbaImage {
     out
 }
 
+#[allow(dead_code)]
 pub struct LiquidTexture {
     pub image: RgbaImage,
     pub ratio: f64,
 }
 
+#[allow(dead_code)]
 pub fn liquid_texture(img: &RgbaImage) -> Option<LiquidTexture> {
     let w = img.width();
     let h = img.height();
