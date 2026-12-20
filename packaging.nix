@@ -8,7 +8,9 @@ let
   } ''
     mkdir -p $out/quickshell
     cp -r $src/. $out/quickshell/
+    chmod -R u+w $out/quickshell/shaders
     qsb --qt6 -o $out/quickshell/shaders/liquid.frag.qsb $out/quickshell/shaders/liquid.frag
+    test -s $out/quickshell/shaders/liquid.frag.qsb
     substituteInPlace $out/quickshell/modules/SettingsMenu.qml \
       --replace-fail '@SHARKSHELL_VERSION@' '${version}'
   '';

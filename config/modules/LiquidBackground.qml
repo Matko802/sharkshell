@@ -21,7 +21,8 @@ Item {
   property double rotationTimeMs: 0
   property double _lastTick: 0
 
-  readonly property bool ready: root.activePath !== "" && (root.activeReady || root.previousPath !== "")
+  readonly property bool shaderFailed: shader.status === ShaderEffect.Error
+  readonly property bool ready: root.activePath !== "" && (root.activeReady || root.previousPath !== "") && !root.shaderFailed
   readonly property bool lightTheme: {
     const c = root.backgroundColor
     function linear(v) {
@@ -208,6 +209,8 @@ Item {
     }
 
     ShaderEffect {
+      id: shader
+
       anchors.fill: parent
       blending: false
       fragmentShader: "../shaders/liquid.frag.qsb"
