@@ -19,6 +19,7 @@ Scope {
     return p && p.positionSupported ? p.position : 0
   }
   readonly property real length: root.current && root.current.lengthSupported ? root.current.length : 0
+  readonly property bool playing: root.current !== null && !!root.current.isPlaying
   readonly property string artUrl: {
     const p = root.current
     return p && p.trackArtUrl ? String(p.trackArtUrl) : ""

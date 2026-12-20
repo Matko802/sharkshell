@@ -495,6 +495,7 @@ ShellRoot {
         return root.activeTop !== null
       return false
     }
+    readonly property bool liquidCover: VisualizerState.followMusic && DynamicTheme.coverPath !== ""
 
     anchors.top: true
     anchors.bottom: true
@@ -526,7 +527,20 @@ ShellRoot {
         filePath: WallpaperState.path
         positionX: WallpaperState.positionX
         positionY: WallpaperState.positionY
+        visible: !(window.liquidCover && liquid.ready)
+        paused: window.wallpaperPaused || (window.liquidCover && liquid.ready)
+      }
+
+      LiquidBackground {
+        id: liquid
+
+        anchors.fill: parent
+        visible: window.liquidCover
+        filePath: window.liquidCover ? DynamicTheme.coverPath : ""
+        sourceRatio: DynamicTheme.coverRatio
+        backgroundColor: M3.surface
         paused: window.wallpaperPaused
+        playing: MediaState.playing
       }
     }
   }

@@ -102,6 +102,60 @@ pub fn resample_artwork(img: &RgbaImage) -> RgbaImage {
     out
 }
 
+pub struct LiquidTexture {
+    pub image: RgbaImage,
+    pub ratio: f64,
+}
+
+pub fn liquid_texture(img: &RgbaImage) -> Option<LiquidTexture> {
+    let w = img.width();
+    let h = img.height();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let ratio = f64::from(w) / f64::from(h);
+    let resized = image::imageops::resize(img, 128, 128, image::imageops::FilterType::Triangle);
+    let mut canvas = RgbaImage::from_pixel(224, 224, image::Rgba([0, 0, 0, 0]));
+    for y in 0..128 {
+        for x in 0..128 {
+            let px = resized.get_pixel(x, y).0;
+            let r = f32::from(px[0]);
+            let g = f32::from(px[1]);
+            let b = f32::from(px[2]);
+            let lum = 0.213 * r + 0.715 * g + 0.072 * b;
+            let sr = (lum + (r - lum) * 2.5).round().clamp(0.0, 255.0) as u8;
+            let sg = (lum + (g - lum) * 2.5).round().clamp(0.0, 255.0) as u8;
+            let sb = (lum + (b - lum) * 2.5).round().clamp(0.0, 255.0) as u8;
+            canvas.put_pixel(x + 48, y + 48, image::Rgba([sr, sg, sb, px[3]]));
+        }
+    }
+    let mut premultiplied = canvas;
+    for px in premultiplied.pixels_mut() {
+        let alpha = f32::from(px.0[3]) / 255.0;
+        px.0[0] = (f32::from(px.0[0]) * alpha).round() as u8;
+        px.0[1] = (f32::from(px.0[1]) * alpha).round() as u8;
+        px.0[2] = (f32::from(px.0[2]) * alpha).round() as u8;
+    }
+    let mut blurred = image::imageops::blur(&premultiplied, 11.0);
+    for px in blurred.pixels_mut() {
+        let alpha = px.0[3];
+        if alpha == 0 {
+            px.0[0] = 0;
+            px.0[1] = 0;
+            px.0[2] = 0;
+        } else {
+            let scale = 255.0 / f32::from(alpha);
+            px.0[0] = (f32::from(px.0[0]) * scale).round().clamp(0.0, 255.0) as u8;
+            px.0[1] = (f32::from(px.0[1]) * scale).round().clamp(0.0, 255.0) as u8;
+            px.0[2] = (f32::from(px.0[2]) * scale).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    Some(LiquidTexture {
+        image: blurred,
+        ratio,
+    })
+}
+
 pub fn select_artwork_seed(img: &RgbaImage) -> MaterialRgb {
     let prepared = resample_artwork(img);
     let mut colors = indexmap::IndexMap::with_hasher(Default::default());
@@ -237,6 +291,15 @@ mod tests {
         let sampled = resample_artwork(&wide);
         assert_eq!((sampled.width(), sampled.height()), (128, 85));
         assert_eq!(sampled.get_pixel(0, 0).0, [1, 1, 0, 255]);
+    }
+
+    #[test]
+    fn liquid_texture_has_padded_size_and_ratio() {
+        let texture = liquid_texture(&solid(2, 1, MaterialRgb::new(255, 0, 0))).unwrap();
+        assert_eq!((texture.image.width(), texture.image.height()), (224, 224));
+        assert!((texture.ratio - 2.0).abs() < 1e-6);
+        assert_eq!(texture.image.get_pixel(0, 0).0[3], 0);
+        assert!(texture.image.get_pixel(112, 112).0[3] > 250);
     }
 
     #[test]

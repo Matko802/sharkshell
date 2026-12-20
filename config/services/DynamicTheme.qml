@@ -17,6 +17,8 @@ Scope {
   property string flavour: "default"
   property string variant: "tonalspot"
   property string schemeWall: ""
+  property string coverPath: ""
+  property real coverRatio: 1.0
 
   readonly property color bg: root.role("background", "#111111")
   readonly property color bgAlt: root.role("surface_container", "#111111")
@@ -124,6 +126,10 @@ Scope {
         root.variant = String(msg.variant)
       if (msg.schemeWall !== undefined)
         root.schemeWall = String(msg.schemeWall)
+      if (msg.coverPath !== undefined)
+        root.coverPath = String(msg.coverPath)
+      if (msg.coverRatio !== undefined)
+        root.coverRatio = Number(msg.coverRatio) > 0 ? Number(msg.coverRatio) : 1.0
     }
   }
 

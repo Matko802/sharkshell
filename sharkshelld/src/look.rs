@@ -342,11 +342,21 @@ struct CoverGenResult {
     palette: Option<CoverPalette>,
     dark: Option<Value>,
     light: Option<Value>,
+    liquid_path: Option<String>,
+    ratio: f64,
 }
 
 fn spawn_cover_generation(tx: mpsc::Sender<CoverGenResult>, art: String, flavour: String) {
     thread::spawn(move || {
-        let palette = extract_cover(&art);
+        let extracted = extract_cover(&art);
+        let palette = extracted.as_ref().map(|cover| cover.palette.clone());
+        let liquid_path = extracted
+            .as_ref()
+            .and_then(|cover| cover.liquid_path.clone());
+        let ratio = extracted
+            .as_ref()
+            .map(|cover| cover.ratio)
+            .unwrap_or(1.0);
         let (dark, light) = match &palette {
             Some(palette) => (
                 Some(scheme_from_seed(
@@ -369,6 +379,8 @@ fn spawn_cover_generation(tx: mpsc::Sender<CoverGenResult>, art: String, flavour
             palette,
             dark,
             light,
+            liquid_path,
+            ratio,
         });
     });
 }
@@ -1111,6 +1123,8 @@ struct LookState {
     retry_wall: String,
     cover_follow: bool,
     cover_art: String,
+    cover_path: String,
+    cover_ratio: f64,
     cover_palette: Option<CoverPalette>,
     cover_dark: Option<Value>,
     cover_light: Option<Value>,
@@ -1209,6 +1223,8 @@ impl LookState {
             retry_wall: String::new(),
             cover_follow,
             cover_art: String::new(),
+            cover_path: String::new(),
+            cover_ratio: 1.0,
             cover_palette: None,
             cover_dark: None,
             cover_light: None,
@@ -1280,6 +1296,8 @@ impl LookState {
             "flavour": self.flavour,
             "variant": self.variant,
             "schemeWall": self.scheme_wall,
+            "coverPath": self.cover_path,
+            "coverRatio": self.cover_ratio,
         })
     }
 
@@ -1679,6 +1697,8 @@ fn set_cover_art(
         state.cover_palette = None;
         state.cover_dark = None;
         state.cover_light = None;
+        state.cover_path.clear();
+        state.cover_ratio = 1.0;
         state.cover_generating = false;
         state.cover_gen_art.clear();
         if had_palette {
@@ -1691,6 +1711,8 @@ fn set_cover_art(
         state.cover_palette = None;
         state.cover_dark = None;
         state.cover_light = None;
+        state.cover_path.clear();
+        state.cover_ratio = 1.0;
         state.cover_generating = false;
         state.cover_gen_art.clear();
         return true;
@@ -1723,6 +1745,8 @@ fn set_cover_follow(
         state.cover_palette = None;
         state.cover_dark = None;
         state.cover_light = None;
+        state.cover_path.clear();
+        state.cover_ratio = 1.0;
         if had_palette {
             restore_wallpaper_theme(state, gen_tx);
             refresh_rgb_palette(state);
@@ -2289,6 +2313,8 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                     state.cover_palette = Some(palette);
                     state.cover_dark = result.dark;
                     state.cover_light = result.light;
+                    state.cover_path = result.liquid_path.unwrap_or_default();
+                    state.cover_ratio = result.ratio;
                     state.cover_retry_at = None;
                     state.cover_retry_art.clear();
                     if apply_cover_scheme(&mut state) {

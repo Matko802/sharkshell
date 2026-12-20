@@ -353,7 +353,50 @@ fn palette_from_image(img: &image::RgbaImage) -> CoverPalette {
     palette_from_seed_rgb(select_artwork_seed(img))
 }
 
-pub fn extract(url: &str) -> Option<CoverPalette> {
+pub struct CoverExtract {
+    pub palette: CoverPalette,
+    pub liquid_path: Option<String>,
+    pub ratio: f64,
+}
+
+fn liquid_cache_file(bytes: &[u8]) -> Option<PathBuf> {
+    let dir = cache_dir()?.join("liquid");
+    fs::create_dir_all(&dir).ok()?;
+    let mut h = DefaultHasher::new();
+    bytes.hash(&mut h);
+    Some(dir.join(format!("{:016x}.png", h.finish())))
+}
+
+fn image_ratio(img: &image::RgbaImage) -> f64 {
+    if img.height() == 0 {
+        1.0
+    } else {
+        f64::from(img.width()) / f64::from(img.height())
+    }
+}
+
+fn write_liquid_texture(bytes: &[u8], img: &image::RgbaImage) -> Option<(String, f64)> {
+    let path = liquid_cache_file(bytes)?;
+    if !path.exists() {
+        let texture = artwork::liquid_texture(img)?;
+        let tmp = path.with_extension("tmp.png");
+        if image::DynamicImage::ImageRgba8(texture.image)
+            .save_with_format(&tmp, image::ImageFormat::Png)
+            .is_err()
+        {
+            let _ = fs::remove_file(&tmp);
+            return None;
+        }
+        if fs::rename(&tmp, &path).is_err() {
+            let _ = fs::remove_file(&tmp);
+            return None;
+        }
+        return Some((path.to_string_lossy().to_string(), texture.ratio));
+    }
+    Some((path.to_string_lossy().to_string(), image_ratio(img)))
+}
+
+pub fn extract(url: &str) -> Option<CoverExtract> {
     let path = resolve_art(url)?;
     let bytes = fs::read(&path).ok()?;
     let img = match artwork::decode_rgba(&bytes, false) {
@@ -365,7 +408,18 @@ pub fn extract(url: &str) -> Option<CoverPalette> {
             return None;
         }
     };
-    Some(palette_from_image(&img))
+    let palette = palette_from_image(&img);
+    let liquid = write_liquid_texture(&bytes, &img);
+    let ratio = liquid
+        .as_ref()
+        .map(|(_, ratio)| *ratio)
+        .unwrap_or_else(|| image_ratio(&img));
+    let liquid_path = liquid.map(|(path, _)| path);
+    Some(CoverExtract {
+        palette,
+        liquid_path,
+        ratio,
+    })
 }
 
 #[cfg(test)]

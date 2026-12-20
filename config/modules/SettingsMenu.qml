@@ -910,7 +910,7 @@ Item {
                     SwitchRow {
                       icon: "music"
                       label: "Follow music"
-                      subtitle: "Use album cover colors for the shell and RGB"
+                      subtitle: "Use album cover colors for the shell and RGB, and the cover as a Liquid wallpaper"
                       checked: VisualizerState.followMusic
                       active: root.selIdx === 7
                       onToggled: v => {

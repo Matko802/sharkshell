@@ -2,9 +2,13 @@
 let
   version = (lib.importTOML ./sharkshelld/Cargo.toml).package.version;
 
-  qsConfig = pkgs.runCommand "sharkshell-config-${version}" { src = pkgs.lib.cleanSource ./config; } ''
+  qsConfig = pkgs.runCommand "sharkshell-config-${version}" {
+    src = pkgs.lib.cleanSource ./config;
+    nativeBuildInputs = [ pkgs.qt6.qtshadertools ];
+  } ''
     mkdir -p $out/quickshell
     cp -r $src/. $out/quickshell/
+    qsb --qt6 -o $out/quickshell/shaders/liquid.frag.qsb $out/quickshell/shaders/liquid.frag
     substituteInPlace $out/quickshell/modules/SettingsMenu.qml \
       --replace-fail '@SHARKSHELL_VERSION@' '${version}'
   '';

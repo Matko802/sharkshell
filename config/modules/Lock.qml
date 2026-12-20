@@ -47,6 +47,7 @@ Scope {
         property string lockWallpaper: WallpaperState.effectiveLockPath
         property bool menuOpen: false
         readonly property bool contentShown: surf.uiVisible && !surf.graceActive
+        readonly property bool liquidCover: VisualizerState.followMusic && DynamicTheme.coverPath !== "" && WallpaperState.lockPath === ""
 
         function wake() {
           if (surf.graceActive)
@@ -98,6 +99,20 @@ Scope {
             filePath: WallpaperState.effectiveLockPath
             positionX: WallpaperState.lockPositionX
             positionY: WallpaperState.lockPositionY
+            visible: !(surf.liquidCover && lockLiquid.ready)
+            paused: surf.liquidCover && lockLiquid.ready
+          }
+
+          LiquidBackground {
+            id: lockLiquid
+
+            anchors.fill: parent
+            visible: surf.liquidCover
+            filePath: surf.liquidCover ? DynamicTheme.coverPath : ""
+            sourceRatio: DynamicTheme.coverRatio
+            backgroundColor: M3.surface
+            paused: surf.contentShown
+            playing: MediaState.playing
           }
         }
 
