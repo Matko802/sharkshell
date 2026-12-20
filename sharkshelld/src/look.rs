@@ -1452,16 +1452,11 @@ fn intense_led_color(hex: &str) -> [u8; 3] {
     let [r, g, b] = hex_rgb(hex);
     let base = Hct::new(MaterialRgb::new(r, g, b));
     let chroma = base.get_chroma();
-    let led_chroma = if chroma < 6.0 {
-        chroma
-    } else if chroma < 24.0 {
-        (chroma * 1.2).min(28.0)
-    } else if chroma < 48.0 {
-        (chroma * 1.4).min(56.0)
-    } else {
-        (chroma * 1.25).min(96.0)
-    };
-    let led_tone = (base.get_tone() + 32.0).clamp(72.0, 82.0);
+    if chroma < 1.0 {
+        return [r, g, b];
+    }
+    let led_chroma = (chroma * 2.0 + 18.0).min(112.0);
+    let led_tone = (base.get_tone() - 12.0).clamp(56.0, 68.0);
     let led = Hct::from(base.get_hue(), led_chroma, led_tone);
     let rgb = MaterialRgb::from(led);
     [rgb.red, rgb.green, rgb.blue]

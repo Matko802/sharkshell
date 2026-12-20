@@ -70,14 +70,14 @@ Scope {
     const max = Math.max(r, g, b)
     const min = Math.min(r, g, b)
     const delta = max - min
-    const val = Math.min(0.94, Math.max(0.73, max))
+    const val = Math.min(0.68, Math.max(0.56, max - 0.12))
     if (delta <= 0)
-      return "#" + [val, val, val].map(v => Math.round(v * 255).toString(16).padStart(2, "0").toUpperCase()).join("")
+      return "#" + h.toUpperCase()
     let hue = max === r ? 60 * (((g - b) / delta) % 6) : max === g ? 60 * ((b - r) / delta + 2) : 60 * ((r - g) / delta + 4)
     if (hue < 0)
       hue += 360
     const origSat = delta / max
-    const sat = origSat < 0.06 ? origSat : origSat < 0.3 ? Math.min(1, origSat * 1.2) : origSat < 0.62 ? Math.min(1, origSat * 1.4) : Math.min(1, origSat * 1.25)
+    const sat = Math.min(1, origSat * 2 + 0.2)
     const c = val * sat
     const x = c * (1 - Math.abs((hue / 60) % 2 - 1))
     const m = val - c
