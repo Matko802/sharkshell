@@ -32,7 +32,7 @@ Rectangle {
     "stayAwake"
   ]
   readonly property string tilesPath: Quickshell.env("HOME") + "/.cache/sharkshell/qs-tiles.json"
-  readonly property real tileSlotSize: Math.max(0, (flick.width - 24) / 4)
+  readonly property real tileSlotSize: Math.max(0, (flick.width - 24) / 4 * 0.9)
   readonly property bool hasAvailableTiles: card.optionalTileIds.some(id => !card.isTileAdded(id))
 
   property bool active: true
@@ -45,9 +45,10 @@ Rectangle {
   property string dragTileId: ""
   property int dragFromIndex: -1
   property int dragTargetIndex: -1
+  property real dragStartX: 0
   property real dragStartY: 0
-  property real dragDeltaY: 0
-  readonly property real editRowStep: 38
+  property real dragPointerX: 0
+  property real dragPointerY: 0
   readonly property real contentHeight: qs.implicitHeight
   readonly property bool shown: card.offsetScale < 1
   property real offsetScale: card.open ? 0 : 1
@@ -254,14 +255,6 @@ Rectangle {
     card.saveTiles()
   }
 
-  function canMoveTile(id, delta) {
-    const i = card.tileIndex(id)
-    if (i < 0)
-      return false
-    const target = i + delta
-    return target >= 0 && target < card.tiles.length
-  }
-
   function moveTileTo(id, target) {
     const i = card.tileIndex(id)
     if (i < 0 || target < 0 || target >= card.tiles.length || i === target)
@@ -273,38 +266,56 @@ Rectangle {
     card.saveTiles()
   }
 
-  function moveTile(id, delta) {
-    const i = card.tileIndex(id)
-    if (i < 0)
-      return
-    card.moveTileTo(id, i + delta)
-  }
-
-  function beginTileDrag(id, y) {
+  function beginTileDrag(id, x, y) {
     const i = card.tileIndex(id)
     if (i < 0)
       return
     card.dragTileId = id
     card.dragFromIndex = i
     card.dragTargetIndex = i
+    card.dragStartX = x
     card.dragStartY = y
-    card.dragDeltaY = 0
+    card.dragPointerX = x
+    card.dragPointerY = y
   }
 
-  function updateTileDrag(y) {
+  function updateTileDrag(x, y) {
     if (card.dragTileId === "")
       return
-    card.dragDeltaY = y - card.dragStartY
-    const steps = Math.round(card.dragDeltaY / card.editRowStep)
-    card.dragTargetIndex = Math.max(0, Math.min(card.tiles.length - 1, card.dragFromIndex + steps))
+    card.dragPointerX = x
+    card.dragPointerY = y
+    card.dragTargetIndex = card.tileIndexAt(x, y)
+  }
+
+  function tileIndexAt(x, y) {
+    let best = card.tileIndex(card.dragTileId)
+    let bestDist = Infinity
+    const kids = tileGrid.children
+    for (let i = 0; i < kids.length; i++) {
+      const k = kids[i]
+      if (!k || typeof k.tileId !== "string" || k.tileId === "" || !k.visible)
+        continue
+      if (x >= k.x && x <= k.x + k.width && y >= k.y && y <= k.y + k.height)
+        return card.tileIndex(k.tileId)
+      const cx = k.x + k.width / 2
+      const cy = k.y + k.height / 2
+      const d = (x - cx) * (x - cx) + (y - cy) * (y - cy)
+      if (d < bestDist) {
+        bestDist = d
+        best = card.tileIndex(k.tileId)
+      }
+    }
+    return best
   }
 
   function cancelTileDrag() {
     card.dragTileId = ""
     card.dragFromIndex = -1
     card.dragTargetIndex = -1
+    card.dragStartX = 0
     card.dragStartY = 0
-    card.dragDeltaY = 0
+    card.dragPointerX = 0
+    card.dragPointerY = 0
   }
 
   function endTileDrag() {
@@ -313,7 +324,8 @@ Rectangle {
     const id = card.dragTileId
     const target = card.dragTargetIndex
     card.cancelTileDrag()
-    card.moveTileTo(id, target)
+    if (target >= 0)
+      card.moveTileTo(id, target)
   }
 
   function tileIndex(id) {
@@ -460,18 +472,6 @@ Rectangle {
 
         RoundIconButton {
           diameter: 30
-          iconSize: 20
-          icon: "more-vert"
-          bgColor: card.qsAccent
-          fgColor: card.qsAccentForeground
-          onClicked: {
-            card.activity()
-            SettingsState.openTab(1, Window.window)
-          }
-        }
-
-        RoundIconButton {
-          diameter: 30
           iconSize: 19
           icon: "shutdown"
           fgColor: card.qsOn
@@ -479,17 +479,6 @@ Rectangle {
             card.activity()
             ControlState.close()
             Quickshell.execDetached(["sharkshell", "ipc", "call", "power", "toggle"])
-          }
-        }
-
-        RoundIconButton {
-          diameter: 30
-          iconSize: 20
-          icon: "expand-more"
-          fgColor: card.qsOn
-          onClicked: {
-            card.activity()
-            ControlState.close()
           }
         }
       }
@@ -536,6 +525,18 @@ Rectangle {
           Layout.maximumWidth: 40
           horizontalAlignment: Text.AlignRight
           verticalAlignment: Text.AlignVCenter
+        }
+
+        RoundIconButton {
+          diameter: 30
+          iconSize: 20
+          icon: "more-vert"
+          fgColor: card.qsOn
+          Layout.alignment: Qt.AlignVCenter
+          onClicked: {
+            card.activity()
+            SettingsState.openTab(1, Window.window)
+          }
         }
       }
 
@@ -634,7 +635,11 @@ Rectangle {
       GridLayout {
         id: tileGrid
         visible: card.editing || Network.wifiPresent || Network.ethDevices.length > 0 || card.tiles.length > 0
-        Layout.fillWidth: true
+        readonly property real gridWidth: 4 * card.tileSlotSize + 24
+        Layout.alignment: Qt.AlignHCenter
+        Layout.preferredWidth: gridWidth
+        Layout.minimumWidth: gridWidth
+        Layout.maximumWidth: gridWidth
         columns: 4
         columnSpacing: 8
         rowSpacing: 8
@@ -644,12 +649,21 @@ Rectangle {
           delegate: TileButton {
             required property var modelData
             readonly property bool networkTile: modelData.id === "wifi"
+            readonly property bool wideTile: networkTile || modelData.span === 2
+            readonly property real tileWidth: wideTile ? card.tileSlotSize * 2 + 8 : card.tileSlotSize
 
             visible: !networkTile || Network.wifiPresent || Network.ethDevices.length > 0
-            wide: networkTile || modelData.span === 2
+            wide: wideTile
             slotSize: card.tileSlotSize
-            Layout.fillWidth: true
-            Layout.columnSpan: wide ? 2 : 1
+            tileId: modelData.id
+            editing: card.editing
+            dragging: card.dragTileId !== "" && card.dragTileId === modelData.id
+            dragOffsetX: dragging ? card.dragPointerX - card.dragStartX : 0
+            dragOffsetY: dragging ? card.dragPointerY - card.dragStartY : 0
+            Layout.columnSpan: wideTile ? 2 : 1
+            Layout.preferredWidth: tileWidth
+            Layout.minimumWidth: tileWidth
+            Layout.maximumWidth: tileWidth
             Layout.preferredHeight: card.tileSlotSize
             Layout.minimumHeight: card.tileSlotSize
             Layout.maximumHeight: card.tileSlotSize
@@ -662,6 +676,8 @@ Rectangle {
             tileColor: card.qsTile
             tileForeground: card.qsOn
             onCircleClicked: {
+              if (card.editing)
+                return
               if (networkTile) {
                 card.networkCircleClicked()
                 return
@@ -670,6 +686,8 @@ Rectangle {
               card.toggleTile(modelData.id)
             }
             onBodyClicked: {
+              if (card.editing)
+                return
               if (networkTile) {
                 card.networkBodyClicked()
                 return
@@ -727,30 +745,11 @@ Rectangle {
               required property var modelData
               readonly property string tileId: modelData.id
               readonly property bool fixed: tileId === "wifi"
-              readonly property bool canMoveUp: card.canMoveTile(tileId, -1)
-              readonly property bool canMoveDown: card.canMoveTile(tileId, 1)
-              readonly property int rowIndex: card.tileIndex(tileId)
-              readonly property bool dragging: card.dragTileId === tileId
-              readonly property real dragShift: {
-                if (card.dragTileId === "" || dragging)
-                  return 0
-                const from = card.dragFromIndex
-                const to = card.dragTargetIndex
-                if (from < to && rowIndex > from && rowIndex <= to)
-                  return -card.editRowStep
-                if (from > to && rowIndex >= to && rowIndex < from)
-                  return card.editRowStep
-                return 0
-              }
 
               Layout.fillWidth: true
               implicitHeight: 36
               radius: Math.min(implicitHeight / 2, M3.shapeFull)
-              color: dragging
-                ? Qt.rgba(card.qsAccent.r, card.qsAccent.g, card.qsAccent.b, 0.16)
-                : (activeHover.containsMouse ? Qt.rgba(card.qsOn.r, card.qsOn.g, card.qsOn.b, 0.06) : "transparent")
-              z: dragging ? 10 : 0
-              opacity: dragging ? 0.92 : 1
+              color: activeHover.containsMouse ? Qt.rgba(card.qsOn.r, card.qsOn.g, card.qsOn.b, 0.06) : "transparent"
 
               Behavior on color {
                 ColorAnimation {
@@ -758,48 +757,11 @@ Rectangle {
                 }
               }
 
-              transform: Translate {
-                y: activeRow.dragging ? card.dragDeltaY : activeRow.dragShift
-              }
-
               MouseArea {
                 id: activeHover
                 anchors.fill: parent
                 hoverEnabled: true
-                acceptedButtons: Qt.LeftButton
-                preventStealing: true
-                cursorShape: activeRow.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-
-                property real pressY: 0
-                property bool dragging: false
-
-                onPressed: mouse => {
-                  pressY = activeRow.mapToItem(editInner, mouse.x, mouse.y).y
-                  dragging = false
-                }
-                onPositionChanged: mouse => {
-                  if (!pressed)
-                    return
-                  const y = activeRow.mapToItem(editInner, mouse.x, mouse.y).y
-                  if (!dragging) {
-                    if (Math.abs(y - pressY) < 6)
-                      return
-                    dragging = true
-                    card.activity()
-                    card.beginTileDrag(activeRow.tileId, pressY)
-                  }
-                  card.updateTileDrag(y)
-                }
-                onReleased: {
-                  if (dragging)
-                    card.endTileDrag()
-                  dragging = false
-                }
-                onCanceled: {
-                  if (dragging)
-                    card.cancelTileDrag()
-                  dragging = false
-                }
+                acceptedButtons: Qt.NoButton
               }
 
               RowLayout {
@@ -807,19 +769,6 @@ Rectangle {
                 anchors.leftMargin: 4
                 anchors.rightMargin: 3
                 spacing: 5
-
-                Item {
-                  Layout.preferredWidth: 14
-                  Layout.preferredHeight: 24
-                  Layout.alignment: Qt.AlignVCenter
-
-                  QIcon {
-                    anchors.centerIn: parent
-                    name: "drag-indicator"
-                    size: 14
-                    color: activeRow.dragging ? card.qsAccent : card.qsMuted
-                  }
-                }
 
                 Item {
                   Layout.preferredWidth: 24
@@ -842,34 +791,6 @@ Rectangle {
                   Layout.fillWidth: true
                   elide: Text.ElideRight
                   Layout.alignment: Qt.AlignVCenter
-                }
-
-                RoundIconButton {
-                  diameter: 22
-                  iconSize: 13
-                  icon: "pan-up"
-                  fgColor: card.qsMuted
-                  enabled: activeRow.canMoveUp
-                  opacity: activeRow.canMoveUp ? 1 : 0.35
-                  Layout.alignment: Qt.AlignVCenter
-                  onClicked: {
-                    card.activity()
-                    card.moveTile(activeRow.tileId, -1)
-                  }
-                }
-
-                RoundIconButton {
-                  diameter: 22
-                  iconSize: 13
-                  icon: "pan-down"
-                  fgColor: card.qsMuted
-                  enabled: activeRow.canMoveDown
-                  opacity: activeRow.canMoveDown ? 1 : 0.35
-                  Layout.alignment: Qt.AlignVCenter
-                  onClicked: {
-                    card.activity()
-                    card.moveTile(activeRow.tileId, 1)
-                  }
                 }
 
                 Rectangle {
@@ -1569,9 +1490,14 @@ Rectangle {
 
     property string icon
     property string label: ""
+    property string tileId: ""
     property bool checked: false
     property bool interactive: true
     property bool wide: false
+    property bool editing: false
+    property bool dragging: false
+    property real dragOffsetX: 0
+    property real dragOffsetY: 0
     property real slotSize: 72
     property color accent: M3.primary
     property color accentForeground: M3.primaryOn
@@ -1585,8 +1511,9 @@ Rectangle {
     implicitWidth: wide ? slotSize * 2 + 8 : slotSize
     radius: Math.min(M3.shapeExtraLarge, Math.min(width, height) / 2)
     color: checked ? accent : tileColor
-    opacity: interactive ? 1 : 0.5
-    scale: (bodyLayer.pressed || circleLayer.pressed) ? 0.97 : 1
+    opacity: dragging ? 0.92 : (interactive ? 1 : 0.5)
+    scale: dragging ? 1.04 : ((bodyLayer.pressed || circleLayer.pressed) ? 0.97 : 1)
+    z: dragging ? 20 : 0
 
     Behavior on color {
       ColorAnimation {
@@ -1602,40 +1529,34 @@ Rectangle {
       }
     }
 
+    transform: Translate {
+      x: tb.dragOffsetX
+      y: tb.dragOffsetY
+    }
+
     StateLayer {
       id: bodyLayer
       anchors.fill: parent
-      disabled: !tb.interactive
+      disabled: !tb.interactive || tb.editing
       color: tb.checked ? tb.accentForeground : tb.tileForeground
       onClicked: tb.bodyClicked()
     }
 
-    Rectangle {
-      id: iconCircle
+    Item {
+      id: iconBox
 
-      readonly property real circleSize: tb.wide ? Math.min(32, tb.height - 24) : Math.min(36, tb.width * 0.48)
+      readonly property real boxSize: tb.wide ? 18 : 24
 
-      x: tb.wide ? 8 : (tb.width - width) / 2
-      y: tb.wide ? (tb.height - height) / 2 : Math.max(8, tb.height * 0.16)
-      width: circleSize
-      height: circleSize
-      radius: Math.min(width / 2, M3.shapeFull)
-      color: tb.checked
-        ? Qt.rgba(tb.accentForeground.r, tb.accentForeground.g, tb.accentForeground.b, 0.18)
-        : Qt.rgba(tb.tileForeground.r, tb.tileForeground.g, tb.tileForeground.b, 0.08)
-
-      Behavior on color {
-        ColorAnimation {
-          duration: M3.motionExpressiveDefaultEffects
-          easing.type: Easing.BezierSpline
-          easing.bezierCurve: M3.expressiveDefaultEffects
-        }
-      }
+      x: tb.wide ? 10 : (tb.width - width) / 2
+      y: tb.wide ? (tb.height - height) / 2 : Math.max(6, tb.height * 0.14)
+      width: boxSize
+      height: boxSize
 
       StateLayer {
         id: circleLayer
         anchors.fill: parent
-        disabled: !tb.interactive
+        disabled: !tb.interactive || tb.editing
+        showHoverBackground: false
         color: tb.checked ? tb.accentForeground : tb.tileForeground
         onClicked: tb.circleClicked()
       }
@@ -1643,7 +1564,7 @@ Rectangle {
       TileIcon {
         anchors.centerIn: parent
         icon: tb.icon
-        size: tb.wide ? 19 : 21
+        size: tb.wide ? 17 : 19
         checked: tb.checked
         activeColor: tb.accentForeground
         inactiveColor: tb.tileForeground
@@ -1651,18 +1572,66 @@ Rectangle {
     }
 
     Label {
-      x: tb.wide ? iconCircle.x + iconCircle.width + 8 : 4
-      y: tb.wide ? (tb.height - Math.min(20, tb.height)) / 2 : iconCircle.y + iconCircle.height + 2
+      x: tb.wide ? iconBox.x + iconBox.width + 8 : 4
+      y: tb.wide ? (tb.height - Math.min(18, tb.height)) / 2 : iconBox.y + iconBox.height + 2
       width: tb.wide ? tb.width - x - 8 : tb.width - 8
-      height: tb.wide ? Math.min(20, tb.height) : Math.max(0, Math.min(16, tb.height - y - 5))
+      height: tb.wide ? Math.min(18, tb.height) : Math.max(0, Math.min(14, tb.height - y - 4))
       text: tb.label
       color: tb.checked ? tb.accentForeground : tb.tileForeground
-      font.pixelSize: tb.wide ? 12 : 10
+      font.pixelSize: tb.wide ? 11 : 9
       font.weight: Font.Medium
       horizontalAlignment: tb.wide ? Text.AlignLeft : Text.AlignHCenter
       verticalAlignment: Text.AlignVCenter
       elide: Text.ElideRight
       maximumLineCount: 1
+    }
+
+    MouseArea {
+      id: dragArea
+      anchors.fill: parent
+      visible: tb.editing
+      enabled: tb.editing
+      acceptedButtons: Qt.LeftButton
+      preventStealing: true
+      cursorShape: tb.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+
+      property real pressX: 0
+      property real pressY: 0
+      property bool dragging: false
+
+      onPressed: mouse => {
+        const p = mapToItem(tileGrid, mouse.x, mouse.y)
+        pressX = p.x
+        pressY = p.y
+        dragging = false
+      }
+      onPositionChanged: mouse => {
+        if (!pressed)
+          return
+        const p = mapToItem(tileGrid, mouse.x, mouse.y)
+        if (!dragging) {
+          const dx = p.x - pressX
+          const dy = p.y - pressY
+          if (dx * dx + dy * dy < 36)
+            return
+          dragging = true
+          card.activity()
+          card.beginTileDrag(tb.tileId, pressX, pressY)
+        }
+        card.updateTileDrag(p.x, p.y)
+      }
+      onReleased: {
+        if (dragging) {
+          dragging = false
+          card.endTileDrag()
+        }
+      }
+      onCanceled: {
+        if (dragging) {
+          dragging = false
+          card.cancelTileDrag()
+        }
+      }
     }
   }
 }
