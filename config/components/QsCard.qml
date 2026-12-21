@@ -17,8 +17,6 @@ Rectangle {
   readonly property color qsMuted: M3.surfaceVariantOn
   readonly property color qsError: M3.error
   readonly property color qsTrack: M3.secondaryContainer
-  readonly property color qsTrackForeground: M3.secondaryContainerOn
-  readonly property color qsDivider: M3.outlineVariant
   readonly property string qsFont: Theme.googleFontFamily
 
   property bool active: true
@@ -69,10 +67,6 @@ Rectangle {
       property string pwFor: ""
       readonly property bool bluetoothAvailable: !!Bluetooth.defaultAdapter
       readonly property bool bluetoothOn: qs.bluetoothAvailable && Bluetooth.defaultAdapter.enabled
-      readonly property string userInitial: {
-        const user = Quickshell.env("USER") || "M"
-        return user.charAt(0).toUpperCase()
-      }
 
       onActiveChanged: {
         if (active) {
@@ -125,6 +119,18 @@ Rectangle {
 
         RoundIconButton {
           diameter: 30
+          iconSize: 20
+          icon: "more-vert"
+          bgColor: card.qsAccent
+          fgColor: card.qsAccentForeground
+          onClicked: {
+            card.activity()
+            SettingsState.openTab(1, Window.window)
+          }
+        }
+
+        RoundIconButton {
+          diameter: 30
           iconSize: 19
           icon: "shutdown"
           fgColor: card.qsOn
@@ -149,147 +155,138 @@ Rectangle {
 
       RowLayout {
         Layout.fillWidth: true
-        Layout.preferredHeight: 42
+        Layout.preferredHeight: 36
         spacing: 10
 
-        ExpressiveSlider {
+        RoundIconButton {
+          diameter: 36
+          iconSize: 20
+          icon: Audio.icon
+          bgColor: (Audio.muted || Audio.vol <= 0) ? M3.errorContainer : M3.secondaryContainer
+          fgColor: (Audio.muted || Audio.vol <= 0) ? M3.errorContainerOn : M3.secondaryContainerOn
+          onClicked: {
+            card.activity()
+            Audio.toggleMute()
+          }
+        }
+
+        CSlider {
+          id: volSlider
           Layout.fillWidth: true
-          Layout.preferredHeight: 30
+          Layout.preferredHeight: 36
           Layout.alignment: Qt.AlignVCenter
-          icon: Audio.micMuted ? "mic-muted" : "mic"
-          value: Audio.micVol < 0 ? 0 : Audio.micVol / 100
-          accent: card.qsAccent
-          accentForeground: card.qsAccentForeground
-          trackForeground: card.qsTrackForeground
-          trackColor: card.qsTrack
-          iconClickable: true
-          onMoved: v => Audio.setMicVol(v * 100)
-          onIconClicked: Audio.toggleMicMute()
-          onInteracted: card.activity()
+          wavy: true
+          value: Audio.vol < 0 ? 0 : Audio.vol / 100
+          onUserSet: v => {
+            card.activity()
+            Audio.setVol(v * 100)
+          }
         }
 
-        Rectangle {
-          Layout.preferredWidth: 1
-          Layout.preferredHeight: 26
-          Layout.alignment: Qt.AlignVCenter
-          color: card.qsDivider
-        }
-
-        Rectangle {
-          id: avatarButton
-          implicitWidth: 42
-          implicitHeight: 42
-          Layout.preferredWidth: 42
-          Layout.preferredHeight: 42
-          Layout.alignment: Qt.AlignVCenter
-          radius: width / 2
-          color: card.qsTile
-          clip: true
-          scale: avatarLayer.pressed ? 0.94 : 1
-
-          Behavior on scale {
-            Anim {
-              type: Anim.FastSpatial
-            }
-          }
-
-          StateLayer {
-            id: avatarLayer
-            anchors.fill: parent
-            color: card.qsAccent
-            onClicked: {
-              card.activity()
-              SettingsState.openTab(2, Window.window)
-            }
-          }
-
-          QIcon {
-            anchors.centerIn: parent
-            name: "new-releases"
-            size: 40
-            color: card.qsAccent
-          }
-
-          Rectangle {
-            anchors.centerIn: parent
-            width: 25
-            height: 25
-            radius: width / 2
-            color: card.qsTile
-          }
-
-          Text {
-            anchors.centerIn: parent
-            text: qs.userInitial
-            color: card.qsAccent
-            renderType: Text.NativeRendering
-            font.family: card.qsFont
-            font.pixelSize: 16
-            font.weight: Font.Bold
-          }
+        Text {
+          text: Math.max(0, Math.round(volSlider.shown * 100)) + "%"
+          color: (Audio.muted || Audio.vol <= 0) ? card.qsMuted : card.qsAccent
+          font.family: card.qsFont
+          font.pixelSize: M3.labelLarge
+          font.weight: Font.Medium
+          font.features: ({ "tnum": 1 })
+          Layout.preferredWidth: 40
+          Layout.minimumWidth: 40
+          Layout.maximumWidth: 40
+          horizontalAlignment: Text.AlignRight
+          verticalAlignment: Text.AlignVCenter
         }
       }
 
       RowLayout {
         Layout.fillWidth: true
-        Layout.preferredHeight: 30
+        Layout.preferredHeight: 36
         spacing: 10
 
-        ExpressiveSlider {
-          Layout.fillWidth: true
-          Layout.preferredHeight: 30
-          Layout.alignment: Qt.AlignVCenter
-          icon: Audio.icon
-          value: Audio.vol < 0 ? 0 : Audio.vol / 100
-          accent: card.qsAccent
-          accentForeground: card.qsAccentForeground
-          trackForeground: card.qsTrackForeground
-          trackColor: card.qsTrack
-          iconClickable: true
-          onMoved: v => Audio.setVol(v * 100)
-          onIconClicked: Audio.toggleMute()
-          onInteracted: card.activity()
-        }
-
-        Rectangle {
-          Layout.preferredWidth: 1
-          Layout.preferredHeight: 22
-          Layout.alignment: Qt.AlignVCenter
-          color: card.qsDivider
-        }
-
         RoundIconButton {
-          diameter: 30
+          diameter: 36
           iconSize: 20
-          icon: "more-vert"
-          bgColor: card.qsAccent
-          fgColor: card.qsAccentForeground
-          Layout.alignment: Qt.AlignVCenter
+          icon: Audio.micIcon
+          bgColor: Audio.micMuted ? M3.errorContainer : M3.secondaryContainer
+          fgColor: Audio.micMuted ? M3.errorContainerOn : M3.secondaryContainerOn
           onClicked: {
             card.activity()
-            SettingsState.openTab(1, Window.window)
+            Audio.toggleMicMute()
           }
+        }
+
+        CSlider {
+          id: micSlider
+          Layout.fillWidth: true
+          Layout.preferredHeight: 36
+          Layout.alignment: Qt.AlignVCenter
+          wavy: true
+          value: Audio.micVol < 0 ? 0 : Audio.micVol / 100
+          onUserSet: v => {
+            card.activity()
+            Audio.setMicVol(v * 100)
+          }
+        }
+
+        Text {
+          text: Math.max(0, Math.round(micSlider.shown * 100)) + "%"
+          color: Audio.micMuted ? card.qsMuted : card.qsAccent
+          font.family: card.qsFont
+          font.pixelSize: M3.labelLarge
+          font.weight: Font.Medium
+          font.features: ({ "tnum": 1 })
+          Layout.preferredWidth: 40
+          Layout.minimumWidth: 40
+          Layout.maximumWidth: 40
+          horizontalAlignment: Text.AlignRight
+          verticalAlignment: Text.AlignVCenter
         }
       }
 
       RowLayout {
         visible: BrightnessState.available
         Layout.fillWidth: true
-        Layout.preferredHeight: 30
+        Layout.preferredHeight: 36
         spacing: 10
 
-        ExpressiveSlider {
+        Rectangle {
+          Layout.preferredWidth: 36
+          Layout.preferredHeight: 36
+          radius: Math.min(width / 2, M3.shapeFull)
+          color: M3.secondaryContainer
+
+          QIcon {
+            anchors.centerIn: parent
+            name: BrightnessState.bright < 0.25 ? "brightness-low" : "brightness-high"
+            size: 20
+            color: M3.secondaryContainerOn
+          }
+        }
+
+        CSlider {
+          id: brightSlider
           Layout.fillWidth: true
-          Layout.preferredHeight: 30
+          Layout.preferredHeight: 36
           Layout.alignment: Qt.AlignVCenter
-          icon: BrightnessState.bright < 0.25 ? "brightness-low" : "brightness-high"
           value: BrightnessState.bright < 0 ? 0 : BrightnessState.bright
-          accent: card.qsAccent
-          accentForeground: card.qsAccentForeground
-          trackForeground: card.qsTrackForeground
-          trackColor: card.qsTrack
-          onMoved: v => BrightnessState.set(v)
-          onInteracted: card.activity()
+          onUserSet: v => {
+            card.activity()
+            BrightnessState.set(v)
+          }
+        }
+
+        Text {
+          text: Math.max(0, Math.round(brightSlider.shown * 100)) + "%"
+          color: card.qsAccent
+          font.family: card.qsFont
+          font.pixelSize: M3.labelLarge
+          font.weight: Font.Medium
+          font.features: ({ "tnum": 1 })
+          Layout.preferredWidth: 40
+          Layout.minimumWidth: 40
+          Layout.maximumWidth: 40
+          horizontalAlignment: Text.AlignRight
+          verticalAlignment: Text.AlignVCenter
         }
       }
 
@@ -418,7 +415,7 @@ Rectangle {
           anchors.right: parent.right
           implicitHeight: wifiInner.implicitHeight + 20
           height: implicitHeight
-          radius: 20
+          radius: M3.shapeExtraLarge
           color: card.qsTile
           clip: true
 
@@ -513,7 +510,7 @@ Rectangle {
               Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: 30
-                radius: 15
+                radius: Math.min(implicitHeight / 2, M3.shapeFull)
                 color: card.qsTrack
                 border.color: pwInput.activeFocus ? card.qsAccent : "transparent"
                 border.width: pwInput.activeFocus ? 1.5 : 0
@@ -559,7 +556,7 @@ Rectangle {
                 Rectangle {
                   implicitWidth: 64
                   implicitHeight: 28
-                  radius: 14
+                  radius: Math.min(implicitHeight / 2, M3.shapeFull)
                   color: cancelMa.pressed ? card.qsTrack : "transparent"
 
                   Label {
@@ -585,7 +582,7 @@ Rectangle {
                 Rectangle {
                   implicitWidth: 76
                   implicitHeight: 28
-                  radius: 14
+                  radius: Math.min(implicitHeight / 2, M3.shapeFull)
                   color: connectMa.pressed ? Qt.darker(card.qsAccent, 1.15) : card.qsAccent
 
                   Label {
@@ -635,7 +632,7 @@ Rectangle {
 
                     Layout.fillWidth: true
                     implicitHeight: 28
-                    radius: 14
+                    radius: Math.min(implicitHeight / 2, M3.shapeFull)
                     color: netMa.containsMouse ? card.qsTrack : "transparent"
 
                     MouseArea {
@@ -812,7 +809,7 @@ Rectangle {
 
     implicitWidth: diameter
     implicitHeight: diameter
-    radius: width / 2
+    radius: Math.min(width / 2, M3.shapeFull)
     color: bgColor
     scale: stateLayer.pressed ? 0.93 : 1
 
@@ -862,7 +859,7 @@ Rectangle {
 
     implicitHeight: 40
     implicitWidth: 150
-    radius: height / 2
+    radius: Math.min(height / 2, M3.shapeFull)
     color: checked ? accent : tileColor
     opacity: interactive ? 1 : 0.5
     scale: (bodyLayer.pressed || circleLayer.pressed) ? 0.97 : 1
@@ -895,7 +892,7 @@ Rectangle {
       anchors.verticalCenter: parent.verticalCenter
       width: 30
       height: 30
-      radius: 15
+      radius: Math.min(width / 2, M3.shapeFull)
       color: tb.checked
         ? Qt.rgba(tb.accentForeground.r, tb.accentForeground.g, tb.accentForeground.b, 0.18)
         : Qt.rgba(tb.tileForeground.r, tb.tileForeground.g, tb.tileForeground.b, 0.08)
@@ -938,180 +935,6 @@ Rectangle {
       font.weight: Font.Medium
       elide: Text.ElideRight
       maximumLineCount: 1
-    }
-  }
-
-  component ExpressiveSlider: Item {
-    id: sroot
-
-    property real value: 0
-    property string icon: ""
-    property int iconSize: 20
-    property color accent: M3.primary
-    property color accentForeground: M3.primaryOn
-    property color trackForeground: M3.secondaryContainerOn
-    property color trackColor: M3.secondaryContainer
-    property bool iconClickable: false
-    property bool dragging: false
-    property bool held: false
-    property real heldValue: 0
-    property real dragValue: 0
-
-    readonly property real clamped: isNaN(value) ? 0 : Math.max(0, Math.min(1, value))
-    readonly property real shown: dragging ? dragValue : (held ? heldValue : clamped)
-    readonly property real cornerRadius: height / 2
-    readonly property real fillWidth: shown * width
-
-    signal moved(real v)
-    signal interacted()
-    signal iconClicked()
-
-    implicitHeight: 30
-
-    onClampedChanged: {
-      if (sroot.held && Math.abs(sroot.clamped - sroot.heldValue) <= 0.02) {
-        sroot.held = false
-        holdTimer.stop()
-      }
-    }
-
-    function clamp01(v) {
-      return Math.max(0, Math.min(1, v))
-    }
-
-    function applyAt(px) {
-      const v = clamp01(px / Math.max(1, width))
-      dragValue = v
-      moved(v)
-    }
-
-    function beginDrag(px) {
-      held = false
-      holdTimer.stop()
-      dragging = true
-      ControlState.sliderDrags++
-      applyAt(px)
-    }
-
-    function endDrag() {
-      if (!dragging)
-        return
-      dragging = false
-      if (ControlState.sliderDrags > 0)
-        ControlState.sliderDrags--
-      if (Math.abs(clamped - dragValue) > 0.01) {
-        heldValue = dragValue
-        held = true
-        holdTimer.restart()
-      } else {
-        held = false
-      }
-    }
-
-    function wheelBy(delta) {
-      const base = held ? heldValue : (dragging ? dragValue : clamped)
-      const next = clamp01(base + delta)
-      heldValue = next
-      held = true
-      holdTimer.restart()
-      moved(next)
-      interacted()
-    }
-
-    Timer {
-      id: holdTimer
-      interval: 2500
-      onTriggered: sroot.held = false
-    }
-
-    Component.onDestruction: {
-      if (sroot.dragging && ControlState.sliderDrags > 0)
-        ControlState.sliderDrags--
-    }
-
-    Rectangle {
-      anchors.fill: parent
-      radius: sroot.cornerRadius
-      color: sroot.trackColor
-    }
-
-    Rectangle {
-      anchors.left: parent.left
-      anchors.top: parent.top
-      anchors.bottom: parent.bottom
-      width: Math.max(0, Math.min(sroot.width, sroot.fillWidth))
-      radius: sroot.cornerRadius
-      color: sroot.accent
-
-      Behavior on width {
-        enabled: !sroot.dragging
-        NumberAnimation {
-          duration: M3.motionExpressiveFastEffects
-          easing.type: Easing.BezierSpline
-          easing.bezierCurve: M3.expressiveFastEffects
-        }
-      }
-    }
-
-    QIcon {
-      anchors.right: parent.right
-      anchors.rightMargin: 7
-      anchors.verticalCenter: parent.verticalCenter
-      name: sroot.icon
-      size: sroot.iconSize
-      color: sroot.fillWidth >= sroot.width - (sroot.iconSize + 12) ? sroot.accentForeground : sroot.trackForeground
-    }
-
-    MouseArea {
-      anchors.fill: parent
-      cursorShape: Qt.PointingHandCursor
-      preventStealing: true
-      onPressed: e => {
-        sroot.beginDrag(e.x)
-        sroot.interacted()
-      }
-      onPositionChanged: e => {
-        if (sroot.dragging)
-          sroot.applyAt(e.x)
-      }
-      onReleased: sroot.endDrag()
-      onCanceled: {
-        if (sroot.dragging) {
-          sroot.dragging = false
-          if (ControlState.sliderDrags > 0)
-            ControlState.sliderDrags--
-        }
-        sroot.held = false
-        holdTimer.stop()
-      }
-      onWheel: wheel => {
-        if (wheel.angleDelta.y === 0)
-          return
-        wheel.accepted = true
-        sroot.wheelBy(wheel.angleDelta.y > 0 ? 0.05 : -0.05)
-      }
-    }
-
-    MouseArea {
-      visible: sroot.iconClickable
-      enabled: sroot.iconClickable
-      anchors.right: parent.right
-      anchors.rightMargin: 2
-      anchors.verticalCenter: parent.verticalCenter
-      width: sroot.iconSize + 10
-      height: sroot.height
-      cursorShape: Qt.PointingHandCursor
-      preventStealing: true
-      onClicked: {
-        sroot.iconClicked()
-        sroot.interacted()
-      }
-      onWheel: wheel => {
-        if (wheel.angleDelta.y === 0)
-          return
-        wheel.accepted = true
-        sroot.wheelBy(wheel.angleDelta.y > 0 ? 0.05 : -0.05)
-      }
     }
   }
 }

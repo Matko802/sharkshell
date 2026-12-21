@@ -97,7 +97,7 @@ Item {
     TopbarVisualizer {
       id: rightVisualizer
       active: !root.rightOnly
-      visible: rightVisualizer.active && VisualizerState.topbar && rightVisualizer.hasAudio && !IdleManager.gaming && !LockState.locked && !rightVisualizer.mediaMenuOpen
+      visible: rightVisualizer.active && VisualizerState.topbar && rightVisualizer.hasAudio && !LockState.locked && !rightVisualizer.mediaMenuOpen
     }
     Tray {
       visible: !root.rightOnly
@@ -365,7 +365,7 @@ Item {
     readonly property int idleMs: 20000
     readonly property int silenceMs: 1500
     readonly property int hideMs: 400
-    readonly property bool visWanted: root.active && VisualizerState.topbar && VisualizerState.visualizerAvailable && !IdleManager.gaming && !LockState.locked && !root.mediaMenuOpen && (root.QsWindow?.window?.visible ?? true)
+    readonly property bool visWanted: root.active && VisualizerState.topbar && VisualizerState.visualizerAvailable && !LockState.locked && !root.mediaMenuOpen && (root.QsWindow?.window?.visible ?? true)
     readonly property bool mediaMenuOpen: ClockState.open && ClockState.tab === 2
 
     property bool hasAudio: false
