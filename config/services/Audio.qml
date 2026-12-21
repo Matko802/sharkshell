@@ -10,6 +10,10 @@ Scope {
 
   readonly property var sink: Pipewire.defaultAudioSink
   readonly property var source: Pipewire.defaultAudioSource
+  readonly property var streams: Pipewire.nodes.values.filter(n => n
+    && n.isStream
+    && n.properties
+    && (n.properties["media.class"] || "") === "Stream/Output/Audio")
 
   readonly property bool sinkReady: sink && sink.ready && sink.audio && sink.audio.volumes.length > 0
   readonly property bool sourceReady: source && source.ready && source.audio && source.audio.volumes.length > 0
@@ -124,7 +128,31 @@ Scope {
     Quickshell.execDetached(["wpctl", "set-default", String(id)])
   }
 
+  function streamName(node) {
+    if (!node)
+      return ""
+    const p = node.properties || {}
+    return String(p["application.name"] || p["media.name"] || node.description || node.name || "Application")
+  }
+
+  function setStreamVol(node, p) {
+    if (!node || !node.audio)
+      return
+    const v = Math.max(0, Math.min(1, p / 100))
+    const volumes = node.audio.volumes
+    if (volumes && volumes.length > 0)
+      node.audio.volumes = volumes.map(() => v)
+    else
+      node.audio.volume = v
+  }
+
+  function toggleStreamMute(node) {
+    if (!node || !node.audio)
+      return
+    node.audio.muted = !node.audio.muted
+  }
+
   PwObjectTracker {
-    objects: [root.sink, root.source].filter(o => o)
+    objects: [root.sink, root.source].concat(root.streams).filter(o => o)
   }
 }

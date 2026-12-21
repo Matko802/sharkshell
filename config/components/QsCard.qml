@@ -39,6 +39,7 @@ Rectangle {
   property bool active: true
   property bool swallowClicks: false
   property bool open: false
+  property bool volumeExpanded: false
   property bool surfaceBlur: true
   property bool editing: false
   property var tiles: [{ id: "wifi", span: 2 }, { id: "bluetooth", span: 1 }]
@@ -409,6 +410,7 @@ Rectangle {
       onActiveChanged: {
         if (active) {
           Network.expanded = false
+          card.volumeExpanded = false
           qs.pwFor = ""
           card.editing = false
           card.cancelTileDrag()
@@ -531,12 +533,145 @@ Rectangle {
         RoundIconButton {
           diameter: 30
           iconSize: 20
-          icon: "more-vert"
+          icon: "expand_more"
           fgColor: card.qsOn
+          rotation: card.volumeExpanded ? 180 : 0
           Layout.alignment: Qt.AlignVCenter
+          Behavior on rotation {
+            NumberAnimation {
+              duration: 200
+              easing.type: Easing.OutCubic
+            }
+          }
           onClicked: {
             card.activity()
-            SettingsState.openTab(1, Window.window)
+            card.volumeExpanded = !card.volumeExpanded
+          }
+        }
+      }
+
+      Item {
+        readonly property bool shown: card.volumeExpanded && !card.editing
+        Layout.fillWidth: true
+        Layout.preferredHeight: shown ? appVolumesCard.implicitHeight : 0
+        visible: shown || height > 0.5
+        clip: true
+
+        Behavior on Layout.preferredHeight {
+          NumberAnimation {
+            duration: 200
+            easing.type: Easing.OutCubic
+          }
+        }
+
+        Rectangle {
+          id: appVolumesCard
+          anchors.top: parent.top
+          anchors.left: parent.left
+          anchors.right: parent.right
+          implicitHeight: appVolumesInner.implicitHeight + 20
+          height: implicitHeight
+          radius: M3.shapeExtraLarge
+          color: card.qsTile
+          clip: true
+
+          ColumnLayout {
+            id: appVolumesInner
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 10
+            spacing: 8
+
+            Label {
+              text: "Application volume"
+              color: card.qsMuted
+              font.pixelSize: 11
+              font.weight: Font.DemiBold
+              Layout.fillWidth: true
+            }
+
+            Label {
+              visible: Audio.streams.length === 0
+              text: "No applications playing audio"
+              color: card.qsMuted
+              font.pixelSize: 11
+              Layout.fillWidth: true
+              horizontalAlignment: Text.AlignHCenter
+            }
+
+            Repeater {
+              model: Audio.streams
+              delegate: RowLayout {
+                id: appVolumeRow
+
+                required property var modelData
+                readonly property bool muted: !!(modelData.audio && modelData.audio.muted)
+                readonly property real level: (modelData.audio && modelData.audio.volumes && modelData.audio.volumes.length > 0)
+                  ? modelData.audio.volumes[0] : 0
+
+                Layout.fillWidth: true
+                Layout.preferredHeight: 42
+                spacing: 10
+
+                RoundIconButton {
+                  diameter: 34
+                  iconSize: 18
+                  icon: appVolumeRow.muted
+                    ? "audio-volume-muted"
+                    : (appVolumeRow.level <= 0.3 ? "audio-volume-low" : (appVolumeRow.level < 0.65 ? "audio-volume-medium" : "audio-volume-high"))
+                  bgColor: appVolumeRow.muted ? M3.errorContainer : M3.secondaryContainer
+                  fgColor: appVolumeRow.muted ? M3.errorContainerOn : M3.secondaryContainerOn
+                  Layout.alignment: Qt.AlignVCenter
+                  onClicked: {
+                    card.activity()
+                    Audio.toggleStreamMute(appVolumeRow.modelData)
+                  }
+                }
+
+                ColumnLayout {
+                  Layout.fillWidth: true
+                  Layout.alignment: Qt.AlignVCenter
+                  spacing: 0
+
+                  Label {
+                    text: Audio.streamName(appVolumeRow.modelData)
+                    color: appVolumeRow.muted ? card.qsMuted : card.qsOn
+                    font.pixelSize: 11
+                    font.weight: Font.Medium
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                  }
+
+                  CSlider {
+                    id: appVolSlider
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 28
+                    Layout.alignment: Qt.AlignVCenter
+                    value: appVolumeRow.level
+                    onUserSet: v => {
+                      card.activity()
+                      Audio.setStreamVol(appVolumeRow.modelData, v * 100)
+                    }
+                  }
+                }
+
+                Text {
+                  text: Math.max(0, Math.round(appVolSlider.shown * 100)) + "%"
+                  color: appVolumeRow.muted ? card.qsMuted : card.qsAccent
+                  font.family: card.qsFont
+                  font.pixelSize: M3.labelLarge
+                  font.weight: Font.Medium
+                  font.features: ({ "tnum": 1 })
+                  Layout.preferredWidth: 40
+                  Layout.minimumWidth: 40
+                  Layout.maximumWidth: 40
+                  horizontalAlignment: Text.AlignRight
+                  verticalAlignment: Text.AlignVCenter
+                  Layout.alignment: Qt.AlignVCenter
+                }
+              }
+            }
           }
         }
       }
@@ -583,6 +718,12 @@ Rectangle {
           Layout.maximumWidth: 40
           horizontalAlignment: Text.AlignRight
           verticalAlignment: Text.AlignVCenter
+        }
+
+        Item {
+          Layout.preferredWidth: 30
+          Layout.preferredHeight: 30
+          Layout.alignment: Qt.AlignVCenter
         }
       }
 
@@ -1506,7 +1647,7 @@ Rectangle {
 
     implicitHeight: slotSize
     implicitWidth: wide ? slotSize * 2 + card.tileGap : slotSize
-    radius: Math.min(width, height) / 2
+    radius: Math.min(M3.shapeFull, Math.min(width, height) / 2)
     color: checked ? accent : tileColor
     opacity: dragging ? 0.92 : (interactive ? 1 : 0.5)
     scale: dragging ? 1.04 : ((bodyLayer.pressed || (wide && circleLayer.pressed)) ? 0.97 : 1)
@@ -1549,7 +1690,7 @@ Rectangle {
       y: (tb.height - height) / 2
       width: circleSize
       height: circleSize
-      radius: width / 2
+      radius: Math.min(M3.shapeFull, width / 2)
       color: tb.checked
         ? tb.accentForeground
         : Qt.rgba(tb.tileForeground.r, tb.tileForeground.g, tb.tileForeground.b, 0.12)
