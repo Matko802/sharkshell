@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Shapes
 import qs.utils
 
 Item {
@@ -12,7 +13,11 @@ Item {
   implicitHeight: size
 
   property string glyph: Material.resolve(root.name)
-  onNameChanged: root.glyph = Material.resolve(root.name)
+  property string glyphPath: Material.path(root.name)
+  onNameChanged: {
+    root.glyph = Material.resolve(root.name)
+    root.glyphPath = Material.path(root.name)
+  }
   readonly property bool useMaterialOutlined: Material.isOutlined(root.name)
 
   TextMetrics {
@@ -24,6 +29,7 @@ Item {
   Text {
     id: glyphText
 
+    visible: root.glyphPath === ""
     width: glyphMetrics.advanceWidth
     height: root.height
 
@@ -37,5 +43,23 @@ Item {
     verticalAlignment: Text.AlignVCenter
 
     x: (root.width - glyphMetrics.tightBoundingRect.width) / 2 - glyphMetrics.tightBoundingRect.x
+  }
+
+  Shape {
+    visible: root.glyphPath !== ""
+    anchors.centerIn: parent
+    width: 24
+    height: 24
+    scale: root.size / 24
+    preferredRendererType: Shape.CurveRenderer
+
+    ShapePath {
+      fillColor: root.color
+      strokeColor: "transparent"
+      strokeWidth: 0
+      PathSvg {
+        path: root.glyphPath
+      }
+    }
   }
 }

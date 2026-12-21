@@ -141,11 +141,21 @@ Singleton {
     "new-releases": true
   })
 
+  readonly property var symbolPaths: ({
+    "remove": "M6 13q-0.425 0 -0.713 -0.287T5 12q0 -0.425 0.287 -0.713T6 11h12q0.425 0 0.713 0.287T19 12q0 0.425 -0.287 0.713T18 13H6Z",
+    "collapse_content": "M9 15H6q-0.425 0 -0.713 -0.287T5 14q0 -0.425 0.287 -0.713T6 13h4q0.425 0 0.713 0.287T11 14v4q0 0.425 -0.287 0.713T10 19q-0.425 0 -0.713 -0.287T9 18v-3Zm6 -6h3q0.425 0 0.713 0.287T19 10q0 0.425 -0.287 0.713T18 11H14q-0.425 0 -0.713 -0.287T13 10v-4q0 -0.425 0.287 -0.713T14 5q0.425 0 0.713 0.287T15 6v3Z",
+    "expand_content": "M7 17h3q0.425 0 0.713 0.287T11 18q0 0.425 -0.287 0.713T10 19H6q-0.425 0 -0.713 -0.287T5 18v-4q0 -0.425 0.287 -0.713T6 13q0.425 0 0.713 0.287T7 14v3Zm10 -10H14q-0.425 0 -0.713 -0.287T13 6q0 -0.425 0.287 -0.713T14 5h4q0.425 0 0.713 0.287T19 6v4q0 0.425 -0.287 0.713T18 11q-0.425 0 -0.713 -0.287T17 10v-3Z"
+  })
+
   function resolve(name) {
     const cp = root.codepoints[String(name)]
     if (cp)
       return String.fromCodePoint(cp)
     return ""
+  }
+
+  function path(name) {
+    return root.symbolPaths[String(name)] || ""
   }
 
   function isOutlined(name) {

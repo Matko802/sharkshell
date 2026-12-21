@@ -55,8 +55,8 @@ Scope {
       },
       quickSettings: {
         tiles: [
-          { id: "wifi", span: 2 },
-          { id: "bluetooth", span: 1 }
+          { id: "wifi", span: 2, slot: 0 },
+          { id: "bluetooth", span: 1, slot: 2 }
         ]
       },
       desktop: {

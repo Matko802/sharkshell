@@ -32,8 +32,10 @@ Rectangle {
     "stayAwake"
   ]
   readonly property var allTileIds: ["wifi", ...card.optionalTileIds]
+  readonly property int tileColumns: 4
   readonly property real tileGap: 10
-  readonly property real tileSlotSize: Math.max(0, (flick.width - 3 * card.tileGap) / 4)
+  readonly property real tileSlotSize: Math.max(0, (flick.width - (card.tileColumns - 1) * card.tileGap) / card.tileColumns)
+  readonly property real tileStep: card.tileSlotSize + card.tileGap
   readonly property var unusedTileIds: {
     const added = card.tiles.map(t => t.id)
     return card.allTileIds.filter(id => added.indexOf(id) < 0)
@@ -46,15 +48,50 @@ Rectangle {
   property bool volumeExpanded: false
   property bool surfaceBlur: true
   property bool editing: false
-  property var tiles: [{ id: "wifi", span: 2 }, { id: "bluetooth", span: 1 }]
+  property var tiles: [{ id: "wifi", span: 2, slot: 0 }, { id: "bluetooth", span: 1, slot: 2 }]
   property real restY: 0
   property string dragTileId: ""
-  property int dragFromIndex: -1
-  property int dragTargetIndex: -1
+  property int dragTargetSlot: -1
   property real dragStartX: 0
   property real dragStartY: 0
   property real dragPointerX: 0
   property real dragPointerY: 0
+  readonly property int gridRows: {
+    let maxRow = -1
+    for (let i = 0; i < card.tiles.length; i++) {
+      const slots = card.tileSlots(card.tiles[i])
+      for (let j = 0; j < slots.length; j++) {
+        const row = Math.floor(slots[j] / card.tileColumns)
+        if (row > maxRow)
+          maxRow = row
+      }
+    }
+    let rows = maxRow + 1
+    if (card.editing)
+      rows += 1
+    if (card.dragTileId !== "" && card.dragTargetSlot >= 0) {
+      const targetRow = Math.floor(card.dragTargetSlot / card.tileColumns) + 1
+      if (targetRow > rows)
+        rows = targetRow
+    }
+    return Math.max(1, rows)
+  }
+  readonly property real gridHeight: card.gridRows * card.tileSlotSize + (card.gridRows - 1) * card.tileGap
+  readonly property var emptySlots: {
+    const occupied = {}
+    for (let i = 0; i < card.tiles.length; i++) {
+      const slots = card.tileSlots(card.tiles[i])
+      for (let j = 0; j < slots.length; j++)
+        occupied[slots[j]] = true
+    }
+    const out = []
+    const total = card.gridRows * card.tileColumns
+    for (let slot = 0; slot < total; slot++) {
+      if (!occupied[slot])
+        out.push(slot)
+    }
+    return out
+  }
   readonly property real contentHeight: qs.implicitHeight
   readonly property bool shown: card.offsetScale < 1
   property real offsetScale: card.open ? 0 : 1
@@ -216,21 +253,102 @@ Rectangle {
       IdleManager.stayAwake = !IdleManager.stayAwake
   }
 
+  function tileSlotCol(slot) {
+    const n = parseInt(slot, 10)
+    if (!(n >= 0))
+      return 0
+    return n % card.tileColumns
+  }
+
+  function tileSlotRow(slot) {
+    const n = parseInt(slot, 10)
+    if (!(n >= 0))
+      return 0
+    return Math.floor(n / card.tileColumns)
+  }
+
+  function tileSlots(tile) {
+    if (!tile)
+      return []
+    const slot = parseInt(tile.slot, 10)
+    if (!(slot >= 0))
+      return []
+    const span = parseInt(tile.span, 10) === 2 ? 2 : 1
+    if (span === 2 && slot % card.tileColumns > card.tileColumns - 2)
+      return []
+    return span === 2 ? [slot, slot + 1] : [slot]
+  }
+
+  function tileTaken(tiles, excludeId) {
+    const taken = {}
+    if (!Array.isArray(tiles))
+      return taken
+    for (let i = 0; i < tiles.length; i++) {
+      const tile = tiles[i]
+      if (!tile || tile.id === excludeId)
+        continue
+      const slots = card.tileSlots(tile)
+      for (let j = 0; j < slots.length; j++)
+        taken[slots[j]] = true
+    }
+    return taken
+  }
+
+  function tileFitsAt(tile, slot, taken) {
+    if (!tile || !(slot >= 0))
+      return false
+    const span = parseInt(tile.span, 10) === 2 ? 2 : 1
+    if (span === 2 && slot % card.tileColumns > card.tileColumns - 2)
+      return false
+    if (taken[slot])
+      return false
+    if (span === 2 && taken[slot + 1])
+      return false
+    return true
+  }
+
+  function findFreeSlot(tile, taken, startSlot) {
+    const span = parseInt(tile.span, 10) === 2 ? 2 : 1
+    let slot = Math.max(0, parseInt(startSlot, 10) || 0)
+    for (;;) {
+      if (!(span === 2 && slot % card.tileColumns > card.tileColumns - 2) && card.tileFitsAt(tile, slot, taken))
+        return slot
+      slot += 1
+    }
+  }
+
   function sanitizeTiles(arr) {
     const out = []
     const valid = card.allTileIds
-    if (Array.isArray(arr)) {
-      for (let i = 0; i < arr.length; i++) {
-        const item = arr[i]
-        if (!item || typeof item !== "object")
-          continue
-        const id = String(item.id || "")
-        if (valid.indexOf(id) < 0 || out.some(t => t.id === id))
-          continue
-        out.push({ id: id, span: parseInt(item.span, 10) === 2 ? 2 : 1 })
-      }
+    if (!Array.isArray(arr))
+      return out
+    for (let i = 0; i < arr.length; i++) {
+      const item = arr[i]
+      if (!item || typeof item !== "object")
+        continue
+      const id = String(item.id || "")
+      if (valid.indexOf(id) < 0 || out.some(t => t.id === id))
+        continue
+      out.push({
+        id: id,
+        span: parseInt(item.span, 10) === 2 ? 2 : 1,
+        slot: parseInt(item.slot, 10)
+      })
     }
-    return out
+    const placed = []
+    const taken = {}
+    for (let i = 0; i < out.length; i++) {
+      const tile = out[i]
+      let slot = tile.slot
+      if (!(slot >= 0) || !card.tileFitsAt(tile, slot, taken))
+        slot = card.findFreeSlot(tile, taken, 0)
+      tile.slot = slot
+      const slots = card.tileSlots(tile)
+      for (let j = 0; j < slots.length; j++)
+        taken[slots[j]] = true
+      placed.push(tile)
+    }
+    return placed
   }
 
   function loadTiles() {
@@ -250,7 +368,16 @@ Rectangle {
   function addTile(id) {
     if (card.allTileIds.indexOf(id) < 0 || card.isTileAdded(id))
       return
-    card.tiles = [...card.tiles, { id: id, span: 1 }]
+    const taken = card.tileTaken(card.tiles)
+    let start = 0
+    for (const key in taken) {
+      const n = parseInt(key, 10)
+      if (n >= start)
+        start = n + 1
+    }
+    const tile = { id: id, span: 1, slot: 0 }
+    tile.slot = card.findFreeSlot(tile, taken, start)
+    card.tiles = [...card.tiles, tile]
     card.saveTiles()
   }
 
@@ -263,21 +390,56 @@ Rectangle {
   }
 
   function setTileSpan(id, span) {
-    if (card.tileIndex(id) < 0)
+    const i = card.tileIndex(id)
+    if (i < 0)
       return
+    const tile = card.tiles[i]
     const value = span === 2 ? 2 : 1
-    card.tiles = card.tiles.map(t => t.id === id ? { id: t.id, span: value } : t)
+    if ((parseInt(tile.span, 10) === 2 ? 2 : 1) === value)
+      return
+    const next = { id: tile.id, span: value, slot: tile.slot }
+    const taken = card.tileTaken(card.tiles, id)
+    let slot = tile.slot
+    if (!card.tileFitsAt(next, slot, taken)) {
+      if (value === 2 && slot % card.tileColumns > 0)
+        slot = slot - 1
+      if (!card.tileFitsAt(next, slot, taken))
+        slot = card.findFreeSlot(next, taken, 0)
+    }
+    next.slot = slot
+    card.tiles = card.tiles.map(t => t.id === id ? next : t)
     card.saveTiles()
   }
 
-  function moveTileTo(id, target) {
+  function moveTileTo(id, targetSlot) {
     const i = card.tileIndex(id)
-    if (i < 0 || target < 0 || target >= card.tiles.length || i === target)
+    if (i < 0 || !(targetSlot >= 0))
       return
-    const next = [...card.tiles]
-    const item = next.splice(i, 1)[0]
-    next.splice(target, 0, item)
-    card.tiles = next
+    const tiles = card.tiles
+    const tile = tiles[i]
+    if (parseInt(tile.slot, 10) === targetSlot)
+      return
+    const taken = card.tileTaken(tiles, id)
+    if (card.tileFitsAt(tile, targetSlot, taken)) {
+      card.tiles = tiles.map(t => t.id === id ? { id: t.id, span: t.span, slot: targetSlot } : t)
+      card.saveTiles()
+      return
+    }
+    const other = tiles.find(t => t.id !== id && card.tileSlots(t).indexOf(targetSlot) >= 0)
+    if (!other)
+      return
+    const otherTaken = card.tileTaken(tiles.filter(t => t.id !== id && t.id !== other.id))
+    const moved = { id: tile.id, span: tile.span, slot: other.slot }
+    const swapped = { id: other.id, span: other.span, slot: tile.slot }
+    if (!card.tileFitsAt(moved, other.slot, otherTaken) || !card.tileFitsAt(swapped, tile.slot, otherTaken))
+      return
+    card.tiles = tiles.map(t => {
+      if (t.id === id)
+        return moved
+      if (t.id === other.id)
+        return swapped
+      return t
+    })
     card.saveTiles()
   }
 
@@ -285,9 +447,9 @@ Rectangle {
     const i = card.tileIndex(id)
     if (i < 0)
       return
+    const slot = parseInt(card.tiles[i].slot, 10)
     card.dragTileId = id
-    card.dragFromIndex = i
-    card.dragTargetIndex = i
+    card.dragTargetSlot = slot >= 0 ? slot : 0
     card.dragStartX = x
     card.dragStartY = y
     card.dragPointerX = x
@@ -297,36 +459,32 @@ Rectangle {
   function updateTileDrag(x, y) {
     if (card.dragTileId === "")
       return
+    const i = card.tileIndex(card.dragTileId)
+    if (i < 0)
+      return
     card.dragPointerX = x
     card.dragPointerY = y
-    card.dragTargetIndex = card.tileIndexAt(x, y)
+    card.dragTargetSlot = card.tileDragTargetSlot(card.tiles[i], x - card.dragStartX, y - card.dragStartY)
   }
 
-  function tileIndexAt(x, y) {
-    let best = card.tileIndex(card.dragTileId)
-    let bestDist = Infinity
-    const kids = tileGrid.children
-    for (let i = 0; i < kids.length; i++) {
-      const k = kids[i]
-      if (!k || typeof k.tileId !== "string" || k.tileId === "" || !k.visible)
-        continue
-      if (x >= k.x && x <= k.x + k.width && y >= k.y && y <= k.y + k.height)
-        return card.tileIndex(k.tileId)
-      const cx = k.x + k.width / 2
-      const cy = k.y + k.height / 2
-      const d = (x - cx) * (x - cx) + (y - cy) * (y - cy)
-      if (d < bestDist) {
-        bestDist = d
-        best = card.tileIndex(k.tileId)
-      }
-    }
-    return best
+  function tileDragTargetSlot(tile, dx, dy) {
+    if (!tile)
+      return -1
+    const span = parseInt(tile.span, 10) === 2 ? 2 : 1
+    const step = card.tileSlotSize + card.tileGap
+    const origin = parseInt(tile.slot, 10)
+    if (!(step > 0) || !(origin >= 0))
+      return origin >= 0 ? origin : -1
+    const originCol = origin % card.tileColumns
+    const originRow = Math.floor(origin / card.tileColumns)
+    const col = Math.max(0, Math.min(card.tileColumns - span, Math.round((originCol * step + dx) / step)))
+    const row = Math.max(0, Math.round((originRow * step + dy) / step))
+    return row * card.tileColumns + col
   }
 
   function cancelTileDrag() {
     card.dragTileId = ""
-    card.dragFromIndex = -1
-    card.dragTargetIndex = -1
+    card.dragTargetSlot = -1
     card.dragStartX = 0
     card.dragStartY = 0
     card.dragPointerX = 0
@@ -337,7 +495,7 @@ Rectangle {
     if (card.dragTileId === "")
       return
     const id = card.dragTileId
-    const target = card.dragTargetIndex
+    const target = card.dragTargetSlot
     card.cancelTileDrag()
     if (target >= 0)
       card.moveTileTo(id, target)
@@ -786,13 +944,30 @@ Rectangle {
         }
       }
 
-      GridLayout {
+      Item {
         id: tileGrid
         visible: card.tiles.length > 0 && (card.editing || card.tiles.some(t => t.id !== "wifi" || Network.wifiPresent || Network.ethDevices.length > 0))
         Layout.fillWidth: true
-        columns: 4
-        columnSpacing: card.tileGap
-        rowSpacing: card.tileGap
+        Layout.preferredHeight: card.gridHeight
+        Layout.minimumHeight: card.gridHeight
+        Layout.maximumHeight: card.gridHeight
+
+        Repeater {
+          model: card.editing ? card.emptySlots : []
+          delegate: Rectangle {
+            required property int modelData
+
+            x: card.tileSlotCol(modelData) * card.tileStep
+            y: card.tileSlotRow(modelData) * card.tileStep
+            width: card.tileSlotSize
+            height: card.tileSlotSize
+            radius: Math.min(M3.shapeFull, width / 2)
+            color: "transparent"
+            border.width: 1
+            border.color: M3.borderInactive
+            opacity: 0.55
+          }
+        }
 
         Repeater {
           model: card.tiles
@@ -802,6 +977,10 @@ Rectangle {
             readonly property bool wideTile: modelData.span === 2
             readonly property real tileWidth: wideTile ? card.tileSlotSize * 2 + card.tileGap : card.tileSlotSize
 
+            x: card.tileSlotCol(modelData.slot) * card.tileStep
+            y: card.tileSlotRow(modelData.slot) * card.tileStep
+            width: tileWidth
+            height: card.tileSlotSize
             visible: card.editing || !networkTile || Network.wifiPresent || Network.ethDevices.length > 0
             wide: wideTile
             slotSize: card.tileSlotSize
@@ -810,13 +989,6 @@ Rectangle {
             dragging: card.dragTileId !== "" && card.dragTileId === modelData.id
             dragOffsetX: dragging ? card.dragPointerX - card.dragStartX : 0
             dragOffsetY: dragging ? card.dragPointerY - card.dragStartY : 0
-            Layout.columnSpan: wideTile ? 2 : 1
-            Layout.preferredWidth: tileWidth
-            Layout.minimumWidth: tileWidth
-            Layout.maximumWidth: tileWidth
-            Layout.preferredHeight: card.tileSlotSize
-            Layout.minimumHeight: card.tileSlotSize
-            Layout.maximumHeight: card.tileSlotSize
             icon: card.tileIcon(modelData.id)
             label: card.tileLabel(modelData.id)
             checked: card.tileChecked(modelData.id)
@@ -861,7 +1033,7 @@ Rectangle {
         id: unusedGrid
         visible: card.editing && card.unusedTileIds.length > 0
         Layout.fillWidth: true
-        columns: 4
+        columns: card.tileColumns
         columnSpacing: card.tileGap
         rowSpacing: card.tileGap
 
@@ -1648,7 +1820,7 @@ Rectangle {
       fgColor: M3.secondaryContainerOn
       anchors.left: parent.left
       anchors.top: parent.top
-      anchors.margins: 3
+      anchors.margins: 0
       z: 30
       onClicked: tb.removeClicked()
     }
@@ -1658,12 +1830,12 @@ Rectangle {
       enabled: visible
       diameter: 22
       iconSize: 13
-      icon: "zoom_out_map"
+      icon: tb.wide ? "collapse_content" : "expand_content"
       bgColor: M3.secondaryContainer
       fgColor: M3.secondaryContainerOn
       anchors.right: parent.right
       anchors.bottom: parent.bottom
-      anchors.margins: 3
+      anchors.margins: 0
       z: 30
       onClicked: tb.resizeClicked()
     }
