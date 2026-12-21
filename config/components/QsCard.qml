@@ -33,6 +33,7 @@ Rectangle {
   ]
   readonly property string tilesPath: Quickshell.env("HOME") + "/.cache/sharkshell/qs-tiles.json"
   readonly property real tileSlotSize: Math.max(0, (flick.width - 24) / 4 * 0.9)
+  readonly property real tileGap: Math.max(0, (flick.width - 4 * card.tileSlotSize) / 3)
   readonly property bool hasAvailableTiles: card.optionalTileIds.some(id => !card.isTileAdded(id))
 
   property bool active: true
@@ -635,13 +636,9 @@ Rectangle {
       GridLayout {
         id: tileGrid
         visible: card.editing || Network.wifiPresent || Network.ethDevices.length > 0 || card.tiles.length > 0
-        readonly property real gridWidth: 4 * card.tileSlotSize + 24
-        Layout.alignment: Qt.AlignHCenter
-        Layout.preferredWidth: gridWidth
-        Layout.minimumWidth: gridWidth
-        Layout.maximumWidth: gridWidth
+        Layout.fillWidth: true
         columns: 4
-        columnSpacing: 8
+        columnSpacing: card.tileGap
         rowSpacing: 8
 
         Repeater {
@@ -650,7 +647,7 @@ Rectangle {
             required property var modelData
             readonly property bool networkTile: modelData.id === "wifi"
             readonly property bool wideTile: networkTile || modelData.span === 2
-            readonly property real tileWidth: wideTile ? card.tileSlotSize * 2 + 8 : card.tileSlotSize
+            readonly property real tileWidth: wideTile ? card.tileSlotSize * 2 + card.tileGap : card.tileSlotSize
 
             visible: !networkTile || Network.wifiPresent || Network.ethDevices.length > 0
             wide: wideTile
@@ -1508,7 +1505,7 @@ Rectangle {
     signal bodyClicked()
 
     implicitHeight: slotSize
-    implicitWidth: wide ? slotSize * 2 + 8 : slotSize
+    implicitWidth: wide ? slotSize * 2 + card.tileGap : slotSize
     radius: Math.min(width, height) / 2
     color: checked ? accent : tileColor
     opacity: dragging ? 0.92 : (interactive ? 1 : 0.5)
