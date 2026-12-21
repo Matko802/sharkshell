@@ -416,7 +416,7 @@ Scope {
             anchors.topMargin: Pixel.snap(6, Window.window ? Window.window.devicePixelRatio : 1)
             anchors.rightMargin: Pixel.snap(8, Window.window ? Window.window.devicePixelRatio : 1)
             width: Pixel.snap(356, Window.window ? Window.window.devicePixelRatio : 1)
-            height: Pixel.snap(Math.min(lockMenu.contentHeight + 28, 500), Window.window ? Window.window.devicePixelRatio : 1)
+            height: Pixel.snap(Math.min(lockMenu.contentHeight + 32, 500), Window.window ? Window.window.devicePixelRatio : 1)
             visible: lockMenu.shown
             active: surf.menuOpen && surf.contentShown
             open: surf.menuOpen && surf.contentShown

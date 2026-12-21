@@ -59,6 +59,11 @@ Singleton {
     id: outlinedLoader
     source: "../fonts/material-icons-outlined.otf"
   }
+  FontLoader {
+    id: googleLoader
+    source: "../fonts/GoogleSansFlex.ttf"
+  }
   readonly property string materialFontFamily: materialLoader.name || "Material Icons"
   readonly property string outlinedFontFamily: outlinedLoader.name || "Material Icons Outlined"
+  readonly property string googleFontFamily: googleLoader.name || "Google Sans Flex"
 }

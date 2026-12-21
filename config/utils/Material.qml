@@ -55,6 +55,7 @@ Singleton {
     "audio-volume-high": 0xE050,
     "mic": 0xE029,
     "music": 0xE063,
+    "music-note": 0xE405,
     "mic-muted": 0xE02B,
     "wifi-none": 0xE4CA,
     "wifi-weak": 0xE4CA,
@@ -63,6 +64,19 @@ Singleton {
     "wifi-excellent": 0xE63E,
     "wifi-off": 0xE648,
     "wifi-lock": 0xE899,
+    "bluetooth": 0xE1A7,
+    "bluetooth-off": 0xE1A9,
+    "cast": 0xE307,
+    "do-not-disturb-on": 0xE644,
+    "airplane": 0xE195,
+    "screen-rotation": 0xE1C1,
+    "add-box": 0xE146,
+    "alarm": 0xE855,
+    "my-location": 0xE55C,
+    "new-releases": 0xE031,
+    "edit": 0xE3C9,
+    "expand-more": 0xE5CF,
+    "more-vert": 0xE5D4,
     "network-wired": 0xE8BE,
     "trash": 0xE872,
     "clear_all": 0xE0B8,
@@ -108,7 +122,7 @@ Singleton {
     "keep": 0xF10D,
     "pin-drop": 0xE55E,
     "brightness": 0xE812,
-    "brightness-high": 0xE1E6,
+    "brightness-high": 0xE1AC,
     "brightness-low": 0xE1C6,
     "info": 0xE88E,
     "close": 0xE5CD,
@@ -120,7 +134,8 @@ Singleton {
   })
 
   readonly property var outlined: ({
-    "coffee-off": true
+    "coffee-off": true,
+    "new-releases": true
   })
 
   function resolve(name) {
