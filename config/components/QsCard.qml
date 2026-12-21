@@ -17,7 +17,7 @@ Rectangle {
   readonly property color qsMuted: M3.surfaceVariantOn
   readonly property color qsError: M3.error
   readonly property color qsTrack: M3.secondaryContainer
-  readonly property string qsFont: Theme.googleFontFamily
+  readonly property string qsFont: Theme.fontFamily
 
   property bool active: true
   property bool swallowClicks: false
@@ -740,7 +740,7 @@ Rectangle {
   component Label: Text {
     renderType: Text.NativeRendering
     textFormat: Text.PlainText
-    font.family: Theme.googleFontFamily
+    font.family: Theme.fontFamily
     color: M3.surfaceOn
     verticalAlignment: Text.AlignVCenter
 
