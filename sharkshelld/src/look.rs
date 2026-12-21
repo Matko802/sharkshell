@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use crate::colors::{
     get_colours_for_wall, scheme_from_seed, seed_hex_for_cached_image, SCHEME_CACHE_VERSION,
 };
-use crate::cover::{extract as extract_cover, palette_from_seed, CoverPalette};
+use crate::cover::{extract_with_palette as extract_cover, palette_from_seed, CoverPalette};
 use crate::{cache_dir, home, niri_socket, Ctx};
 
 const BLUR_DEF: f64 = 16.0;
@@ -350,9 +350,17 @@ struct CoverGenResult {
     ratio: f64,
 }
 
-fn spawn_cover_generation(tx: mpsc::Sender<CoverGenResult>, art: String, flavour: String) {
+fn spawn_cover_generation(
+    tx: mpsc::Sender<CoverGenResult>,
+    palette_tx: mpsc::Sender<(String, CoverPalette)>,
+    art: String,
+    flavour: String,
+) {
     thread::spawn(move || {
-        let extracted = extract_cover(&art);
+        let art_for_palette = art.clone();
+        let extracted = extract_cover(&art, |palette| {
+            let _ = palette_tx.send((art_for_palette.clone(), palette.clone()));
+        });
         let palette = extracted.as_ref().map(|cover| cover.palette.clone());
         let liquid_path = extracted
             .as_ref()
@@ -1729,6 +1737,7 @@ fn set_cover_art(
     state: &mut LookState,
     art: String,
     cover_tx: &mpsc::Sender<CoverGenResult>,
+    palette_tx: &mpsc::Sender<(String, CoverPalette)>,
     gen_tx: &mpsc::Sender<GenResult>,
 ) -> bool {
     let art = art.trim().to_string();
@@ -1768,7 +1777,12 @@ fn set_cover_art(
     }
     state.cover_generating = true;
     state.cover_gen_art = art.clone();
-    spawn_cover_generation(cover_tx.clone(), art, state.flavour.clone());
+    spawn_cover_generation(
+        cover_tx.clone(),
+        palette_tx.clone(),
+        art,
+        state.flavour.clone(),
+    );
     true
 }
 
@@ -1776,6 +1790,7 @@ fn set_cover_follow(
     state: &mut LookState,
     enabled: bool,
     cover_tx: &mpsc::Sender<CoverGenResult>,
+    palette_tx: &mpsc::Sender<(String, CoverPalette)>,
     gen_tx: &mpsc::Sender<GenResult>,
 ) -> bool {
     if state.cover_follow == enabled {
@@ -1804,6 +1819,7 @@ fn set_cover_follow(
         state.cover_gen_art = state.cover_art.clone();
         spawn_cover_generation(
             cover_tx.clone(),
+            palette_tx.clone(),
             state.cover_art.clone(),
             state.flavour.clone(),
         );
@@ -1860,6 +1876,7 @@ fn watch_inputs(
     state: &mut LookState,
     tx: &mpsc::Sender<GenResult>,
     cover_tx: &mpsc::Sender<CoverGenResult>,
+    palette_tx: &mpsc::Sender<(String, CoverPalette)>,
 ) -> bool {
     let cache = sharkshell_cache();
     let mut dirty = false;
@@ -1930,7 +1947,7 @@ fn watch_inputs(
         if text != state.watch_follow {
             state.watch_follow = text.clone();
             let enabled = matches!(text.as_str(), "1" | "true" | "on");
-            if set_cover_follow(state, enabled, cover_tx, tx) {
+            if set_cover_follow(state, enabled, cover_tx, palette_tx, tx) {
                 dirty = true;
             }
         }
@@ -2030,6 +2047,7 @@ fn apply_outputs(ctx: &Ctx, state: &mut LookState) {
 pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
     let (gen_tx, gen_rx) = mpsc::channel::<GenResult>();
     let (cover_tx, cover_rx) = mpsc::channel::<CoverGenResult>();
+    let (palette_tx, palette_rx) = mpsc::channel::<(String, CoverPalette)>();
     let mut state = LookState::load();
     let _ = write_file(
         &sharkshell_cache().join("dynamic-theme-dark"),
@@ -2142,7 +2160,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
-                        if set_cover_art(&mut state, art, &cover_tx, &gen_tx) {
+                        if set_cover_art(&mut state, art, &cover_tx, &palette_tx, &gen_tx) {
                             changed = true;
                         }
                     }
@@ -2347,6 +2365,14 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
             }
         }
 
+        while let Ok((art, palette)) = palette_rx.try_recv() {
+            if !state.cover_follow || art != state.cover_art || art != state.cover_gen_art {
+                continue;
+            }
+            state.cover_palette = Some(palette);
+            refresh_rgb_palette(&mut state);
+        }
+
         while let Ok(result) = cover_rx.try_recv() {
             if !state.cover_follow
                 || result.art != state.cover_art
@@ -2383,7 +2409,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
         let now = Instant::now();
         if now >= state.next_watch {
             state.next_watch = now + Duration::from_millis(400);
-            if watch_inputs(&mut state, &gen_tx, &cover_tx) {
+            if watch_inputs(&mut state, &gen_tx, &cover_tx, &palette_tx) {
                 publish = true;
             }
         }
@@ -2410,6 +2436,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                     state.cover_gen_art = state.cover_art.clone();
                     spawn_cover_generation(
                         cover_tx.clone(),
+                        palette_tx.clone(),
                         state.cover_art.clone(),
                         state.flavour.clone(),
                     );

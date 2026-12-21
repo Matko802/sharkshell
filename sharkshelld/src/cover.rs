@@ -411,7 +411,7 @@ fn write_liquid_texture(bytes: &[u8], img: &image::RgbaImage) -> Option<(String,
     Some((path.to_string_lossy().to_string(), image_ratio(img)))
 }
 
-pub fn extract(url: &str) -> Option<CoverExtract> {
+pub fn extract_with_palette<F: FnOnce(&CoverPalette)>(url: &str, on_palette: F) -> Option<CoverExtract> {
     let path = resolve_art(url)?;
     let bytes = fs::read(&path).ok()?;
     let hash = content_hash(&bytes);
@@ -422,6 +422,7 @@ pub fn extract(url: &str) -> Option<CoverExtract> {
     if let Some((palette, ratio)) = cached {
         if let Some(liquid) = liquid_cache_path(hash) {
             if liquid.exists() {
+                on_palette(&palette);
                 return Some(CoverExtract {
                     palette,
                     liquid_path: Some(liquid.to_string_lossy().to_string()),
@@ -440,6 +441,7 @@ pub fn extract(url: &str) -> Option<CoverExtract> {
         }
     };
     let palette = palette_from_image(&img);
+    on_palette(&palette);
     let liquid = write_liquid_texture(&bytes, &img);
     let ratio = liquid
         .as_ref()
@@ -457,6 +459,10 @@ pub fn extract(url: &str) -> Option<CoverExtract> {
         liquid_path,
         ratio,
     })
+}
+
+pub fn extract(url: &str) -> Option<CoverExtract> {
+    extract_with_palette(url, |_| {})
 }
 
 #[cfg(test)]
