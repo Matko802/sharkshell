@@ -1,8 +1,10 @@
 import QtQuick
 import QtQuick.Window
 import Quickshell
+import Quickshell.Io
 import QtQuick.Layouts
 import Quickshell.Bluetooth
+import qs.daemons
 import qs.services
 import qs.utils
 
@@ -18,11 +20,25 @@ Rectangle {
   readonly property color qsError: M3.error
   readonly property color qsTrack: M3.secondaryContainer
   readonly property string qsFont: Theme.fontFamily
+  readonly property var optionalTileIds: [
+    "bluetooth",
+    "performance",
+    "dnd",
+    "darkMode",
+    "staticRgb",
+    "transparency",
+    "pauseWallpaper",
+    "visualizer",
+    "stayAwake"
+  ]
+  readonly property string tilesPath: Quickshell.env("HOME") + "/.cache/sharkshell/qs-tiles.json"
 
   property bool active: true
   property bool swallowClicks: false
   property bool open: false
   property bool surfaceBlur: true
+  property bool editing: false
+  property var tiles: [{ id: "bluetooth", span: 1 }]
   property real restY: 0
   readonly property real contentHeight: qs.implicitHeight
   readonly property bool shown: card.offsetScale < 1
@@ -32,6 +48,187 @@ Rectangle {
   }
 
   signal activity()
+
+  function anyEthernetConnected() {
+    for (let i = 0; i < Network.ethDevices.length; i++) {
+      if (Network.ethChecked(Network.ethDevices[i].name))
+        return true
+    }
+    return false
+  }
+
+  function tileLabel(id) {
+    if (id === "bluetooth")
+      return "Bluetooth"
+    if (id === "performance")
+      return "Performance"
+    if (id === "dnd")
+      return "Do Not Disturb"
+    if (id === "darkMode")
+      return "Dark Mode"
+    if (id === "staticRgb")
+      return "Static Colors"
+    if (id === "transparency")
+      return "Transparency"
+    if (id === "pauseWallpaper")
+      return "Pause Wallpaper"
+    if (id === "visualizer")
+      return "Visualizer"
+    if (id === "stayAwake")
+      return "Stay Awake"
+    return id
+  }
+
+  function tileIcon(id) {
+    if (id === "bluetooth")
+      return qs.bluetoothOn ? "bluetooth" : "bluetooth-off"
+    if (id === "performance")
+      return PerfMode.mode === "performance" ? "cpu" : (PerfMode.mode === "power-saver" ? "hibernate" : "tune")
+    if (id === "dnd")
+      return "do-not-disturb-on"
+    if (id === "darkMode")
+      return DynamicTheme.darkMode ? "dark-mode" : "light-mode"
+    if (id === "staticRgb")
+      return "brightness"
+    if (id === "transparency")
+      return "opacity"
+    if (id === "pauseWallpaper")
+      return WallpaperState.pauseMode === "off" ? "player-play" : "player-pause"
+    if (id === "visualizer")
+      return "equalizer"
+    if (id === "stayAwake")
+      return IdleManager.stayAwake ? "coffee" : "coffee-off"
+    return "settings"
+  }
+
+  function tileChecked(id) {
+    if (id === "bluetooth")
+      return qs.bluetoothOn
+    if (id === "performance")
+      return PerfMode.mode === "performance"
+    if (id === "dnd")
+      return NotificationServer.dnd
+    if (id === "darkMode")
+      return DynamicTheme.darkMode
+    if (id === "staticRgb")
+      return StaticRgbState.enabled
+    if (id === "transparency")
+      return TransparencyState.transparent
+    if (id === "pauseWallpaper")
+      return WallpaperState.pauseMode !== "off"
+    if (id === "visualizer")
+      return VisualizerState.topbar
+    if (id === "stayAwake")
+      return IdleManager.stayAwake
+    return false
+  }
+
+  function tileInteractive(id) {
+    if (id === "bluetooth")
+      return qs.bluetoothAvailable
+    if (id === "staticRgb")
+      return StaticRgbState.available
+    if (id === "visualizer")
+      return VisualizerState.visualizerAvailable
+    return true
+  }
+
+  function toggleTile(id) {
+    if (!card.tileInteractive(id))
+      return
+    if (id === "bluetooth")
+      qs.toggleBluetooth()
+    else if (id === "performance")
+      PerfMode.cycle()
+    else if (id === "dnd")
+      NotificationServer.toggleDnd()
+    else if (id === "darkMode")
+      DynamicTheme.toggleDarkMode()
+    else if (id === "staticRgb")
+      StaticRgbState.setEnabled(!StaticRgbState.enabled)
+    else if (id === "transparency")
+      TransparencyState.toggle()
+    else if (id === "pauseWallpaper")
+      WallpaperState.setPauseMode(WallpaperState.pauseMode === "off" ? "fullscreen" : "off")
+    else if (id === "visualizer")
+      VisualizerState.toggleTopbar()
+    else if (id === "stayAwake")
+      IdleManager.stayAwake = !IdleManager.stayAwake
+  }
+
+  function sanitizeTiles(arr) {
+    const out = []
+    if (!Array.isArray(arr))
+      return out
+    for (let i = 0; i < arr.length; i++) {
+      const item = arr[i]
+      if (!item || typeof item !== "object")
+        continue
+      const id = String(item.id || "")
+      if (card.optionalTileIds.indexOf(id) < 0 || out.some(t => t.id === id))
+        continue
+      out.push({ id: id, span: parseInt(item.span, 10) === 2 ? 2 : 1 })
+    }
+    return out
+  }
+
+  function saveTiles() {
+    tilesFile.setText(JSON.stringify(card.tiles))
+  }
+
+  function addTile(id) {
+    if (card.optionalTileIds.indexOf(id) < 0 || card.isTileAdded(id))
+      return
+    card.tiles = [...card.tiles, { id: id, span: 1 }]
+    card.saveTiles()
+  }
+
+  function removeTile(id) {
+    card.tiles = card.tiles.filter(t => t.id !== id)
+    card.saveTiles()
+  }
+
+  function setTileSpan(id, span) {
+    const value = span === 2 ? 2 : 1
+    card.tiles = card.tiles.map(t => t.id === id ? { id: t.id, span: value } : t)
+    card.saveTiles()
+  }
+
+  function isTileAdded(id) {
+    for (let i = 0; i < card.tiles.length; i++) {
+      if (card.tiles[i].id === id)
+        return true
+    }
+    return false
+  }
+
+  function tileSpan(id) {
+    for (let i = 0; i < card.tiles.length; i++) {
+      if (card.tiles[i].id === id)
+        return card.tiles[i].span === 2 ? 2 : 1
+    }
+    return 1
+  }
+
+  FileView {
+    id: tilesFile
+    path: card.tilesPath
+    watchChanges: false
+    printErrors: false
+    onLoaded: {
+      const raw = text().trim()
+      if (raw === "")
+        return
+      try {
+        card.tiles = card.sanitizeTiles(JSON.parse(raw))
+      } catch (e) {}
+    }
+  }
+
+  Process {
+    running: true
+    command: ["mkdir", "-p", Quickshell.env("HOME") + "/.cache/sharkshell"]
+  }
 
   color: M3.overlay(M3.surfaceContainerLow, card.surfaceBlur ? Theme.surfaceAlpha : 1)
   border.color: M3.borderActive
@@ -72,6 +269,7 @@ Rectangle {
         if (active) {
           Network.expanded = false
           qs.pwFor = ""
+          card.editing = false
         }
       }
 
@@ -109,6 +307,20 @@ Rectangle {
           onClicked: {
             card.activity()
             SettingsState.openTab(0, Window.window)
+          }
+        }
+
+        RoundIconButton {
+          diameter: 30
+          iconSize: 18
+          icon: card.editing ? "check" : "edit"
+          bgColor: card.editing ? card.qsAccent : "transparent"
+          fgColor: card.editing ? card.qsAccentForeground : card.qsOn
+          onClicked: {
+            card.activity()
+            card.editing = !card.editing
+            if (card.editing)
+              Network.expanded = false
           }
         }
 
@@ -154,6 +366,7 @@ Rectangle {
       }
 
       RowLayout {
+        visible: !card.editing
         Layout.fillWidth: true
         Layout.preferredHeight: 36
         spacing: 10
@@ -199,6 +412,7 @@ Rectangle {
       }
 
       RowLayout {
+        visible: !card.editing
         Layout.fillWidth: true
         Layout.preferredHeight: 36
         spacing: 10
@@ -244,7 +458,7 @@ Rectangle {
       }
 
       RowLayout {
-        visible: BrightnessState.available
+        visible: !card.editing && BrightnessState.available
         Layout.fillWidth: true
         Layout.preferredHeight: 36
         spacing: 10
@@ -290,111 +504,249 @@ Rectangle {
         }
       }
 
-      RowLayout {
-        visible: Network.wifiPresent || qs.bluetoothAvailable
+      GridLayout {
+        visible: card.editing || Network.wifiPresent || Network.ethDevices.length > 0 || card.tiles.length > 0
         Layout.fillWidth: true
-        Layout.preferredHeight: 40
-        spacing: 8
+        columns: 2
+        columnSpacing: 8
+        rowSpacing: 8
 
         TileButton {
-          visible: Network.wifiPresent
+          visible: Network.wifiPresent || Network.ethDevices.length > 0
           Layout.fillWidth: true
-          Layout.fillHeight: true
-          icon: Network.wifiToggleChecked ? Network.sigIcon(Network.sig) : "wifi-off"
-          label: "Wi-Fi"
-          checked: Network.wifiToggleChecked
+          Layout.columnSpan: 1
+          Layout.preferredHeight: 40
+          Layout.minimumHeight: 40
+          icon: {
+            if (!Network.wifiPresent)
+              return "network-wired"
+            if (Network.kind === "eth")
+              return "network-wired"
+            if (Network.wifiToggleChecked)
+              return Network.sigIcon(Network.sig)
+            return "wifi-off"
+          }
+          label: Network.wifiPresent ? "Wi-Fi" : "Ethernet"
+          checked: Network.wifiPresent ? Network.wifiToggleChecked : card.anyEthernetConnected()
           accent: card.qsAccent
           accentForeground: card.qsAccentForeground
           tileColor: card.qsTile
           tileForeground: card.qsOn
           onCircleClicked: {
             card.activity()
-            Network.toggleWifi()
+            if (Network.wifiPresent)
+              Network.toggleWifi()
+            else
+              Network.expanded = !Network.expanded
           }
           onBodyClicked: {
             card.activity()
-            if (!Network.wifiToggleChecked)
+            if (Network.wifiPresent && !Network.wifiToggleChecked)
               Network.toggleWifi()
             Network.expanded = !Network.expanded
           }
         }
 
-        TileButton {
-          visible: qs.bluetoothAvailable
-          Layout.fillWidth: true
-          Layout.fillHeight: true
-          icon: qs.bluetoothOn ? "bluetooth" : "bluetooth-off"
-          label: "Bluetooth"
-          checked: qs.bluetoothOn
-          accent: card.qsAccent
-          accentForeground: card.qsAccentForeground
-          tileColor: card.qsTile
-          tileForeground: card.qsOn
-          onCircleClicked: {
-            card.activity()
-            qs.toggleBluetooth()
-          }
-          onBodyClicked: {
-            card.activity()
-            qs.toggleBluetooth()
-          }
-        }
-      }
-
-      RowLayout {
-        Layout.fillWidth: true
-        Layout.preferredHeight: 40
-        spacing: 8
-
-        TileButton {
-          Layout.fillWidth: true
-          Layout.fillHeight: true
-          icon: "do-not-disturb-on"
-          label: "Modes"
-          checked: NotificationServer.dnd
-          accent: card.qsAccent
-          accentForeground: card.qsAccentForeground
-          tileColor: card.qsTile
-          tileForeground: card.qsOn
-          onCircleClicked: {
-            card.activity()
-            NotificationServer.toggleDnd()
-          }
-          onBodyClicked: {
-            card.activity()
-            NotificationServer.toggleDnd()
-          }
-        }
-
         Repeater {
-          model: Network.ethDevices
+          model: card.tiles
           delegate: TileButton {
             required property var modelData
 
             Layout.fillWidth: true
-            Layout.fillHeight: true
-            icon: "network-wired"
-            label: modelData.name
-            checked: Network.ethChecked(modelData.name)
-            interactive: modelData.state !== "unavailable" && modelData.state !== "unmanaged"
+            Layout.columnSpan: modelData.span === 2 ? 2 : 1
+            Layout.preferredHeight: 40
+            Layout.minimumHeight: 40
+            icon: card.tileIcon(modelData.id)
+            label: card.tileLabel(modelData.id)
+            checked: card.tileChecked(modelData.id)
+            interactive: card.tileInteractive(modelData.id)
             accent: card.qsAccent
             accentForeground: card.qsAccentForeground
             tileColor: card.qsTile
             tileForeground: card.qsOn
             onCircleClicked: {
               card.activity()
-              Network.setEthernet(modelData.name, !Network.ethChecked(modelData.name))
+              card.toggleTile(modelData.id)
             }
             onBodyClicked: {
               card.activity()
-              Network.setEthernet(modelData.name, !Network.ethChecked(modelData.name))
+              card.toggleTile(modelData.id)
+            }
+          }
+        }
+      }
+
+      Rectangle {
+        visible: card.editing
+        Layout.fillWidth: true
+        implicitHeight: editInner.implicitHeight + 20
+        radius: M3.shapeExtraLarge
+        color: card.qsTile
+
+        ColumnLayout {
+          id: editInner
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: 10
+          spacing: 2
+
+          RowLayout {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 26
+            spacing: 6
+
+            Label {
+              text: "Edit Quick Settings"
+              color: card.qsOn
+              font.pixelSize: 12
+              font.weight: Font.DemiBold
+              Layout.alignment: Qt.AlignVCenter
+            }
+
+            Label {
+              text: "Add, remove, or resize tiles"
+              color: card.qsMuted
+              font.pixelSize: 10
+              Layout.fillWidth: true
+              elide: Text.ElideRight
+              Layout.alignment: Qt.AlignVCenter
+            }
+          }
+
+          Repeater {
+            model: card.optionalTileIds
+            delegate: Rectangle {
+              id: editRow
+
+              required property string modelData
+              readonly property bool added: card.isTileAdded(modelData)
+
+              Layout.fillWidth: true
+              implicitHeight: 34
+              radius: Math.min(implicitHeight / 2, M3.shapeFull)
+              color: editHover.containsMouse ? Qt.rgba(card.qsOn.r, card.qsOn.g, card.qsOn.b, 0.06) : "transparent"
+
+              MouseArea {
+                id: editHover
+                anchors.fill: parent
+                hoverEnabled: true
+                acceptedButtons: Qt.NoButton
+              }
+
+              RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 4
+                anchors.rightMargin: 2
+                spacing: 8
+
+                Item {
+                  Layout.preferredWidth: 26
+                  Layout.preferredHeight: 26
+                  Layout.alignment: Qt.AlignVCenter
+
+                  QIcon {
+                    anchors.centerIn: parent
+                    name: card.tileIcon(editRow.modelData)
+                    size: 16
+                    color: editRow.added ? card.qsAccent : card.qsMuted
+                  }
+                }
+
+                Label {
+                  text: card.tileLabel(editRow.modelData)
+                  color: card.qsOn
+                  font.pixelSize: 12
+                  font.weight: Font.Medium
+                  Layout.fillWidth: true
+                  elide: Text.ElideRight
+                  Layout.alignment: Qt.AlignVCenter
+                }
+
+                Rectangle {
+                  visible: editRow.added
+                  Layout.preferredWidth: 54
+                  Layout.preferredHeight: 24
+                  Layout.alignment: Qt.AlignVCenter
+                  radius: Math.min(height / 2, M3.shapeFull)
+                  color: card.qsTrack
+
+                  Row {
+                    anchors.centerIn: parent
+                    spacing: 2
+
+                    Rectangle {
+                      width: 24
+                      height: 20
+                      radius: Math.min(height / 2, M3.shapeFull)
+                      color: card.tileSpan(editRow.modelData) === 1 ? card.qsAccent : "transparent"
+
+                      Label {
+                        anchors.centerIn: parent
+                        text: "1"
+                        color: card.tileSpan(editRow.modelData) === 1 ? card.qsAccentForeground : card.qsMuted
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                      }
+
+                      MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                          card.activity()
+                          card.setTileSpan(editRow.modelData, 1)
+                        }
+                      }
+                    }
+
+                    Rectangle {
+                      width: 24
+                      height: 20
+                      radius: Math.min(height / 2, M3.shapeFull)
+                      color: card.tileSpan(editRow.modelData) === 2 ? card.qsAccent : "transparent"
+
+                      Label {
+                        anchors.centerIn: parent
+                        text: "2"
+                        color: card.tileSpan(editRow.modelData) === 2 ? card.qsAccentForeground : card.qsMuted
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                      }
+
+                      MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                          card.activity()
+                          card.setTileSpan(editRow.modelData, 2)
+                        }
+                      }
+                    }
+                  }
+                }
+
+                RoundIconButton {
+                  diameter: 26
+                  iconSize: 15
+                  icon: editRow.added ? "trash" : "plus"
+                  fgColor: editRow.added ? card.qsMuted : card.qsAccent
+                  Layout.alignment: Qt.AlignVCenter
+                  onClicked: {
+                    card.activity()
+                    if (editRow.added)
+                      card.removeTile(editRow.modelData)
+                    else
+                      card.addTile(editRow.modelData)
+                  }
+                }
+              }
             }
           }
         }
       }
 
       Item {
-        readonly property bool shown: Network.wifiPresent && Network.wifiToggleChecked && Network.expanded
+        readonly property bool shown: Network.expanded && !card.editing && (Network.ethDevices.length > 0 || (Network.wifiPresent && Network.wifiToggleChecked))
         Layout.fillWidth: true
         Layout.preferredHeight: shown ? wifiCard.implicitHeight : 0
         visible: shown || height > 0.5
@@ -431,7 +783,7 @@ Rectangle {
               spacing: 6
 
               Label {
-                text: "Networks"
+                text: "Network"
                 color: card.qsOn
                 font.pixelSize: 12
                 font.weight: Font.DemiBold
@@ -465,6 +817,7 @@ Rectangle {
               }
 
               RoundIconButton {
+                visible: Network.wifiPresent
                 diameter: 26
                 iconSize: 16
                 icon: "refresh"
@@ -487,8 +840,96 @@ Rectangle {
               }
             }
 
+            Label {
+              visible: Network.ethDevices.length > 0
+              text: "Ethernet"
+              color: card.qsMuted
+              font.pixelSize: 11
+              font.weight: Font.DemiBold
+              Layout.fillWidth: true
+            }
+
+            Repeater {
+              model: Network.ethDevices
+              delegate: Rectangle {
+                required property var modelData
+                readonly property bool active: Network.ethChecked(modelData.name)
+                readonly property bool usable: modelData.state !== "unavailable" && modelData.state !== "unmanaged"
+                readonly property string stateLabel: {
+                  if (active)
+                    return "Connected"
+                  if (modelData.state === "unavailable")
+                    return "Unavailable"
+                  if (modelData.state === "unmanaged")
+                    return "Unmanaged"
+                  return "Disconnected"
+                }
+
+                Layout.fillWidth: true
+                implicitHeight: 34
+                radius: Math.min(implicitHeight / 2, M3.shapeFull)
+                color: Qt.rgba(card.qsOn.r, card.qsOn.g, card.qsOn.b, 0.04)
+
+                RowLayout {
+                  anchors.fill: parent
+                  anchors.leftMargin: 10
+                  anchors.rightMargin: 4
+                  spacing: 8
+
+                  QIcon {
+                    name: "network-wired"
+                    size: 15
+                    color: active ? card.qsAccent : card.qsMuted
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+
+                  ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 0
+
+                    Label {
+                      text: modelData.name
+                      color: card.qsOn
+                      font.pixelSize: 12
+                      font.weight: active ? Font.Medium : Font.Normal
+                      Layout.fillWidth: true
+                      elide: Text.ElideRight
+                    }
+
+                    Label {
+                      text: stateLabel
+                      color: card.qsMuted
+                      font.pixelSize: 10
+                      Layout.fillWidth: true
+                      elide: Text.ElideRight
+                    }
+                  }
+
+                  CToggle {
+                    id: ethToggle
+                    checked: active
+                    enabled: usable
+                    Layout.alignment: Qt.AlignVCenter
+                    onToggled: {
+                      card.activity()
+                      Network.setEthernet(modelData.name, ethToggle.checked)
+                    }
+                  }
+                }
+              }
+            }
+
+            Label {
+              visible: Network.wifiPresent
+              text: "Wi-Fi"
+              color: card.qsMuted
+              font.pixelSize: 11
+              font.weight: Font.DemiBold
+              Layout.fillWidth: true
+            }
+
             ColumnLayout {
-              visible: qs.pwFor !== ""
+              visible: qs.pwFor !== "" && Network.wifiPresent
               Layout.fillWidth: true
               spacing: 6
               onVisibleChanged: {
@@ -608,7 +1049,7 @@ Rectangle {
               id: netFlick
               Layout.fillWidth: true
               Layout.preferredHeight: Math.min(netCol.implicitHeight, 150)
-              visible: Network.networks.length > 0
+              visible: Network.wifiPresent && Network.networks.length > 0
               clip: true
               contentWidth: netFlick.width
               contentHeight: netCol.implicitHeight
@@ -712,7 +1153,7 @@ Rectangle {
             }
 
             Label {
-              visible: Network.networks.length === 0
+              visible: Network.wifiPresent && Network.networks.length === 0
               Layout.fillWidth: true
               horizontalAlignment: Text.AlignHCenter
               text: Network.scanning ? "Scanning..." : "No networks found"

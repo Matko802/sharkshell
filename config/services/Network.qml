@@ -139,8 +139,9 @@ Scope {
 
   onWifiPresentChanged: {
     if (!root.wifiPresent) {
-      root.expanded = false
       root.wifiPending = ""
+      if (root.ethDevices.length === 0)
+        root.expanded = false
     }
   }
 
