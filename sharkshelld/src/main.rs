@@ -23,6 +23,7 @@ mod cover;
 mod idle;
 mod look;
 mod media;
+mod settings;
 
 pub type Clients = Arc<Mutex<Vec<UnixStream>>>;
 
@@ -419,6 +420,7 @@ fn serve(child: Option<Child>) -> ! {
             std::process::exit(1);
         }
     };
+    settings::migrate_legacy();
     let ctx = Ctx {
         clients: clients.clone(),
         state: state.clone(),

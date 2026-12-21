@@ -1,33 +1,37 @@
 pragma Singleton
 import QtQuick
 import Quickshell
-import Quickshell.Io
+import qs.services
 
 Scope {
   id: root
 
   property string path: ""
 
-  FileView {
-    id: stateFile
+  function loadFromSettings() {
+    const value = SettingsStore.value("account", "avatar", "")
+    const next = typeof value === "string" ? value : ""
+    if (root.path !== next)
+      root.path = next
+  }
 
-    path: Quickshell.env("HOME") + "/.cache/quickshell-avatar"
-    watchChanges: false
-    printErrors: false
-    onLoaded: {
-      const p = text().trim()
-      if (p !== "")
-        root.path = p
-    }
+  Connections {
+    target: SettingsStore
+    function onReloaded() { root.loadFromSettings() }
+  }
+
+  Component.onCompleted: {
+    if (SettingsStore.ready)
+      root.loadFromSettings()
   }
 
   function set(p) {
     root.path = p
-    stateFile.setText(p)
+    SettingsStore.set("account", "avatar", p)
   }
 
   function clear() {
     root.path = ""
-    stateFile.setText("")
+    SettingsStore.set("account", "avatar", "")
   }
 }

@@ -10,10 +10,27 @@ Scope {
 
   readonly property var sink: Pipewire.defaultAudioSink
   readonly property var source: Pipewire.defaultAudioSource
-  readonly property var streams: Pipewire.nodes.values.filter(n => n
+  readonly property var nodes: (Pipewire.nodes && Pipewire.nodes.values) ? Pipewire.nodes.values : []
+  readonly property var links: (Pipewire.links && Pipewire.links.values) ? Pipewire.links.values : []
+  readonly property var streamNodes: root.nodes.filter(n => n
     && n.isStream
-    && n.properties
-    && (n.properties["media.class"] || "") === "Stream/Output/Audio")
+    && n.audio)
+  readonly property var streams: root.streamNodes.filter(n => {
+    if (!n || !n.ready)
+      return false
+    const p = n.properties || {}
+    if (String(p["media.class"] || "") !== "Stream/Output/Audio")
+      return false
+    if (p["pulse.corked"] === true)
+      return false
+    for (let i = 0; i < root.links.length; i++) {
+      const l = root.links[i]
+      if (l && l.source && l.source.id === n.id && l.state === PwLinkState.Active)
+        return true
+    }
+    return false
+  })
+  readonly property bool hasStreams: root.streams.length > 0
 
   readonly property bool sinkReady: sink && sink.ready && sink.audio && sink.audio.volumes.length > 0
   readonly property bool sourceReady: source && source.ready && source.audio && source.audio.volumes.length > 0
@@ -153,6 +170,6 @@ Scope {
   }
 
   PwObjectTracker {
-    objects: [root.sink, root.source].concat(root.streams).filter(o => o)
+    objects: [root.sink, root.source].concat(root.streamNodes).concat(root.links).filter(o => o)
   }
 }

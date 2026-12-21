@@ -2,6 +2,7 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import qs.services
 
 Scope {
   id: root
@@ -30,6 +31,41 @@ Scope {
   readonly property string cacheDir: Quickshell.env("HOME") + "/.cache/sharkshell"
   readonly property string localSharkvis: "/mnt/ssd/My-Files/Projects/linux stuff/sharkvis/target/release/sharkvis"
 
+  function loadFromSettings() {
+    const s = SettingsStore.section("visualizer")
+    if (root.modes.indexOf(s.mode) >= 0 && root.mode !== s.mode)
+      root.mode = s.mode
+    const nextBars = parseInt(s.bars, 10)
+    if (!isNaN(nextBars) && root.barOptions.indexOf(nextBars) >= 0 && root.bars !== nextBars)
+      root.bars = nextBars
+    const nextWidth = parseInt(s.width, 10)
+    if (!isNaN(nextWidth) && root.widthOptions.indexOf(nextWidth) >= 0 && root.visWidth !== nextWidth)
+      root.visWidth = nextWidth
+    const nextThickness = parseInt(s.thickness, 10)
+    if (!isNaN(nextThickness) && root.thicknessOptions.indexOf(nextThickness) >= 0 && root.thickness !== nextThickness)
+      root.thickness = nextThickness
+    const nextFps = parseInt(s.fps, 10)
+    if (!isNaN(nextFps)) {
+      const clamped = Math.max(1, Math.min(nextFps, root.maxFps))
+      if (root.fps !== clamped)
+        root.fps = clamped
+    }
+    const nextSmoothing = parseFloat(s.waveSmoothing)
+    if (!isNaN(nextSmoothing) && nextSmoothing >= 0 && nextSmoothing <= 0.95 && root.waveSmoothing !== nextSmoothing)
+      root.waveSmoothing = nextSmoothing
+    const nextTopbar = !!s.topbar
+    if (root.topbar !== nextTopbar)
+      root.topbar = nextTopbar
+    const nextFollow = !!s.followMusic
+    if (root.followMusic !== nextFollow)
+      root.followMusic = nextFollow
+  }
+
+  function persist(key) {
+    const name = key === "visWidth" ? "width" : key
+    SettingsStore.set("visualizer", name, root[key])
+  }
+
   function cavaConfText() {
     return "[general]\nbars = " + root.bars + "\nframerate = " + root.renderFps + "\n[input]\nmethod = pulse\nsource = auto\n[output]\nmethod = raw\nraw_target = /dev/stdout\ndata_format = ascii\nascii_max_range = 100\nbar_delimiter = 59\nframe_delimiter = 10\n"
   }
@@ -37,18 +73,22 @@ Scope {
   function cycleMode() {
     var i = root.modes.indexOf(root.mode)
     root.mode = root.modes[(i + 1) % root.modes.length]
+    root.persist("mode")
   }
   function cycleBars() {
     var i = root.barOptions.indexOf(root.bars)
     root.bars = root.barOptions[(i + 1) % root.barOptions.length]
+    root.persist("bars")
   }
   function cycleWidth() {
     var i = root.widthOptions.indexOf(root.visWidth)
     if (i < 0) {
       root.visWidth = root.widthOptions[3]
+      root.persist("visWidth")
       return
     }
     root.visWidth = root.widthOptions[(i + 1) % root.widthOptions.length]
+    root.persist("visWidth")
   }
   function widthLabel() {
     return root.visWidth + "px"
@@ -56,22 +96,27 @@ Scope {
   function cycleThickness() {
     var i = root.thicknessOptions.indexOf(root.thickness)
     root.thickness = root.thicknessOptions[(i + 1) % root.thicknessOptions.length]
+    root.persist("thickness")
   }
   function cycleFps() {
     var i = root.fpsOptions.indexOf(root.fps)
     if (i < 0) {
       root.fps = root.fpsOptions[1]
+      root.persist("fps")
       return
     }
     root.fps = root.fpsOptions[(i + 1) % root.fpsOptions.length]
+    root.persist("fps")
   }
   function cycleWaveSmoothing() {
     var i = root.waveSmoothOptions.indexOf(root.waveSmoothing)
     if (i < 0) {
       root.waveSmoothing = root.waveSmoothOptions[2]
+      root.persist("waveSmoothing")
       return
     }
     root.waveSmoothing = root.waveSmoothOptions[(i + 1) % root.waveSmoothOptions.length]
+    root.persist("waveSmoothing")
   }
   function fpsLabel() {
     return root.fps + " fps"
@@ -111,105 +156,31 @@ Scope {
   }
   function setTopbar(v) {
     root.topbar = !!v
+    root.persist("topbar")
   }
   function toggleTopbar() {
     root.topbar = !root.topbar
+    root.persist("topbar")
   }
   function setFollowMusic(v) {
     root.followMusic = !!v
+    root.persist("followMusic")
   }
   function toggleFollowMusic() {
     root.followMusic = !root.followMusic
+    root.persist("followMusic")
   }
 
-  FileView {
-    id: modeFile
-    path: root.cacheDir + "/visualizer-mode"
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      var t = text().trim()
-      if (t !== "" && root.modes.indexOf(t) >= 0) root.mode = t
-    }
-    onFileChanged: reload()
+  Connections {
+    target: SettingsStore
+    function onReloaded() { root.loadFromSettings() }
   }
-  FileView {
-    id: barsFile
-    path: root.cacheDir + "/visualizer-bars"
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      var t = parseInt(text().trim(), 10)
-      if (!isNaN(t) && root.barOptions.indexOf(t) >= 0) root.bars = t
-    }
-    onFileChanged: reload()
+
+  Component.onCompleted: {
+    if (SettingsStore.ready)
+      root.loadFromSettings()
   }
-  FileView {
-    id: widthFile
-    path: root.cacheDir + "/visualizer-width"
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      var t = parseInt(text().trim(), 10)
-      if (!isNaN(t) && root.widthOptions.indexOf(t) >= 0) root.visWidth = t
-    }
-    onFileChanged: reload()
-  }
-  FileView {
-    id: thicknessFile
-    path: root.cacheDir + "/visualizer-thickness"
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      var t = parseInt(text().trim(), 10)
-      if (!isNaN(t) && root.thicknessOptions.indexOf(t) >= 0) root.thickness = t
-    }
-    onFileChanged: reload()
-  }
-  FileView {
-    id: fpsFile
-    path: root.cacheDir + "/visualizer-fps"
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      var t = parseInt(text().trim(), 10)
-      if (!isNaN(t)) root.fps = Math.max(1, Math.min(t, root.maxFps))
-    }
-    onFileChanged: reload()
-  }
-  FileView {
-    id: waveSmoothFile
-    path: root.cacheDir + "/visualizer-wave-smoothing"
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      var t = parseFloat(text().trim())
-      if (!isNaN(t) && t >= 0 && t <= 0.95) root.waveSmoothing = t
-    }
-    onFileChanged: reload()
-  }
-  FileView {
-    id: topbarFile
-    path: root.cacheDir + "/visualizer-topbar"
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      var t = text().trim().toLowerCase()
-      root.topbar = (t === "1" || t === "true" || t === "on")
-    }
-    onFileChanged: reload()
-  }
-  FileView {
-    id: followMusicFile
-    path: root.cacheDir + "/visualizer-follow-music"
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      var t = text().trim().toLowerCase()
-      root.followMusic = (t === "1" || t === "true" || t === "on")
-    }
-    onFileChanged: reload()
-  }
+
   FileView {
     id: cavaConfFile
     path: root.cacheDir + "/cava.conf"
@@ -242,18 +213,6 @@ Scope {
       root.cavaAvailable = root.foundCava
     }
   }
-  onModeChanged: modeFile.setText(root.mode)
-  onBarsChanged: {
-    barsFile.setText(String(root.bars))
-    cavaConfFile.setText(root.cavaConfText())
-  }
-  onThicknessChanged: thicknessFile.setText(String(root.thickness))
-  onVisWidthChanged: widthFile.setText(String(root.visWidth))
-  onFpsChanged: {
-    fpsFile.setText(String(root.fps))
-    cavaConfFile.setText(root.cavaConfText())
-  }
-  onWaveSmoothingChanged: waveSmoothFile.setText(String(root.waveSmoothing))
-  onTopbarChanged: topbarFile.setText(root.topbar ? "1" : "0")
-  onFollowMusicChanged: followMusicFile.setText(root.followMusic ? "1" : "0")
+  onBarsChanged: cavaConfFile.setText(root.cavaConfText())
+  onFpsChanged: cavaConfFile.setText(root.cavaConfText())
 }

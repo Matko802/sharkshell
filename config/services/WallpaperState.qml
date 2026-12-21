@@ -1,7 +1,7 @@
 pragma Singleton
 import QtQuick
 import Quickshell
-import Quickshell.Io
+import qs.services
 
 Scope {
   id: root
@@ -61,107 +61,49 @@ Scope {
     else if (p === "bottomright") setL(1.0, 1.0);
   }
 
-  FileView {
-    id: stateFile
-
-    path: Quickshell.env("HOME") + "/.cache/quickshell-wallpaper"
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      const p = text().trim()
-      if (p !== "")
-        root.path = p
+  function loadFromSettings() {
+    const a = SettingsStore.section("appearance")
+    const nextPath = typeof a.wallpaper === "string" ? a.wallpaper : ""
+    if (root.path !== nextPath)
+      root.path = nextPath
+    const nextLock = typeof a.lockWallpaper === "string" ? a.lockWallpaper : ""
+    if (root.lockPath !== nextLock)
+      root.lockPath = nextLock
+    if (a.wallpaperPosition && typeof a.wallpaperPosition === "object") {
+      const x = root.clamp01(a.wallpaperPosition.x)
+      const y = root.clamp01(a.wallpaperPosition.y)
+      if (root.positionX !== x)
+        root.positionX = x
+      if (root.positionY !== y)
+        root.positionY = y
     }
-    onFileChanged: reload()
+    if (a.lockWallpaperPosition && typeof a.lockWallpaperPosition === "object") {
+      const lx = root.clamp01(a.lockWallpaperPosition.x)
+      const ly = root.clamp01(a.lockWallpaperPosition.y)
+      if (root.lockPositionX !== lx)
+        root.lockPositionX = lx
+      if (root.lockPositionY !== ly)
+        root.lockPositionY = ly
+    }
+    const mode = String(a.pauseWallpaper || "")
+    if ((mode === "off" || mode === "fullscreen" || mode === "window") && root.pauseMode !== mode)
+      root.pauseMode = mode
   }
 
-  FileView {
-    id: posXFile
-
-    path: Quickshell.env("HOME") + "/.cache/quickshell-wallpaper-posx"
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      const t = text().trim()
-      if (t !== "")
-        root.positionX = root.clamp01(t)
-    }
-    onFileChanged: reload()
+  Connections {
+    target: SettingsStore
+    function onReloaded() { root.loadFromSettings() }
   }
 
-  FileView {
-    id: posYFile
-
-    path: Quickshell.env("HOME") + "/.cache/quickshell-wallpaper-posy"
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      const t = text().trim()
-      if (t !== "")
-        root.positionY = root.clamp01(t)
-    }
-    onFileChanged: reload()
-  }
-
-  FileView {
-    id: lockFile
-
-    path: Quickshell.env("HOME") + "/.cache/quickshell-lock-wallpaper"
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      const p = text().trim()
-      root.lockPath = p
-    }
-    onFileChanged: reload()
-  }
-
-  FileView {
-    id: lockPosXFile
-
-    path: Quickshell.env("HOME") + "/.cache/quickshell-lock-wallpaper-posx"
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      const t = text().trim()
-      if (t !== "")
-        root.lockPositionX = root.clamp01(t)
-    }
-    onFileChanged: reload()
-  }
-
-  FileView {
-    id: lockPosYFile
-
-    path: Quickshell.env("HOME") + "/.cache/quickshell-lock-wallpaper-posy"
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      const t = text().trim()
-      if (t !== "")
-        root.lockPositionY = root.clamp01(t)
-    }
-    onFileChanged: reload()
-  }
-
-  FileView {
-    id: pauseModeFile
-
-    path: Quickshell.env("HOME") + "/.cache/quickshell-wallpaper-pause"
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      const mode = text().trim()
-      if (mode === "off" || mode === "fullscreen" || mode === "window")
-        root.pauseMode = mode
-    }
-    onFileChanged: reload()
+  Component.onCompleted: {
+    if (SettingsStore.ready)
+      root.loadFromSettings()
   }
 
   function setPauseMode(mode) {
     const valid = mode === "fullscreen" || mode === "window" ? mode : "off"
     root.pauseMode = valid
-    pauseModeFile.setText(valid)
+    SettingsStore.set("appearance", "pauseWallpaper", valid)
   }
 
   function cyclePauseMode() {
@@ -180,44 +122,39 @@ Scope {
 
   function set(p) {
     root.path = p
-    stateFile.setText(p)
+    SettingsStore.set("appearance", "wallpaper", p)
   }
 
   function setPosition(x, y) {
     root.position = "custom"
     root.positionX = root.clamp01(x)
     root.positionY = root.clamp01(y)
-    posXFile.setText(String(root.positionX))
-    posYFile.setText(String(root.positionY))
+    SettingsStore.set("appearance", "wallpaperPosition", { x: root.positionX, y: root.positionY })
   }
 
   function setLock(p) {
     root.lockPath = p
-    lockFile.setText(p)
+    SettingsStore.set("appearance", "lockWallpaper", p)
   }
 
   function resetPosition() {
     root.position = "center"
     root.positionX = 0.5
     root.positionY = 0.5
-    posXFile.setText(String(root.positionX))
-    posYFile.setText(String(root.positionY))
+    SettingsStore.set("appearance", "wallpaperPosition", { x: 0.5, y: 0.5 })
   }
 
   function resetLockPosition() {
     root.lockPosition = "center"
     root.lockPositionX = 0.5
     root.lockPositionY = 0.5
-    lockPosXFile.setText(String(root.lockPositionX))
-    lockPosYFile.setText(String(root.lockPositionY))
+    SettingsStore.set("appearance", "lockWallpaperPosition", { x: 0.5, y: 0.5 })
   }
 
   function setLockPosition(x, y) {
     root.lockPosition = "custom"
     root.lockPositionX = root.clamp01(x)
     root.lockPositionY = root.clamp01(y)
-    lockPosXFile.setText(String(root.lockPositionX))
-    lockPosYFile.setText(String(root.lockPositionY))
+    SettingsStore.set("appearance", "lockWallpaperPosition", { x: root.lockPositionX, y: root.lockPositionY })
   }
-
 }

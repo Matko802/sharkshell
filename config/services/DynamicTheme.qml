@@ -117,6 +117,7 @@ Scope {
   }
 
   Component.onCompleted: {
-    Daemon.send({ op: "look.wallpaper", path: WallpaperState.path })
+    if (WallpaperState.path !== "")
+      Daemon.send({ op: "look.wallpaper", path: WallpaperState.path })
   }
 }

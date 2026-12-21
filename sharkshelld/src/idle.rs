@@ -1,35 +1,14 @@
 use std::fs;
-use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::{cache_dir, read_backlight, Ctx};
+use crate::{read_backlight, settings, Ctx};
 
 const DIM_TIMEOUT: i64 = 30;
 const DIM_RATIO: f64 = 0.3;
-
-fn state_path(name: &str) -> PathBuf {
-    cache_dir().join("sharkshell").join(name)
-}
-
-fn read_int_file(name: &str) -> Option<i64> {
-    fs::read_to_string(state_path(name))
-        .ok()?
-        .trim()
-        .parse::<i64>()
-        .ok()
-}
-
-fn write_int_file(name: &str, value: i64) {
-    let path = state_path(name);
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let _ = fs::write(path, value.to_string());
-}
 
 fn clamp(v: i64, min: i64, max: i64) -> i64 {
     v.max(min).min(max)
@@ -202,16 +181,17 @@ struct IdleState {
 
 impl IdleState {
     fn load() -> Self {
-        let lock_timeout = read_int_file("lock-timeout")
+        let doc = settings::load();
+        let lock_timeout = settings::get_i64(&doc, "power", "lockTimeout")
             .map(|v| clamp(v, 0, 1800))
             .unwrap_or(300);
-        let screen_off_delay = read_int_file("screenoff-delay")
+        let screen_off_delay = settings::get_i64(&doc, "power", "screenOffDelay")
             .map(|v| clamp(v, 0, 1800))
             .unwrap_or(300);
-        let locked_screen_off_delay = read_int_file("locked-screenoff-delay")
+        let locked_screen_off_delay = settings::get_i64(&doc, "power", "lockedScreenOffDelay")
             .map(|v| clamp(v, -1, 3600))
             .unwrap_or(60);
-        let suspend_timeout = read_int_file("suspend-timeout")
+        let suspend_timeout = settings::get_i64(&doc, "power", "suspendTimeout")
             .map(|v| clamp(v, 0, 3600))
             .unwrap_or(900);
         Self {
@@ -601,7 +581,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             if value != state.lock_timeout {
                                 state.lock_timeout = value;
                                 state.lock_stage_armed = true;
-                                write_int_file("lock-timeout", value);
+                                settings::set_i64("power", "lockTimeout", value);
                             }
                             state.publish(&ctx);
                         }
@@ -616,7 +596,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             if value != state.screen_off_delay {
                                 state.screen_off_delay = value;
                                 state.screen_off_stage_armed = true;
-                                write_int_file("screenoff-delay", value);
+                                settings::set_i64("power", "screenOffDelay", value);
                             }
                             state.publish(&ctx);
                         }
@@ -631,7 +611,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             if value != state.locked_screen_off_delay {
                                 state.locked_screen_off_delay = value;
                                 state.screen_off_stage_armed = true;
-                                write_int_file("locked-screenoff-delay", value);
+                                settings::set_i64("power", "lockedScreenOffDelay", value);
                             }
                             state.publish(&ctx);
                         }
@@ -646,7 +626,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             if value != state.suspend_timeout {
                                 state.suspend_timeout = value;
                                 state.suspend_stage_armed = true;
-                                write_int_file("suspend-timeout", value);
+                                settings::set_i64("power", "suspendTimeout", value);
                             }
                             state.publish(&ctx);
                         }

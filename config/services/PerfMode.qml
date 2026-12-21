@@ -3,6 +3,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Services.UPower
+import qs.services
 
 Scope {
   id: root
@@ -10,9 +11,11 @@ Scope {
   readonly property var modes: ["performance", "balanced", "power-saver"]
   readonly property var modeNames: ["Performance", "Balanced", "Power Saver"]
   readonly property var modeIcons: ["cpu", "tune", "hibernate"]
+  readonly property string modeName: root.modeNames[Math.max(0, root.modes.indexOf(root.mode))] || "Balanced"
 
   property string mode: "balanced"
   property bool _syncing: false
+  property bool _loading: false
 
   readonly property bool hasPerformance: PowerProfiles.hasPerformanceProfile
   readonly property bool degraded: PowerProfiles.degradationReason !== PerformanceDegradationReason.None
@@ -80,26 +83,28 @@ Scope {
     function get(): string { return root.mode }
   }
 
-  onModeChanged: {
-    modeFile.setText(root.mode)
-    root.applySystemProfile()
-  }
-
-  FileView {
-    id: modeFile
-    path: Quickshell.env("HOME") + "/.cache/sharkshell/perf-mode"
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      const t = text().trim().toLowerCase()
-      if (t !== "" && root.modes.indexOf(t) >= 0)
-        root.mode = t
+  function loadFromSettings() {
+    const t = String(SettingsStore.value("power", "profile", "balanced")).trim().toLowerCase()
+    if (t !== root.mode && root.modes.indexOf(t) >= 0) {
+      root._loading = true
+      root.mode = t
+      root._loading = false
     }
-    onFileChanged: reload()
   }
 
-  Process {
-    running: true
-    command: ["bash", "-c", "mkdir -p \"$HOME/.cache/sharkshell\""]
+  Connections {
+    target: SettingsStore
+    function onReloaded() { root.loadFromSettings() }
+  }
+
+  Component.onCompleted: {
+    if (SettingsStore.ready)
+      root.loadFromSettings()
+  }
+
+  onModeChanged: {
+    root.applySystemProfile()
+    if (!root._loading && SettingsStore.ready)
+      SettingsStore.set("power", "profile", root.mode)
   }
 }

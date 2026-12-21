@@ -41,6 +41,8 @@ Singleton {
     "drag-indicator": 0xE945,
     "expand_more": 0xE5CF,
     "plus": 0xE145,
+    "remove": 0xE15B,
+    "zoom_out_map": 0xE56B,
     "select-all": 0xE162,
     "terminal": 0xEB8E,
     "check": 0xE5CA,

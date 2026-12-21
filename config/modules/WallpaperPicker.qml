@@ -86,8 +86,7 @@ Scope {
   }
 
   function resolveImageDirs() {
-    dirsFile.reload()
-    const custom = dirsFile.text().trim()
+    const custom = String(SettingsStore.value("wallpaperPicker", "directories", "") || "").trim()
     const home = Quickshell.env("HOME")
     const all = custom || waypaperIni.text().match(/^folder\s*=\s*(.+)$/m)?.[1]?.trim()
         || home + "/Pictures/Wallpapers"
@@ -114,6 +113,8 @@ Scope {
   function prewarm() {
     if (root.opened || root.closePending)
       return
+    if (!SettingsStore.ready)
+      return
     if (root.navDir !== "")
       return
     if (root.listing)
@@ -121,6 +122,14 @@ Scope {
     root.rootDir = root.resolveImageDirs()
     root.selectedImage = WallpaperState.path
     root.navigate(root.rootDir)
+  }
+
+  Connections {
+    target: SettingsStore
+    function onReloaded() {
+      if (root.navDir === "" && !root.opened && !root.closePending && !root.listing)
+        root.prewarm()
+    }
   }
 
   function switchTab(idx) {
@@ -168,13 +177,6 @@ Scope {
       else
         root.openPickerWithTab(1)
     }
-  }
-
-  FileView {
-    id: dirsFile
-    path: Quickshell.env("HOME") + "/.config/quickshell-wallpaper-dirs"
-    watchChanges: false
-    printErrors: false
   }
 
   FileView {

@@ -176,30 +176,32 @@ Item {
     root.layout = out
   }
 
-  function loadPositions(raw) {
-    let parsed = null
-    try {
-      parsed = JSON.parse(raw)
-    } catch (e) {
-      return
-    }
-    if (!parsed || typeof parsed !== "object")
-      return
+  function loadPositions(parsed) {
     const clean = {}
-    for (const key in parsed) {
-      const v = parsed[key]
-      if (v && typeof v.col === "number" && typeof v.row === "number" && isFinite(v.col) && isFinite(v.row))
-        clean[key] = { col: Math.floor(v.col), row: Math.floor(v.row) }
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      for (const key in parsed) {
+        const v = parsed[key]
+        if (v && typeof v.col === "number" && typeof v.row === "number" && isFinite(v.col) && isFinite(v.row))
+          clean[key] = { col: Math.floor(v.col), row: Math.floor(v.row) }
+      }
     }
-    if (JSON.stringify(clean) === JSON.stringify(root.iconPositions))
-      return
-    root.iconPositions = clean
+    if (JSON.stringify(clean) !== JSON.stringify(root.iconPositions))
+      root.iconPositions = clean
+    root.positionsLoaded = true
+    root.rebuildLayout()
+  }
+
+  function loadSettings() {
+    const hidden = !!SettingsStore.value("desktop", "iconsHidden", false)
+    if (root.iconsHidden !== hidden)
+      root.iconsHidden = hidden
+    root.loadPositions(SettingsStore.value("desktop", "iconPositions", {}))
   }
 
   function savePositions() {
     if (!root.positionsLoaded)
       return
-    positionsFile.setText(JSON.stringify(root.iconPositions))
+    SettingsStore.set("desktop", "iconPositions", root.iconPositions)
   }
 
   function positionFor(path) {
@@ -357,7 +359,7 @@ Item {
   function setIconsHidden(hidden) {
     root.iconsHidden = hidden
     root.clearSelection()
-    hiddenFile.setText(hidden ? "1" : "0")
+    SettingsStore.set("desktop", "iconsHidden", !!hidden)
   }
 
   function scan() {
@@ -654,30 +656,14 @@ Item {
     id: copyProc
   }
 
-  FileView {
-    id: hiddenFile
-    path: Quickshell.env("HOME") + "/.cache/quickshell-desktop-icons-hidden"
-    watchChanges: true
-    printErrors: false
-    onLoaded: root.iconsHidden = text().trim() === "1"
-    onFileChanged: reload()
+  Connections {
+    target: SettingsStore
+    function onReloaded() { root.loadSettings() }
   }
 
-  FileView {
-    id: positionsFile
-    path: Quickshell.env("HOME") + "/.cache/quickshell-desktop-grid-cells.json"
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      root.loadPositions(text())
-      root.positionsLoaded = true
-      root.rebuildLayout()
-    }
-    onLoadFailed: {
-      root.positionsLoaded = true
-      root.rebuildLayout()
-    }
-    onFileChanged: reload()
+  Component.onCompleted: {
+    if (SettingsStore.ready)
+      root.loadSettings()
   }
 
   Timer {

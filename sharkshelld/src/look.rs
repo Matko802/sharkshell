@@ -13,7 +13,7 @@ use crate::colors::{
     get_colours_for_wall, scheme_from_seed, seed_hex_for_cached_image, SCHEME_CACHE_VERSION,
 };
 use crate::cover::{extract_with_palette as extract_cover, palette_from_seed, CoverPalette};
-use crate::{cache_dir, home, niri_socket, Ctx};
+use crate::{cache_dir, home, niri_socket, settings, Ctx};
 
 const BLUR_DEF: f64 = 16.0;
 const CORNER_DEF: f64 = 16.0;
@@ -1155,13 +1155,6 @@ struct LookState {
     rgb_last_signature: String,
     rgb_palette: Vec<String>,
     rgb_next_detect: Instant,
-    watch_dark: String,
-    watch_amount: String,
-    watch_flag: String,
-    watch_blur: String,
-    watch_corner: String,
-    watch_rgb: String,
-    watch_follow: String,
     last_theme_sig: String,
     last_theme_publish: String,
     last_trans_publish: String,
@@ -1176,8 +1169,8 @@ struct LookState {
 impl LookState {
     fn load() -> Self {
         let cache = sharkshell_cache();
-        let dark_text = read_trim(&cache.join("dynamic-theme-dark")).unwrap_or_default();
-        let dark_mode = dark_text != "0";
+        let doc = settings::load();
+        let dark_mode = settings::get_bool(&doc, "appearance", "darkMode").unwrap_or(true);
         let scheme_wall = read_trim(&cache.join("dynamic-scheme-wall")).unwrap_or_default();
         let scheme_text_dark =
             fs::read_to_string(cache.join("dynamic-scheme-dark.json")).unwrap_or_default();
@@ -1187,33 +1180,23 @@ impl LookState {
             read_trim(&cache.join("dynamic-scheme-wall-dark")).unwrap_or_default();
         let scheme_wall_light =
             read_trim(&cache.join("dynamic-scheme-wall-light")).unwrap_or_default();
-        let watch_amount = read_trim(&cache.join("transparency-level")).unwrap_or_default();
-        let amount = watch_amount
-            .parse::<f64>()
-            .ok()
+        let amount = settings::get_f64(&doc, "appearance", "transparencyAmount")
             .map(|v| v.clamp(0.0, AMOUNT_MAX))
             .unwrap_or(AMOUNT_DEF);
-        let watch_flag = read_trim(&cache.join("transparent-mode")).unwrap_or_default();
-        let transparency = watch_flag == "1";
-        let watch_blur = read_trim(&cache.join("blur-radius")).unwrap_or_default();
-        let blur_radius = watch_blur
-            .parse::<f64>()
-            .ok()
+        let transparency =
+            settings::get_bool(&doc, "appearance", "transparency").unwrap_or(false);
+        let blur_radius = settings::get_f64(&doc, "appearance", "blurRadius")
             .map(|v| v.clamp(0.0, RADIUS_MAX))
             .unwrap_or(BLUR_DEF);
-        let watch_corner = read_trim(&cache.join("corner-radius")).unwrap_or_default();
-        let corner_radius = watch_corner
-            .parse::<f64>()
-            .ok()
+        let corner_radius = settings::get_f64(&doc, "appearance", "cornerRadius")
             .map(|v| v.clamp(0.0, RADIUS_MAX))
             .unwrap_or(CORNER_DEF);
-        let watch_rgb_raw = read_trim(&cache.join("static-rgb-enabled")).unwrap_or_default();
-        let watch_rgb = watch_rgb_raw.to_lowercase();
-        let rgb_enabled = matches!(watch_rgb.as_str(), "1" | "true" | "on");
-        let watch_follow = read_trim(&cache.join("visualizer-follow-music"))
-            .unwrap_or_default()
-            .to_lowercase();
-        let cover_follow = matches!(watch_follow.as_str(), "1" | "true" | "on");
+        let rgb_enabled = settings::get_bool(&doc, "appearance", "staticRgb").unwrap_or(false);
+        let cover_follow =
+            settings::get_bool(&doc, "visualizer", "followMusic").unwrap_or(false);
+        let wallpaper = settings::get_str(&doc, "appearance", "wallpaper")
+            .unwrap_or("")
+            .to_string();
         let mut state = Self {
             dark_mode,
             roles: HashMap::new(),
@@ -1222,7 +1205,7 @@ impl LookState {
             flavour: "default".into(),
             variant: "tonalspot".into(),
             scheme_wall,
-            wallpaper: String::new(),
+            wallpaper,
             scheme_text_dark,
             scheme_text_light,
             scheme_wall_dark,
@@ -1255,13 +1238,6 @@ impl LookState {
             rgb_last_signature: String::new(),
             rgb_palette: Vec::new(),
             rgb_next_detect: Instant::now(),
-            watch_dark: dark_text,
-            watch_amount,
-            watch_flag,
-            watch_blur,
-            watch_corner,
-            watch_rgb,
-            watch_follow,
             last_theme_sig: String::new(),
             last_theme_publish: String::new(),
             last_trans_publish: String::new(),
@@ -1625,28 +1601,6 @@ fn rgb_detect(state: &mut LookState) {
     }
 }
 
-fn write_input(state: &mut LookState, kind: &str, content: &str) {
-    let path = match kind {
-        "dark" => sharkshell_cache().join("dynamic-theme-dark"),
-        "amount" => sharkshell_cache().join("transparency-level"),
-        "flag" => sharkshell_cache().join("transparent-mode"),
-        "blur" => sharkshell_cache().join("blur-radius"),
-        "corner" => sharkshell_cache().join("corner-radius"),
-        "rgb" => sharkshell_cache().join("static-rgb-enabled"),
-        _ => return,
-    };
-    let _ = write_file(&path, content);
-    match kind {
-        "dark" => state.watch_dark = content.to_string(),
-        "amount" => state.watch_amount = content.to_string(),
-        "flag" => state.watch_flag = content.to_string(),
-        "blur" => state.watch_blur = content.to_string(),
-        "corner" => state.watch_corner = content.to_string(),
-        "rgb" => state.watch_rgb = content.to_string(),
-        _ => {}
-    }
-}
-
 fn save_theme_cache(state: &mut LookState, obj: &Value, mode: &str, wall: &str) {
     let text = serde_json::to_string(obj).unwrap_or_default();
     let cache = sharkshell_cache();
@@ -1832,7 +1786,6 @@ fn set_dark_internal(state: &mut LookState, dark: bool, tx: &mpsc::Sender<GenRes
         return;
     }
     state.dark_mode = dark;
-    write_input(state, "dark", if dark { "1" } else { "0" });
     state.last_theme_sig.clear();
     let mode = if dark { "dark" } else { "light" };
     let cached_text = if dark {
@@ -1878,79 +1831,63 @@ fn watch_inputs(
     cover_tx: &mpsc::Sender<CoverGenResult>,
     palette_tx: &mpsc::Sender<(String, CoverPalette)>,
 ) -> bool {
-    let cache = sharkshell_cache();
+    let Some(doc) = settings::try_load() else {
+        return false;
+    };
     let mut dirty = false;
 
-    if let Some(text) = read_trim(&cache.join("dynamic-theme-dark")) {
-        if text != state.watch_dark {
-            state.watch_dark = text.clone();
-            let dark = text != "0";
-            set_dark_internal(state, dark, tx);
+    let dark = settings::get_bool(&doc, "appearance", "darkMode").unwrap_or(state.dark_mode);
+    if dark != state.dark_mode {
+        set_dark_internal(state, dark, tx);
+        dirty = true;
+    }
+    if let Some(value) = settings::get_f64(&doc, "appearance", "transparencyAmount") {
+        let value = value.clamp(0.0, AMOUNT_MAX);
+        if (value - state.amount).abs() > 0.0001 {
+            state.amount = value;
             dirty = true;
         }
     }
-    if let Some(text) = read_trim(&cache.join("transparency-level")) {
-        if text != state.watch_amount {
-            state.watch_amount = text.clone();
-            if let Ok(value) = text.parse::<f64>() {
-                state.amount = value.clamp(0.0, AMOUNT_MAX);
-                dirty = true;
-            }
-        }
+    let transparency =
+        settings::get_bool(&doc, "appearance", "transparency").unwrap_or(state.transparency);
+    if transparency != state.transparency {
+        state.transparency = transparency;
+        dirty = true;
     }
-    if let Some(text) = read_trim(&cache.join("transparent-mode")) {
-        if text != state.watch_flag {
-            state.watch_flag = text.clone();
-            state.transparency = text == "1";
+    if let Some(value) = settings::get_f64(&doc, "appearance", "blurRadius") {
+        let value = value.clamp(0.0, RADIUS_MAX);
+        if (value - state.blur_radius).abs() > 0.0001 {
+            state.blur_radius = value;
             dirty = true;
         }
     }
-    if let Some(text) = read_trim(&cache.join("blur-radius")) {
-        if text != state.watch_blur {
-            state.watch_blur = text.clone();
-            if let Ok(value) = text.parse::<f64>() {
-                state.blur_radius = value.clamp(0.0, RADIUS_MAX);
-                dirty = true;
-            }
+    if let Some(value) = settings::get_f64(&doc, "appearance", "cornerRadius") {
+        let value = value.clamp(0.0, RADIUS_MAX);
+        if (value - state.corner_radius).abs() > 0.0001 {
+            state.corner_radius = value;
+            dirty = true;
         }
     }
-    if let Some(text) = read_trim(&cache.join("corner-radius")) {
-        if text != state.watch_corner {
-            state.watch_corner = text.clone();
-            if let Ok(value) = text.parse::<f64>() {
-                state.corner_radius = value.clamp(0.0, RADIUS_MAX);
-                dirty = true;
+    let enabled =
+        settings::get_bool(&doc, "appearance", "staticRgb").unwrap_or(state.rgb_enabled);
+    if enabled != state.rgb_enabled {
+        state.rgb_enabled = enabled;
+        state.rgb_last_signature.clear();
+        if enabled {
+            if state.rgb_available {
+                rgb_apply_now(state);
+            } else {
+                state.rgb_next_detect = Instant::now();
             }
         }
+        dirty = true;
     }
-    if let Some(raw) = read_trim(&cache.join("static-rgb-enabled")) {
-        let text = raw.to_lowercase();
-        if text != state.watch_rgb {
-            state.watch_rgb = text.clone();
-            let enabled = matches!(text.as_str(), "1" | "true" | "on");
-            if enabled != state.rgb_enabled {
-                state.rgb_enabled = enabled;
-                state.rgb_last_signature.clear();
-                if enabled {
-                    if state.rgb_available {
-                        rgb_apply_now(state);
-                    } else {
-                        state.rgb_next_detect = Instant::now();
-                    }
-                }
-                dirty = true;
-            }
-        }
-    }
-    if let Some(raw) = read_trim(&cache.join("visualizer-follow-music")) {
-        let text = raw.to_lowercase();
-        if text != state.watch_follow {
-            state.watch_follow = text.clone();
-            let enabled = matches!(text.as_str(), "1" | "true" | "on");
-            if set_cover_follow(state, enabled, cover_tx, palette_tx, tx) {
-                dirty = true;
-            }
-        }
+    let follow =
+        settings::get_bool(&doc, "visualizer", "followMusic").unwrap_or(state.cover_follow);
+    if follow != state.cover_follow
+        && set_cover_follow(state, follow, cover_tx, palette_tx, tx)
+    {
+        dirty = true;
     }
     if dirty {
         refresh_rgb_palette(state);
@@ -1988,16 +1925,6 @@ fn apply_outputs(ctx: &Ctx, state: &mut LookState) {
         niri_changed = true;
     }
 
-    let amount_text = fmt_num((state.amount * 100.0).round() / 100.0, 2);
-    let flag_text = if state.transparency { "1" } else { "0" };
-    let amount_path = sharkshell_cache().join("transparency-level");
-    let flag_path = sharkshell_cache().join("transparent-mode");
-    if read_trim(&amount_path).as_deref() != Some(amount_text.as_str()) {
-        write_input(state, "amount", &amount_text);
-    }
-    if read_trim(&flag_path).as_deref() != Some(flag_text) {
-        write_input(state, "flag", flag_text);
-    }
     if write_file(&trans_file, &niri_transparency_text(state.transparency)) {
         niri_changed = true;
     }
@@ -2049,10 +1976,6 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
     let (cover_tx, cover_rx) = mpsc::channel::<CoverGenResult>();
     let (palette_tx, palette_rx) = mpsc::channel::<(String, CoverPalette)>();
     let mut state = LookState::load();
-    let _ = write_file(
-        &sharkshell_cache().join("dynamic-theme-dark"),
-        if state.dark_mode { "1" } else { "0" },
-    );
     apply_outputs(&ctx, &mut state);
     rgb_detect(&mut state);
     state.publish_all(&ctx);
@@ -2120,6 +2043,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             .to_string();
                         if wall != state.wallpaper {
                             state.wallpaper = wall;
+                            settings::set_str("appearance", "wallpaper", &state.wallpaper);
                             let mode = if state.dark_mode { "dark" } else { "light" };
                             let cached_text = if state.dark_mode {
                                 &state.scheme_text_dark
@@ -2178,11 +2102,13 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             .and_then(Value::as_bool)
                             .unwrap_or(!state.dark_mode);
                         set_dark_internal(&mut state, dark, &gen_tx);
+                        settings::set_bool("appearance", "darkMode", dark);
                         changed = true;
                     }
                     "theme.toggleDark" | "dynamictheme.toggleDark" => {
                         let dark = !state.dark_mode;
                         set_dark_internal(&mut state, dark, &gen_tx);
+                        settings::set_bool("appearance", "darkMode", dark);
                         changed = true;
                     }
                     "theme.refreshFoot" | "look.refreshFoot" | "transparency.refreshFoot" => {
@@ -2203,22 +2129,14 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                         };
                         if value != state.transparency {
                             state.transparency = value;
-                            write_input(
-                                &mut state,
-                                "flag",
-                                if value { "1" } else { "0" },
-                            );
+                            settings::set_bool("appearance", "transparency", value);
                             changed = true;
                         }
                     }
                     "transparency.toggle" => {
                         let value = !state.transparency;
                         state.transparency = value;
-                        write_input(
-                            &mut state,
-                            "flag",
-                            if value { "1" } else { "0" },
-                        );
+                        settings::set_bool("appearance", "transparency", value);
                         changed = true;
                     }
                     "transparency.setAmount" | "transparency.setLevel" => {
@@ -2227,16 +2145,14 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             .or_else(|| message.get("amount"))
                             .and_then(Value::as_f64)
                             .unwrap_or(state.amount);
-                        state.amount = value.clamp(0.0, AMOUNT_MAX);
-                        let text =
-                            fmt_num((state.amount * 100.0).round() / 100.0, 2);
-                        write_input(&mut state, "amount", &text);
+                        let value = ((value.clamp(0.0, AMOUNT_MAX) * 100.0).round() / 100.0);
+                        state.amount = value;
+                        settings::set_f64("appearance", "transparencyAmount", value);
                         changed = true;
                     }
                     "transparency.resetAmount" => {
                         state.amount = AMOUNT_DEF;
-                        let text = fmt_num((state.amount * 100.0).round() / 100.0, 2);
-                        write_input(&mut state, "amount", &text);
+                        settings::set_f64("appearance", "transparencyAmount", AMOUNT_DEF);
                         changed = true;
                     }
                     "blur.set" | "blur.setRadius" => {
@@ -2245,14 +2161,14 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             .or_else(|| message.get("radius"))
                             .and_then(Value::as_f64)
                             .unwrap_or(state.blur_radius);
-                        state.blur_radius = value.clamp(0.0, RADIUS_MAX);
-                        let text = fmt_num(state.blur_radius, 1);
-                        write_input(&mut state, "blur", &text);
+                        let value = (value.clamp(0.0, RADIUS_MAX) * 10.0).round() / 10.0;
+                        state.blur_radius = value;
+                        settings::set_f64("appearance", "blurRadius", value);
                         changed = true;
                     }
                     "blur.reset" => {
                         state.blur_radius = BLUR_DEF;
-                        write_input(&mut state, "blur", "16");
+                        settings::set_f64("appearance", "blurRadius", BLUR_DEF);
                         changed = true;
                     }
                     "corner.set" | "corner.setRadius" => {
@@ -2261,14 +2177,14 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             .or_else(|| message.get("radius"))
                             .and_then(Value::as_f64)
                             .unwrap_or(state.corner_radius);
-                        state.corner_radius = value.clamp(0.0, RADIUS_MAX);
-                        let text = fmt_num(state.corner_radius, 1);
-                        write_input(&mut state, "corner", &text);
+                        let value = (value.clamp(0.0, RADIUS_MAX) * 10.0).round() / 10.0;
+                        state.corner_radius = value;
+                        settings::set_f64("appearance", "cornerRadius", value);
                         changed = true;
                     }
                     "corner.reset" => {
                         state.corner_radius = CORNER_DEF;
-                        write_input(&mut state, "corner", "16");
+                        settings::set_f64("appearance", "cornerRadius", CORNER_DEF);
                         changed = true;
                     }
                     "apptheme.push" => {
@@ -2288,11 +2204,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             .unwrap_or(!state.rgb_enabled);
                         if value != state.rgb_enabled {
                             state.rgb_enabled = value;
-                            write_input(
-                                &mut state,
-                                "rgb",
-                                if value { "1" } else { "0" },
-                            );
+                            settings::set_bool("appearance", "staticRgb", value);
                             state.rgb_last_signature.clear();
                             if value {
                                 if state.rgb_available {

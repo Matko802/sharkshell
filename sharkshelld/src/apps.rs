@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use crate::{home, Ctx};
+use crate::{home, settings, Ctx};
 
 const BROWSER_MIMES: &[&str] = &[
     "text/html",
@@ -483,20 +483,12 @@ fn mimeapps_path() -> PathBuf {
     config_dir().join("mimeapps.list")
 }
 
-fn term_choice_path() -> PathBuf {
-    config_dir().join("sharkshell/default-terminal")
-}
-
 fn xdg_terms_path() -> PathBuf {
     config_dir().join("xdg-terminals.list")
 }
 
 fn kdeglobals_path() -> PathBuf {
     config_dir().join("kdeglobals")
-}
-
-fn pinned_path() -> PathBuf {
-    home().join(".cache/sharkshell/launcher-pinned.json")
 }
 
 fn write_file(path: &Path, text: &str) -> bool {
@@ -711,28 +703,37 @@ fn query_system_defaults() -> HashMap<String, String> {
     map
 }
 
-fn read_term_choice() -> String {
-    fs::read_to_string(term_choice_path())
-        .map(|text| text.trim().to_string())
-        .unwrap_or_default()
+fn read_term_choice() -> Option<String> {
+    let doc = settings::try_load()?;
+    Some(
+        settings::get_str(&doc, "apps", "defaultTerminal")
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+    )
 }
 
 fn write_term_choice(id: &str) {
+    settings::set_str("apps", "defaultTerminal", id);
     let text = format!("{}\n", id);
-    write_file(&term_choice_path(), &text);
     write_file(&xdg_terms_path(), &text);
 }
 
 fn load_pinned() -> Vec<String> {
-    fs::read_to_string(pinned_path())
-        .ok()
-        .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok())
+    let doc = settings::load();
+    settings::get_array(&doc, "apps", "launcherPinned")
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
 fn save_pinned(pins: &[String]) {
-    let text = serde_json::to_string(pins).unwrap_or_else(|_| "[]".to_string());
-    write_file(&pinned_path(), &text);
+    settings::set_value("apps", "launcherPinned", json!(pins));
 }
 
 fn find_entry<'a>(entries: &'a [Entry], id: &str) -> Option<&'a Entry> {
@@ -1084,10 +1085,11 @@ fn reload_config(state: &mut AppsState) -> bool {
         state.mime_defaults = parse_mimeapps(&state.mime_text);
         changed = true;
     }
-    let new_term = read_term_choice();
-    if new_term != state.term_choice {
-        state.term_choice = new_term;
-        changed = true;
+    if let Some(new_term) = read_term_choice() {
+        if new_term != state.term_choice {
+            state.term_choice = new_term;
+            changed = true;
+        }
     }
     let actions = compute_heal_actions(
         &state.entries,

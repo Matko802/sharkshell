@@ -31,10 +31,14 @@ Rectangle {
     "visualizer",
     "stayAwake"
   ]
-  readonly property string tilesPath: Quickshell.env("HOME") + "/.cache/sharkshell/qs-tiles.json"
-  readonly property real tileSlotSize: Math.max(0, (flick.width - 24) / 4 * 0.9)
-  readonly property real tileGap: Math.max(0, (flick.width - 4 * card.tileSlotSize) / 3)
-  readonly property bool hasAvailableTiles: card.optionalTileIds.some(id => !card.isTileAdded(id))
+  readonly property var allTileIds: ["wifi", ...card.optionalTileIds]
+  readonly property real tileGap: 10
+  readonly property real tileSlotSize: Math.max(0, (flick.width - 3 * card.tileGap) / 4)
+  readonly property var unusedTileIds: {
+    const added = card.tiles.map(t => t.id)
+    return card.allTileIds.filter(id => added.indexOf(id) < 0)
+  }
+  readonly property bool hasAudioStreams: Audio.streams.length > 0
 
   property bool active: true
   property bool swallowClicks: false
@@ -109,7 +113,7 @@ Rectangle {
     if (id === "bluetooth")
       return "Bluetooth"
     if (id === "performance")
-      return "Performance"
+      return PerfMode.modeName
     if (id === "dnd")
       return "Do Not Disturb"
     if (id === "darkMode")
@@ -157,7 +161,7 @@ Rectangle {
     if (id === "bluetooth")
       return qs.bluetoothOn
     if (id === "performance")
-      return PerfMode.mode === "performance"
+      return true
     if (id === "dnd")
       return NotificationServer.dnd
     if (id === "darkMode")
@@ -214,7 +218,7 @@ Rectangle {
 
   function sanitizeTiles(arr) {
     const out = []
-    const valid = ["wifi", ...card.optionalTileIds]
+    const valid = card.allTileIds
     if (Array.isArray(arr)) {
       for (let i = 0; i < arr.length; i++) {
         const item = arr[i]
@@ -223,34 +227,43 @@ Rectangle {
         const id = String(item.id || "")
         if (valid.indexOf(id) < 0 || out.some(t => t.id === id))
           continue
-        out.push({ id: id, span: id === "wifi" || parseInt(item.span, 10) === 2 ? 2 : 1 })
+        out.push({ id: id, span: parseInt(item.span, 10) === 2 ? 2 : 1 })
       }
     }
-    if (!out.some(t => t.id === "wifi"))
-      out.unshift({ id: "wifi", span: 2 })
     return out
   }
 
+  function loadTiles() {
+    const stored = SettingsStore.value("quickSettings", "tiles", null)
+    if (!Array.isArray(stored))
+      return
+    const next = card.sanitizeTiles(stored)
+    if (JSON.stringify(next) === JSON.stringify(card.tiles))
+      return
+    card.tiles = next
+  }
+
   function saveTiles() {
-    tilesFile.setText(JSON.stringify(card.tiles))
+    SettingsStore.set("quickSettings", "tiles", card.tiles)
   }
 
   function addTile(id) {
-    if (card.optionalTileIds.indexOf(id) < 0 || card.isTileAdded(id))
+    if (card.allTileIds.indexOf(id) < 0 || card.isTileAdded(id))
       return
     card.tiles = [...card.tiles, { id: id, span: 1 }]
     card.saveTiles()
   }
 
   function removeTile(id) {
-    if (id === "wifi")
+    const i = card.tileIndex(id)
+    if (i < 0)
       return
     card.tiles = card.tiles.filter(t => t.id !== id)
     card.saveTiles()
   }
 
   function setTileSpan(id, span) {
-    if (id === "wifi")
+    if (card.tileIndex(id) < 0)
       return
     const value = span === 2 ? 2 : 1
     card.tiles = card.tiles.map(t => t.id === id ? { id: t.id, span: value } : t)
@@ -343,32 +356,28 @@ Rectangle {
   }
 
   function tileSpan(id) {
-    if (id === "wifi")
-      return 2
     const i = card.tileIndex(id)
     if (i >= 0 && card.tiles[i].span === 2)
       return 2
     return 1
   }
 
-  FileView {
-    id: tilesFile
-    path: card.tilesPath
-    watchChanges: false
-    printErrors: false
-    onLoaded: {
-      const raw = text().trim()
-      if (raw === "")
-        return
-      try {
-        card.tiles = card.sanitizeTiles(JSON.parse(raw))
-      } catch (e) {}
+  Connections {
+    target: SettingsStore
+    function onReloaded() { card.loadTiles() }
+  }
+
+  Connections {
+    target: Audio
+    function onStreamsChanged() {
+      if (Audio.streams.length === 0)
+        card.volumeExpanded = false
     }
   }
 
-  Process {
-    running: true
-    command: ["mkdir", "-p", Quickshell.env("HOME") + "/.cache/sharkshell"]
+  Component.onCompleted: {
+    if (SettingsStore.ready)
+      card.loadTiles()
   }
 
   color: M3.overlay(M3.surfaceContainerLow, card.surfaceBlur ? Theme.surfaceAlpha : 1)
@@ -531,6 +540,8 @@ Rectangle {
         }
 
         RoundIconButton {
+          visible: card.hasAudioStreams
+          enabled: card.hasAudioStreams
           diameter: 30
           iconSize: 20
           icon: "expand_more"
@@ -551,7 +562,7 @@ Rectangle {
       }
 
       Item {
-        readonly property bool shown: card.volumeExpanded && !card.editing
+        readonly property bool shown: card.volumeExpanded && card.hasAudioStreams && !card.editing
         Layout.fillWidth: true
         Layout.preferredHeight: shown ? appVolumesCard.implicitHeight : 0
         visible: shown || height > 0.5
@@ -721,6 +732,7 @@ Rectangle {
         }
 
         Item {
+          visible: card.hasAudioStreams
           Layout.preferredWidth: 30
           Layout.preferredHeight: 30
           Layout.alignment: Qt.AlignVCenter
@@ -776,21 +788,21 @@ Rectangle {
 
       GridLayout {
         id: tileGrid
-        visible: card.editing || Network.wifiPresent || Network.ethDevices.length > 0 || card.tiles.length > 0
+        visible: card.tiles.length > 0 && (card.editing || card.tiles.some(t => t.id !== "wifi" || Network.wifiPresent || Network.ethDevices.length > 0))
         Layout.fillWidth: true
         columns: 4
         columnSpacing: card.tileGap
-        rowSpacing: 8
+        rowSpacing: card.tileGap
 
         Repeater {
           model: card.tiles
           delegate: TileButton {
             required property var modelData
             readonly property bool networkTile: modelData.id === "wifi"
-            readonly property bool wideTile: networkTile || modelData.span === 2
+            readonly property bool wideTile: modelData.span === 2
             readonly property real tileWidth: wideTile ? card.tileSlotSize * 2 + card.tileGap : card.tileSlotSize
 
-            visible: !networkTile || Network.wifiPresent || Network.ethDevices.length > 0
+            visible: card.editing || !networkTile || Network.wifiPresent || Network.ethDevices.length > 0
             wide: wideTile
             slotSize: card.tileSlotSize
             tileId: modelData.id
@@ -833,254 +845,83 @@ Rectangle {
               card.activity()
               card.toggleTile(modelData.id)
             }
+            onRemoveClicked: {
+              card.activity()
+              card.removeTile(modelData.id)
+            }
+            onResizeClicked: {
+              card.activity()
+              card.setTileSpan(modelData.id, card.tileSpan(modelData.id) === 2 ? 1 : 2)
+            }
           }
         }
       }
 
-      Rectangle {
-        visible: card.editing
+      GridLayout {
+        id: unusedGrid
+        visible: card.editing && card.unusedTileIds.length > 0
         Layout.fillWidth: true
-        implicitHeight: editInner.implicitHeight + 20
-        radius: M3.shapeExtraLarge
-        color: card.qsTile
+        columns: 4
+        columnSpacing: card.tileGap
+        rowSpacing: card.tileGap
 
-        ColumnLayout {
-          id: editInner
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.top: parent.top
-          anchors.margins: 10
-          spacing: 2
+        Repeater {
+          model: card.unusedTileIds
+          delegate: Item {
+            id: unusedSlot
+            required property string modelData
+            Layout.preferredWidth: card.tileSlotSize
+            Layout.minimumWidth: card.tileSlotSize
+            Layout.maximumWidth: card.tileSlotSize
+            Layout.preferredHeight: card.tileSlotSize + 18
+            Layout.minimumHeight: card.tileSlotSize + 18
+            Layout.maximumHeight: card.tileSlotSize + 18
 
-          RowLayout {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 26
-            spacing: 6
+            Rectangle {
+              id: unusedButton
+              width: card.tileSlotSize
+              height: card.tileSlotSize
+              radius: Math.min(M3.shapeFull, width / 2)
+              color: card.qsTile
+              scale: unusedLayer.pressed ? 0.95 : 1
 
-            Label {
-              text: "Edit Quick Settings"
-              color: card.qsOn
-              font.pixelSize: 12
-              font.weight: Font.DemiBold
-              Layout.alignment: Qt.AlignVCenter
+              Behavior on scale {
+                Anim {
+                  type: Anim.FastSpatial
+                }
+              }
+
+              TileIcon {
+                anchors.centerIn: parent
+                icon: card.tileIcon(unusedSlot.modelData)
+                size: 22
+                checked: false
+                activeColor: card.qsAccent
+                inactiveColor: card.qsOn
+              }
+
+              StateLayer {
+                id: unusedLayer
+                anchors.fill: parent
+                color: card.qsOn
+                onClicked: {
+                  card.activity()
+                  card.addTile(unusedSlot.modelData)
+                }
+              }
             }
 
             Label {
-              text: "Drag to reorder, resize, add, or remove tiles"
+              anchors.top: unusedButton.bottom
+              anchors.topMargin: 4
+              width: parent.width
+              text: card.tileLabel(unusedSlot.modelData)
               color: card.qsMuted
               font.pixelSize: 10
-              Layout.fillWidth: true
+              font.weight: Font.Medium
+              horizontalAlignment: Text.AlignHCenter
               elide: Text.ElideRight
-              Layout.alignment: Qt.AlignVCenter
-            }
-          }
-
-          Repeater {
-            model: card.tiles
-            delegate: Rectangle {
-              id: activeRow
-
-              required property var modelData
-              readonly property string tileId: modelData.id
-              readonly property bool fixed: tileId === "wifi"
-
-              Layout.fillWidth: true
-              implicitHeight: 36
-              radius: Math.min(implicitHeight / 2, M3.shapeFull)
-              color: activeHover.containsMouse ? Qt.rgba(card.qsOn.r, card.qsOn.g, card.qsOn.b, 0.06) : "transparent"
-
-              Behavior on color {
-                ColorAnimation {
-                  duration: M3.motionExpressiveFastEffects
-                }
-              }
-
-              MouseArea {
-                id: activeHover
-                anchors.fill: parent
-                hoverEnabled: true
-                acceptedButtons: Qt.NoButton
-              }
-
-              RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 4
-                anchors.rightMargin: 3
-                spacing: 5
-
-                Item {
-                  Layout.preferredWidth: 24
-                  Layout.preferredHeight: 24
-                  Layout.alignment: Qt.AlignVCenter
-
-                  QIcon {
-                    anchors.centerIn: parent
-                    name: card.tileIcon(activeRow.tileId)
-                    size: 15
-                    color: card.tileChecked(activeRow.tileId) ? card.qsAccent : card.qsMuted
-                  }
-                }
-
-                Label {
-                  text: card.tileLabel(activeRow.tileId)
-                  color: card.qsOn
-                  font.pixelSize: 12
-                  font.weight: Font.Medium
-                  Layout.fillWidth: true
-                  elide: Text.ElideRight
-                  Layout.alignment: Qt.AlignVCenter
-                }
-
-                Rectangle {
-                  visible: !activeRow.fixed
-                  Layout.preferredWidth: 46
-                  Layout.preferredHeight: 22
-                  Layout.alignment: Qt.AlignVCenter
-                  radius: Math.min(height / 2, M3.shapeFull)
-                  color: card.qsTrack
-
-                  Row {
-                    anchors.centerIn: parent
-                    spacing: 1
-
-                    Rectangle {
-                      width: 21
-                      height: 18
-                      radius: Math.min(height / 2, M3.shapeFull)
-                      color: card.tileSpan(activeRow.tileId) === 1 ? card.qsAccent : "transparent"
-
-                      Label {
-                        anchors.centerIn: parent
-                        text: "1"
-                        color: card.tileSpan(activeRow.tileId) === 1 ? card.qsAccentForeground : card.qsMuted
-                        font.pixelSize: 10
-                        font.weight: Font.Medium
-                      }
-
-                      MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                          card.activity()
-                          card.setTileSpan(activeRow.tileId, 1)
-                        }
-                      }
-                    }
-
-                    Rectangle {
-                      width: 21
-                      height: 18
-                      radius: Math.min(height / 2, M3.shapeFull)
-                      color: card.tileSpan(activeRow.tileId) === 2 ? card.qsAccent : "transparent"
-
-                      Label {
-                        anchors.centerIn: parent
-                        text: "2"
-                        color: card.tileSpan(activeRow.tileId) === 2 ? card.qsAccentForeground : card.qsMuted
-                        font.pixelSize: 10
-                        font.weight: Font.Medium
-                      }
-
-                      MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                          card.activity()
-                          card.setTileSpan(activeRow.tileId, 2)
-                        }
-                      }
-                    }
-                  }
-                }
-
-                RoundIconButton {
-                  visible: !activeRow.fixed
-                  diameter: 24
-                  iconSize: 14
-                  icon: "trash"
-                  fgColor: card.qsMuted
-                  Layout.alignment: Qt.AlignVCenter
-                  onClicked: {
-                    card.activity()
-                    card.removeTile(activeRow.tileId)
-                  }
-                }
-              }
-            }
-          }
-
-          Label {
-            visible: card.hasAvailableTiles
-            text: "Add tiles"
-            color: card.qsMuted
-            font.pixelSize: 10
-            font.weight: Font.DemiBold
-            Layout.fillWidth: true
-            Layout.topMargin: 4
-          }
-
-          Repeater {
-            model: card.optionalTileIds
-            delegate: Rectangle {
-              id: availableRow
-
-              required property string modelData
-              readonly property bool added: card.isTileAdded(modelData)
-
-              visible: !added
-              Layout.fillWidth: true
-              implicitHeight: 34
-              radius: Math.min(implicitHeight / 2, M3.shapeFull)
-              color: availableHover.containsMouse ? Qt.rgba(card.qsOn.r, card.qsOn.g, card.qsOn.b, 0.06) : "transparent"
-
-              MouseArea {
-                id: availableHover
-                anchors.fill: parent
-                hoverEnabled: true
-                acceptedButtons: Qt.NoButton
-              }
-
-              RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 4
-                anchors.rightMargin: 2
-                spacing: 8
-
-                Item {
-                  Layout.preferredWidth: 24
-                  Layout.preferredHeight: 24
-                  Layout.alignment: Qt.AlignVCenter
-
-                  QIcon {
-                    anchors.centerIn: parent
-                    name: card.tileIcon(availableRow.modelData)
-                    size: 15
-                    color: card.qsMuted
-                  }
-                }
-
-                Label {
-                  text: card.tileLabel(availableRow.modelData)
-                  color: card.qsOn
-                  font.pixelSize: 12
-                  font.weight: Font.Medium
-                  Layout.fillWidth: true
-                  elide: Text.ElideRight
-                  Layout.alignment: Qt.AlignVCenter
-                }
-
-                RoundIconButton {
-                  diameter: 24
-                  iconSize: 14
-                  icon: "plus"
-                  fgColor: card.qsAccent
-                  Layout.alignment: Qt.AlignVCenter
-                  onClicked: {
-                    card.activity()
-                    card.addTile(availableRow.modelData)
-                  }
-                }
-              }
+              maximumLineCount: 1
             }
           }
         }
@@ -1644,6 +1485,8 @@ Rectangle {
 
     signal circleClicked()
     signal bodyClicked()
+    signal removeClicked()
+    signal resizeClicked()
 
     implicitHeight: slotSize
     implicitWidth: wide ? slotSize * 2 + card.tileGap : slotSize
@@ -1793,6 +1636,36 @@ Rectangle {
           card.cancelTileDrag()
         }
       }
+    }
+
+    RoundIconButton {
+      visible: tb.editing && !tb.dragging
+      enabled: visible
+      diameter: 22
+      iconSize: 13
+      icon: "remove"
+      bgColor: M3.secondaryContainer
+      fgColor: M3.secondaryContainerOn
+      anchors.left: parent.left
+      anchors.top: parent.top
+      anchors.margins: 3
+      z: 30
+      onClicked: tb.removeClicked()
+    }
+
+    RoundIconButton {
+      visible: tb.editing && !tb.dragging
+      enabled: visible
+      diameter: 22
+      iconSize: 13
+      icon: "zoom_out_map"
+      bgColor: M3.secondaryContainer
+      fgColor: M3.secondaryContainerOn
+      anchors.right: parent.right
+      anchors.bottom: parent.bottom
+      anchors.margins: 3
+      z: 30
+      onClicked: tb.resizeClicked()
     }
   }
 }
