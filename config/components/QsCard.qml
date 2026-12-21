@@ -10,15 +10,15 @@ Rectangle {
   id: card
 
   readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
-  readonly property color qsSurface: "#ccd8d0"
-  readonly property color qsTile: "#e8ece8"
-  readonly property color qsAccent: "#1b4d48"
-  readonly property color qsOnAccent: "#f4faf6"
-  readonly property color qsOn: "#14201c"
-  readonly property color qsMuted: "#7e8b85"
-  readonly property color qsError: "#b3261e"
-  readonly property color qsTrack: Qt.rgba(0.945, 0.965, 0.952, 0.72)
-  readonly property color qsDivider: Qt.rgba(0.08, 0.15, 0.125, 0.16)
+  readonly property color qsTile: M3.surfaceContainerHighest
+  readonly property color qsAccent: M3.primary
+  readonly property color qsAccentForeground: M3.primaryOn
+  readonly property color qsOn: M3.surfaceOn
+  readonly property color qsMuted: M3.surfaceVariantOn
+  readonly property color qsError: M3.error
+  readonly property color qsTrack: M3.secondaryContainer
+  readonly property color qsTrackForeground: M3.secondaryContainerOn
+  readonly property color qsDivider: M3.outlineVariant
   readonly property string qsFont: Theme.googleFontFamily
 
   property bool active: true
@@ -35,8 +35,8 @@ Rectangle {
 
   signal activity()
 
-  color: M3.overlay(card.qsSurface, card.surfaceBlur ? Theme.surfaceAlpha : 1)
-  border.color: Qt.rgba(0.08, 0.15, 0.125, 0.10)
+  color: M3.overlay(M3.surfaceContainerLow, card.surfaceBlur ? Theme.surfaceAlpha : 1)
+  border.color: M3.borderActive
   border.width: Pixel.hairline(card.dpr)
   radius: M3.shapeExtraLarge
   antialiasing: true
@@ -67,16 +67,8 @@ Rectangle {
 
       property bool active: card.active
       property string pwFor: ""
-      property bool castOn: false
-      property bool airplaneOn: false
-      property bool autoRotate: true
-      property bool alarmOn: false
-      property bool homeOn: false
-      property bool locationOn: false
-      property bool editMode: false
-      property bool btFallback: false
-
-      readonly property bool bluetoothOn: Bluetooth.defaultAdapter ? Bluetooth.defaultAdapter.enabled : qs.btFallback
+      readonly property bool bluetoothAvailable: !!Bluetooth.defaultAdapter
+      readonly property bool bluetoothOn: qs.bluetoothAvailable && Bluetooth.defaultAdapter.enabled
       readonly property string userInitial: {
         const user = Quickshell.env("USER") || "M"
         return user.charAt(0).toUpperCase()
@@ -93,8 +85,6 @@ Rectangle {
         const adapter = Bluetooth.defaultAdapter
         if (adapter)
           adapter.enabled = !adapter.enabled
-        else
-          qs.btFallback = !qs.btFallback
       }
 
       function submitPw() {
@@ -116,17 +106,6 @@ Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: 30
         spacing: 4
-
-        RoundIconButton {
-          diameter: 30
-          iconSize: 19
-          icon: "edit"
-          fgColor: card.qsOn
-          onClicked: {
-            card.activity()
-            qs.editMode = !qs.editMode
-          }
-        }
 
         RoundIconButton {
           diameter: 30
@@ -177,13 +156,15 @@ Rectangle {
           Layout.fillWidth: true
           Layout.preferredHeight: 30
           Layout.alignment: Qt.AlignVCenter
-          icon: "brightness-high"
-          value: BrightnessState.bright < 0 ? 1 : BrightnessState.bright
+          icon: Audio.micMuted ? "mic-muted" : "mic"
+          value: Audio.micVol < 0 ? 0 : Audio.micVol / 100
           accent: card.qsAccent
-          accentForeground: card.qsOnAccent
-          trackForeground: card.qsOn
+          accentForeground: card.qsAccentForeground
+          trackForeground: card.qsTrackForeground
           trackColor: card.qsTrack
-          onMoved: v => BrightnessState.set(v)
+          iconClickable: true
+          onMoved: v => Audio.setMicVol(v * 100)
+          onIconClicked: Audio.toggleMicMute()
           onInteracted: card.activity()
         }
 
@@ -258,13 +239,15 @@ Rectangle {
           Layout.fillWidth: true
           Layout.preferredHeight: 30
           Layout.alignment: Qt.AlignVCenter
-          icon: "music-note"
+          icon: Audio.icon
           value: Audio.vol < 0 ? 0 : Audio.vol / 100
           accent: card.qsAccent
-          accentForeground: card.qsOnAccent
-          trackForeground: card.qsOn
+          accentForeground: card.qsAccentForeground
+          trackForeground: card.qsTrackForeground
           trackColor: card.qsTrack
+          iconClickable: true
           onMoved: v => Audio.setVol(v * 100)
+          onIconClicked: Audio.toggleMute()
           onInteracted: card.activity()
         }
 
@@ -280,7 +263,7 @@ Rectangle {
           iconSize: 20
           icon: "more-vert"
           bgColor: card.qsAccent
-          fgColor: card.qsOnAccent
+          fgColor: card.qsAccentForeground
           Layout.alignment: Qt.AlignVCenter
           onClicked: {
             card.activity()
@@ -289,213 +272,126 @@ Rectangle {
         }
       }
 
-      ColumnLayout {
+      RowLayout {
+        visible: BrightnessState.available
         Layout.fillWidth: true
+        Layout.preferredHeight: 30
         spacing: 10
 
-        RowLayout {
+        ExpressiveSlider {
           Layout.fillWidth: true
-          Layout.preferredHeight: 40
-          spacing: 8
+          Layout.preferredHeight: 30
+          Layout.alignment: Qt.AlignVCenter
+          icon: BrightnessState.bright < 0.25 ? "brightness-low" : "brightness-high"
+          value: BrightnessState.bright < 0 ? 0 : BrightnessState.bright
+          accent: card.qsAccent
+          accentForeground: card.qsAccentForeground
+          trackForeground: card.qsTrackForeground
+          trackColor: card.qsTrack
+          onMoved: v => BrightnessState.set(v)
+          onInteracted: card.activity()
+        }
+      }
 
-          TileButton {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            icon: Network.wifiToggleChecked ? Network.sigIcon(Network.sig) : "wifi-off"
-            label: "Wi-Fi"
-            checked: Network.wifiToggleChecked
-            accent: card.qsAccent
-            accentForeground: card.qsOnAccent
-            tileColor: card.qsTile
-            tileForeground: card.qsOn
-            onClicked: {
-              card.activity()
-              if (Network.wifiToggleChecked) {
-                Network.toggleWifi()
-              } else {
-                Network.toggleWifi()
-                if (Network.wifiPresent)
-                  Network.expanded = true
-              }
-            }
-            onRightClicked: {
-              card.activity()
-              if (Network.wifiPresent && Network.wifiToggleChecked)
-                Network.expanded = !Network.expanded
-            }
+      RowLayout {
+        visible: Network.wifiPresent || qs.bluetoothAvailable
+        Layout.fillWidth: true
+        Layout.preferredHeight: 40
+        spacing: 8
+
+        TileButton {
+          visible: Network.wifiPresent
+          Layout.fillWidth: true
+          Layout.fillHeight: true
+          icon: Network.wifiToggleChecked ? Network.sigIcon(Network.sig) : "wifi-off"
+          label: "Wi-Fi"
+          checked: Network.wifiToggleChecked
+          accent: card.qsAccent
+          accentForeground: card.qsAccentForeground
+          tileColor: card.qsTile
+          tileForeground: card.qsOn
+          onCircleClicked: {
+            card.activity()
+            Network.toggleWifi()
           }
-
-          TileButton {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            icon: qs.bluetoothOn ? "bluetooth" : "bluetooth-off"
-            label: "Bluetooth"
-            checked: qs.bluetoothOn
-            accent: card.qsAccent
-            accentForeground: card.qsOnAccent
-            tileColor: card.qsTile
-            tileForeground: card.qsOn
-            onClicked: {
-              card.activity()
-              qs.toggleBluetooth()
-            }
+          onBodyClicked: {
+            card.activity()
+            if (!Network.wifiToggleChecked)
+              Network.toggleWifi()
+            Network.expanded = !Network.expanded
           }
         }
 
-        RowLayout {
+        TileButton {
+          visible: qs.bluetoothAvailable
           Layout.fillWidth: true
-          Layout.preferredHeight: 40
-          spacing: 8
-
-          TileButton {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            icon: "cast"
-            label: "Cast"
-            checked: qs.castOn
-            accent: card.qsAccent
-            accentForeground: card.qsOnAccent
-            tileColor: card.qsTile
-            tileForeground: card.qsOn
-            onClicked: {
-              card.activity()
-              qs.castOn = !qs.castOn
-            }
+          Layout.fillHeight: true
+          icon: qs.bluetoothOn ? "bluetooth" : "bluetooth-off"
+          label: "Bluetooth"
+          checked: qs.bluetoothOn
+          accent: card.qsAccent
+          accentForeground: card.qsAccentForeground
+          tileColor: card.qsTile
+          tileForeground: card.qsOn
+          onCircleClicked: {
+            card.activity()
+            qs.toggleBluetooth()
           }
+          onBodyClicked: {
+            card.activity()
+            qs.toggleBluetooth()
+          }
+        }
+      }
 
-          TileButton {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            icon: "do-not-disturb-on"
-            label: "Modes"
-            checked: NotificationServer.dnd
-            accent: card.qsAccent
-            accentForeground: card.qsOnAccent
-            tileColor: card.qsTile
-            tileForeground: card.qsOn
-            onClicked: {
-              card.activity()
-              NotificationServer.toggleDnd()
-            }
+      RowLayout {
+        Layout.fillWidth: true
+        Layout.preferredHeight: 40
+        spacing: 8
+
+        TileButton {
+          Layout.fillWidth: true
+          Layout.fillHeight: true
+          icon: "do-not-disturb-on"
+          label: "Modes"
+          checked: NotificationServer.dnd
+          accent: card.qsAccent
+          accentForeground: card.qsAccentForeground
+          tileColor: card.qsTile
+          tileForeground: card.qsOn
+          onCircleClicked: {
+            card.activity()
+            NotificationServer.toggleDnd()
+          }
+          onBodyClicked: {
+            card.activity()
+            NotificationServer.toggleDnd()
           }
         }
 
-        RowLayout {
-          Layout.fillWidth: true
-          Layout.preferredHeight: 40
-          spacing: 8
+        Repeater {
+          model: Network.ethDevices
+          delegate: TileButton {
+            required property var modelData
 
-          TileButton {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            icon: "airplane"
-            checked: qs.airplaneOn
+            icon: "network-wired"
+            label: modelData.name
+            checked: Network.ethChecked(modelData.name)
+            interactive: modelData.state !== "unavailable" && modelData.state !== "unmanaged"
             accent: card.qsAccent
-            accentForeground: card.qsOnAccent
+            accentForeground: card.qsAccentForeground
             tileColor: card.qsTile
             tileForeground: card.qsOn
-            onClicked: {
+            onCircleClicked: {
               card.activity()
-              qs.airplaneOn = !qs.airplaneOn
-              if (qs.airplaneOn) {
-                if (Network.wifiToggleChecked)
-                  Network.toggleWifi()
-                if (qs.bluetoothOn)
-                  qs.toggleBluetooth()
-              }
+              Network.setEthernet(modelData.name, !Network.ethChecked(modelData.name))
             }
-          }
-
-          TileButton {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            icon: "screen-rotation"
-            checked: qs.autoRotate
-            accent: card.qsAccent
-            accentForeground: card.qsOnAccent
-            tileColor: card.qsTile
-            tileForeground: card.qsOn
-            onClicked: {
+            onBodyClicked: {
               card.activity()
-              qs.autoRotate = !qs.autoRotate
+              Network.setEthernet(modelData.name, !Network.ethChecked(modelData.name))
             }
-          }
-
-          TileButton {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            icon: "add-box"
-            checked: qs.editMode
-            accent: card.qsAccent
-            accentForeground: card.qsOnAccent
-            tileColor: card.qsTile
-            tileForeground: card.qsOn
-            onClicked: {
-              card.activity()
-              qs.editMode = !qs.editMode
-            }
-          }
-
-          TileButton {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            icon: "alarm"
-            checked: qs.alarmOn
-            accent: card.qsAccent
-            accentForeground: card.qsOnAccent
-            tileColor: card.qsTile
-            tileForeground: card.qsOn
-            onClicked: {
-              card.activity()
-              qs.alarmOn = !qs.alarmOn
-            }
-          }
-        }
-
-        RowLayout {
-          Layout.fillWidth: true
-          Layout.preferredHeight: 40
-          spacing: 8
-
-          TileButton {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            icon: "home"
-            checked: qs.homeOn
-            accent: card.qsAccent
-            accentForeground: card.qsOnAccent
-            tileColor: card.qsTile
-            tileForeground: card.qsOn
-            inactiveIconColor: card.qsMuted
-            onClicked: {
-              card.activity()
-              qs.homeOn = !qs.homeOn
-            }
-          }
-
-          TileButton {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            icon: "my-location"
-            checked: qs.locationOn
-            accent: card.qsAccent
-            accentForeground: card.qsOnAccent
-            tileColor: card.qsTile
-            tileForeground: card.qsOn
-            onClicked: {
-              card.activity()
-              qs.locationOn = !qs.locationOn
-            }
-          }
-
-          Item {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-          }
-
-          Item {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
           }
         }
       }
@@ -631,7 +527,7 @@ Rectangle {
                   echoMode: TextInput.Password
                   color: card.qsOn
                   selectionColor: card.qsAccent
-                  selectedTextColor: card.qsOnAccent
+                  selectedTextColor: card.qsAccentForeground
                   font.family: card.qsFont
                   font.pixelSize: 12
                   verticalAlignment: TextInput.AlignVCenter
@@ -690,12 +586,12 @@ Rectangle {
                   implicitWidth: 76
                   implicitHeight: 28
                   radius: 14
-                  color: connectMa.pressed ? Qt.darker(card.qsAccent, 1.1) : card.qsAccent
+                  color: connectMa.pressed ? Qt.darker(card.qsAccent, 1.15) : card.qsAccent
 
                   Label {
                     anchors.centerIn: parent
                     text: "Connect"
-                    color: card.qsOnAccent
+                    color: card.qsAccentForeground
                     font.pixelSize: 12
                     font.weight: Font.Medium
                   }
@@ -716,11 +612,11 @@ Rectangle {
             Flickable {
               id: netFlick
               Layout.fillWidth: true
-              Layout.preferredHeight: Math.min(netCol.height, 150)
+              Layout.preferredHeight: Math.min(netCol.implicitHeight, 150)
               visible: Network.networks.length > 0
               clip: true
               contentWidth: netFlick.width
-              contentHeight: netCol.height
+              contentHeight: netCol.implicitHeight
               boundsBehavior: Flickable.StopAtBounds
               flickableDirection: Flickable.VerticalFlick
 
@@ -848,7 +744,7 @@ Rectangle {
     renderType: Text.NativeRendering
     textFormat: Text.PlainText
     font.family: Theme.googleFontFamily
-    color: "#14201c"
+    color: M3.surfaceOn
     verticalAlignment: Text.AlignVCenter
 
     Behavior on color {
@@ -866,8 +762,8 @@ Rectangle {
     property string icon
     property int size: 20
     property bool checked: false
-    property color activeColor: "#f4faf6"
-    property color inactiveColor: "#14201c"
+    property color activeColor: M3.primaryOn
+    property color inactiveColor: M3.surfaceOn
 
     implicitWidth: size
     implicitHeight: size
@@ -910,7 +806,7 @@ Rectangle {
     property int iconSize: 20
     property int diameter: 30
     property color bgColor: "transparent"
-    property color fgColor: "#14201c"
+    property color fgColor: M3.surfaceOn
 
     signal clicked()
 
@@ -955,20 +851,21 @@ Rectangle {
     property string icon
     property string label: ""
     property bool checked: false
-    property int iconSize: tb.label !== "" ? 20 : 22
-    property color accent: "#1b4d48"
-    property color accentForeground: "#f4faf6"
-    property color tileColor: "#e8ece8"
-    property color tileForeground: "#14201c"
-    property color inactiveIconColor: tileForeground
+    property bool interactive: true
+    property color accent: M3.primary
+    property color accentForeground: M3.primaryOn
+    property color tileColor: M3.surfaceContainerHighest
+    property color tileForeground: M3.surfaceOn
 
-    signal clicked()
-    signal rightClicked()
+    signal circleClicked()
+    signal bodyClicked()
 
     implicitHeight: 40
+    implicitWidth: 150
     radius: height / 2
     color: checked ? accent : tileColor
-    scale: stateLayer.pressed ? 0.96 : 1
+    opacity: interactive ? 1 : 0.5
+    scale: (bodyLayer.pressed || circleLayer.pressed) ? 0.97 : 1
 
     Behavior on color {
       ColorAnimation {
@@ -985,54 +882,62 @@ Rectangle {
     }
 
     StateLayer {
-      id: stateLayer
+      id: bodyLayer
       anchors.fill: parent
+      disabled: !tb.interactive
       color: tb.checked ? tb.accentForeground : tb.tileForeground
-      acceptedButtons: Qt.LeftButton | Qt.RightButton
-      onClicked: mouse => {
-        if (mouse.button === Qt.RightButton)
-          tb.rightClicked()
-        else
-          tb.clicked()
-      }
+      onClicked: tb.bodyClicked()
     }
 
-    RowLayout {
-      visible: tb.label !== ""
-      anchors.fill: parent
-      anchors.leftMargin: 15
-      anchors.rightMargin: 12
-      spacing: 8
+    Rectangle {
+      id: iconCircle
+      x: 5
+      anchors.verticalCenter: parent.verticalCenter
+      width: 30
+      height: 30
+      radius: 15
+      color: tb.checked
+        ? Qt.rgba(tb.accentForeground.r, tb.accentForeground.g, tb.accentForeground.b, 0.18)
+        : Qt.rgba(tb.tileForeground.r, tb.tileForeground.g, tb.tileForeground.b, 0.08)
+
+      Behavior on color {
+        ColorAnimation {
+          duration: M3.motionExpressiveDefaultEffects
+          easing.type: Easing.BezierSpline
+          easing.bezierCurve: M3.expressiveDefaultEffects
+        }
+      }
+
+      StateLayer {
+        id: circleLayer
+        anchors.fill: parent
+        disabled: !tb.interactive
+        color: tb.checked ? tb.accentForeground : tb.tileForeground
+        onClicked: tb.circleClicked()
+      }
 
       TileIcon {
+        anchors.centerIn: parent
         icon: tb.icon
-        size: tb.iconSize
+        size: 20
         checked: tb.checked
         activeColor: tb.accentForeground
-        inactiveColor: tb.inactiveIconColor
-        Layout.alignment: Qt.AlignVCenter
-      }
-
-      Label {
-        Layout.fillWidth: true
-        Layout.alignment: Qt.AlignVCenter
-        text: tb.label
-        color: tb.checked ? tb.accentForeground : tb.tileForeground
-        font.pixelSize: 13
-        font.weight: Font.Medium
-        elide: Text.ElideRight
-        maximumLineCount: 1
+        inactiveColor: tb.tileForeground
       }
     }
 
-    TileIcon {
-      visible: tb.label === ""
-      anchors.centerIn: parent
-      icon: tb.icon
-      size: tb.iconSize
-      checked: tb.checked
-      activeColor: tb.accentForeground
-      inactiveColor: tb.inactiveIconColor
+    Label {
+      anchors.left: iconCircle.right
+      anchors.leftMargin: 8
+      anchors.right: parent.right
+      anchors.rightMargin: 12
+      anchors.verticalCenter: parent.verticalCenter
+      text: tb.label
+      color: tb.checked ? tb.accentForeground : tb.tileForeground
+      font.pixelSize: 13
+      font.weight: Font.Medium
+      elide: Text.ElideRight
+      maximumLineCount: 1
     }
   }
 
@@ -1042,10 +947,11 @@ Rectangle {
     property real value: 0
     property string icon: ""
     property int iconSize: 20
-    property color accent: "#1b4d48"
-    property color accentForeground: "#f4faf6"
-    property color trackForeground: "#14201c"
-    property color trackColor: Qt.rgba(0.945, 0.965, 0.952, 0.72)
+    property color accent: M3.primary
+    property color accentForeground: M3.primaryOn
+    property color trackForeground: M3.secondaryContainerOn
+    property color trackColor: M3.secondaryContainer
+    property bool iconClickable: false
     property bool dragging: false
     property bool held: false
     property real heldValue: 0
@@ -1058,6 +964,7 @@ Rectangle {
 
     signal moved(real v)
     signal interacted()
+    signal iconClicked()
 
     implicitHeight: 30
 
@@ -1176,6 +1083,28 @@ Rectangle {
         }
         sroot.held = false
         holdTimer.stop()
+      }
+      onWheel: wheel => {
+        if (wheel.angleDelta.y === 0)
+          return
+        wheel.accepted = true
+        sroot.wheelBy(wheel.angleDelta.y > 0 ? 0.05 : -0.05)
+      }
+    }
+
+    MouseArea {
+      visible: sroot.iconClickable
+      enabled: sroot.iconClickable
+      anchors.right: parent.right
+      anchors.rightMargin: 2
+      anchors.verticalCenter: parent.verticalCenter
+      width: sroot.iconSize + 10
+      height: sroot.height
+      cursorShape: Qt.PointingHandCursor
+      preventStealing: true
+      onClicked: {
+        sroot.iconClicked()
+        sroot.interacted()
       }
       onWheel: wheel => {
         if (wheel.angleDelta.y === 0)
