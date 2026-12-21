@@ -1509,10 +1509,10 @@ Rectangle {
 
     implicitHeight: slotSize
     implicitWidth: wide ? slotSize * 2 + 8 : slotSize
-    radius: Math.min(M3.shapeExtraLarge, Math.min(width, height) / 2)
+    radius: Math.min(width, height) / 2
     color: checked ? accent : tileColor
     opacity: dragging ? 0.92 : (interactive ? 1 : 0.5)
-    scale: dragging ? 1.04 : ((bodyLayer.pressed || circleLayer.pressed) ? 0.97 : 1)
+    scale: dragging ? 1.04 : ((bodyLayer.pressed || (wide && circleLayer.pressed)) ? 0.97 : 1)
     z: dragging ? 20 : 0
 
     Behavior on color {
@@ -1542,45 +1542,68 @@ Rectangle {
       onClicked: tb.bodyClicked()
     }
 
-    Item {
-      id: iconBox
+    Rectangle {
+      id: iconCircle
+      visible: tb.wide
 
-      readonly property real boxSize: tb.wide ? 18 : 24
+      readonly property real circleSize: Math.max(0, Math.min(44, tb.height - 20))
 
-      x: tb.wide ? 10 : (tb.width - width) / 2
-      y: tb.wide ? (tb.height - height) / 2 : Math.max(6, tb.height * 0.14)
-      width: boxSize
-      height: boxSize
+      x: 8
+      y: (tb.height - height) / 2
+      width: circleSize
+      height: circleSize
+      radius: width / 2
+      color: tb.checked
+        ? tb.accentForeground
+        : Qt.rgba(tb.tileForeground.r, tb.tileForeground.g, tb.tileForeground.b, 0.12)
+
+      Behavior on color {
+        ColorAnimation {
+          duration: M3.motionExpressiveDefaultEffects
+          easing.type: Easing.BezierSpline
+          easing.bezierCurve: M3.expressiveDefaultEffects
+        }
+      }
 
       StateLayer {
         id: circleLayer
         anchors.fill: parent
         disabled: !tb.interactive || tb.editing
-        showHoverBackground: false
-        color: tb.checked ? tb.accentForeground : tb.tileForeground
+        color: tb.checked ? tb.accent : tb.tileForeground
         onClicked: tb.circleClicked()
       }
 
       TileIcon {
         anchors.centerIn: parent
         icon: tb.icon
-        size: tb.wide ? 17 : 19
+        size: 20
         checked: tb.checked
-        activeColor: tb.accentForeground
+        activeColor: tb.accent
         inactiveColor: tb.tileForeground
       }
     }
 
+    TileIcon {
+      visible: !tb.wide
+      anchors.centerIn: parent
+      icon: tb.icon
+      size: 22
+      checked: tb.checked
+      activeColor: tb.accentForeground
+      inactiveColor: tb.tileForeground
+    }
+
     Label {
-      x: tb.wide ? iconBox.x + iconBox.width + 8 : 4
-      y: tb.wide ? (tb.height - Math.min(18, tb.height)) / 2 : iconBox.y + iconBox.height + 2
-      width: tb.wide ? tb.width - x - 8 : tb.width - 8
-      height: tb.wide ? Math.min(18, tb.height) : Math.max(0, Math.min(14, tb.height - y - 4))
+      visible: tb.wide
+      x: iconCircle.x + iconCircle.width + 10
+      y: (tb.height - Math.min(18, tb.height)) / 2
+      width: tb.width - x - 8
+      height: Math.min(18, tb.height)
       text: tb.label
       color: tb.checked ? tb.accentForeground : tb.tileForeground
-      font.pixelSize: tb.wide ? 11 : 9
+      font.pixelSize: 11
       font.weight: Font.Medium
-      horizontalAlignment: tb.wide ? Text.AlignLeft : Text.AlignHCenter
+      horizontalAlignment: Text.AlignLeft
       verticalAlignment: Text.AlignVCenter
       elide: Text.ElideRight
       maximumLineCount: 1
