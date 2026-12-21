@@ -38,6 +38,7 @@ Singleton {
     "user-circle": 0xE853,
     "pan-up": 0xE5CE,
     "pan-down": 0xE5CF,
+    "drag-indicator": 0xE945,
     "expand_more": 0xE5CF,
     "plus": 0xE145,
     "select-all": 0xE162,

@@ -40,13 +40,23 @@ Rectangle {
   property bool open: false
   property bool surfaceBlur: true
   property bool editing: false
-  property var tiles: [{ id: "wifi", span: 1 }, { id: "bluetooth", span: 1 }]
+  property var tiles: [{ id: "wifi", span: 2 }, { id: "bluetooth", span: 1 }]
   property real restY: 0
+  property string dragTileId: ""
+  property int dragFromIndex: -1
+  property int dragTargetIndex: -1
+  property real dragStartY: 0
+  property real dragDeltaY: 0
+  readonly property real editRowStep: 38
   readonly property real contentHeight: qs.implicitHeight
   readonly property bool shown: card.offsetScale < 1
   property real offsetScale: card.open ? 0 : 1
   Behavior on offsetScale {
     Anim {}
+  }
+  onEditingChanged: {
+    if (!card.editing)
+      card.cancelTileDrag()
   }
 
   signal activity()
@@ -210,11 +220,11 @@ Rectangle {
         const id = String(item.id || "")
         if (valid.indexOf(id) < 0 || out.some(t => t.id === id))
           continue
-        out.push({ id: id, span: id !== "wifi" && parseInt(item.span, 10) === 2 ? 2 : 1 })
+        out.push({ id: id, span: id === "wifi" || parseInt(item.span, 10) === 2 ? 2 : 1 })
       }
     }
     if (!out.some(t => t.id === "wifi"))
-      out.unshift({ id: "wifi", span: 1 })
+      out.unshift({ id: "wifi", span: 2 })
     return out
   }
 
@@ -252,17 +262,58 @@ Rectangle {
     return target >= 0 && target < card.tiles.length
   }
 
-  function moveTile(id, delta) {
+  function moveTileTo(id, target) {
     const i = card.tileIndex(id)
-    const target = i + delta
-    if (i < 0 || target < 0 || target >= card.tiles.length)
+    if (i < 0 || target < 0 || target >= card.tiles.length || i === target)
       return
     const next = [...card.tiles]
-    const item = next[i]
-    next[i] = next[target]
-    next[target] = item
+    const item = next.splice(i, 1)[0]
+    next.splice(target, 0, item)
     card.tiles = next
     card.saveTiles()
+  }
+
+  function moveTile(id, delta) {
+    const i = card.tileIndex(id)
+    if (i < 0)
+      return
+    card.moveTileTo(id, i + delta)
+  }
+
+  function beginTileDrag(id, y) {
+    const i = card.tileIndex(id)
+    if (i < 0)
+      return
+    card.dragTileId = id
+    card.dragFromIndex = i
+    card.dragTargetIndex = i
+    card.dragStartY = y
+    card.dragDeltaY = 0
+  }
+
+  function updateTileDrag(y) {
+    if (card.dragTileId === "")
+      return
+    card.dragDeltaY = y - card.dragStartY
+    const steps = Math.round(card.dragDeltaY / card.editRowStep)
+    card.dragTargetIndex = Math.max(0, Math.min(card.tiles.length - 1, card.dragFromIndex + steps))
+  }
+
+  function cancelTileDrag() {
+    card.dragTileId = ""
+    card.dragFromIndex = -1
+    card.dragTargetIndex = -1
+    card.dragStartY = 0
+    card.dragDeltaY = 0
+  }
+
+  function endTileDrag() {
+    if (card.dragTileId === "")
+      return
+    const id = card.dragTileId
+    const target = card.dragTargetIndex
+    card.cancelTileDrag()
+    card.moveTileTo(id, target)
   }
 
   function tileIndex(id) {
@@ -278,8 +329,10 @@ Rectangle {
   }
 
   function tileSpan(id) {
+    if (id === "wifi")
+      return 2
     const i = card.tileIndex(id)
-    if (i >= 0 && id !== "wifi" && card.tiles[i].span === 2)
+    if (i >= 0 && card.tiles[i].span === 2)
       return 2
     return 1
   }
@@ -326,6 +379,7 @@ Rectangle {
     contentWidth: flick.width
     contentHeight: qs.height
     clip: true
+    interactive: card.dragTileId === ""
     boundsBehavior: Flickable.StopAtBounds
     flickableDirection: Flickable.VerticalFlick
 
@@ -344,6 +398,7 @@ Rectangle {
           Network.expanded = false
           qs.pwFor = ""
           card.editing = false
+          card.cancelTileDrag()
         }
       }
 
@@ -591,7 +646,7 @@ Rectangle {
             readonly property bool networkTile: modelData.id === "wifi"
 
             visible: !networkTile || Network.wifiPresent || Network.ethDevices.length > 0
-            wide: !networkTile && modelData.span === 2
+            wide: networkTile || modelData.span === 2
             slotSize: card.tileSlotSize
             Layout.fillWidth: true
             Layout.columnSpan: wide ? 2 : 1
@@ -655,7 +710,7 @@ Rectangle {
             }
 
             Label {
-              text: "Move, resize, add, or remove tiles"
+              text: "Drag to reorder, resize, add, or remove tiles"
               color: card.qsMuted
               font.pixelSize: 10
               Layout.fillWidth: true
@@ -674,17 +729,77 @@ Rectangle {
               readonly property bool fixed: tileId === "wifi"
               readonly property bool canMoveUp: card.canMoveTile(tileId, -1)
               readonly property bool canMoveDown: card.canMoveTile(tileId, 1)
+              readonly property int rowIndex: card.tileIndex(tileId)
+              readonly property bool dragging: card.dragTileId === tileId
+              readonly property real dragShift: {
+                if (card.dragTileId === "" || dragging)
+                  return 0
+                const from = card.dragFromIndex
+                const to = card.dragTargetIndex
+                if (from < to && rowIndex > from && rowIndex <= to)
+                  return -card.editRowStep
+                if (from > to && rowIndex >= to && rowIndex < from)
+                  return card.editRowStep
+                return 0
+              }
 
               Layout.fillWidth: true
               implicitHeight: 36
               radius: Math.min(implicitHeight / 2, M3.shapeFull)
-              color: activeHover.containsMouse ? Qt.rgba(card.qsOn.r, card.qsOn.g, card.qsOn.b, 0.06) : "transparent"
+              color: dragging
+                ? Qt.rgba(card.qsAccent.r, card.qsAccent.g, card.qsAccent.b, 0.16)
+                : (activeHover.containsMouse ? Qt.rgba(card.qsOn.r, card.qsOn.g, card.qsOn.b, 0.06) : "transparent")
+              z: dragging ? 10 : 0
+              opacity: dragging ? 0.92 : 1
+
+              Behavior on color {
+                ColorAnimation {
+                  duration: M3.motionExpressiveFastEffects
+                }
+              }
+
+              transform: Translate {
+                y: activeRow.dragging ? card.dragDeltaY : activeRow.dragShift
+              }
 
               MouseArea {
                 id: activeHover
                 anchors.fill: parent
                 hoverEnabled: true
-                acceptedButtons: Qt.NoButton
+                acceptedButtons: Qt.LeftButton
+                preventStealing: true
+                cursorShape: activeRow.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+
+                property real pressY: 0
+                property bool dragging: false
+
+                onPressed: mouse => {
+                  pressY = activeRow.mapToItem(editInner, mouse.x, mouse.y).y
+                  dragging = false
+                }
+                onPositionChanged: mouse => {
+                  if (!pressed)
+                    return
+                  const y = activeRow.mapToItem(editInner, mouse.x, mouse.y).y
+                  if (!dragging) {
+                    if (Math.abs(y - pressY) < 6)
+                      return
+                    dragging = true
+                    card.activity()
+                    card.beginTileDrag(activeRow.tileId, pressY)
+                  }
+                  card.updateTileDrag(y)
+                }
+                onReleased: {
+                  if (dragging)
+                    card.endTileDrag()
+                  dragging = false
+                }
+                onCanceled: {
+                  if (dragging)
+                    card.cancelTileDrag()
+                  dragging = false
+                }
               }
 
               RowLayout {
@@ -692,6 +807,19 @@ Rectangle {
                 anchors.leftMargin: 4
                 anchors.rightMargin: 3
                 spacing: 5
+
+                Item {
+                  Layout.preferredWidth: 14
+                  Layout.preferredHeight: 24
+                  Layout.alignment: Qt.AlignVCenter
+
+                  QIcon {
+                    anchors.centerIn: parent
+                    name: "drag-indicator"
+                    size: 14
+                    color: activeRow.dragging ? card.qsAccent : card.qsMuted
+                  }
+                }
 
                 Item {
                   Layout.preferredWidth: 24
