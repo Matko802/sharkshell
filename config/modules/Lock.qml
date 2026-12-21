@@ -34,7 +34,6 @@ Scope {
   }
 
   WlSessionLock {
-    id: lock
     locked: LockState.locked
 
       surface: Component {
@@ -143,7 +142,6 @@ Scope {
         }
 
         Rectangle {
-          id: loginCard
           anchors.centerIn: parent
           width: 340
           height: content.height + 48
@@ -160,7 +158,6 @@ Scope {
           spacing: 8
 
           ColumnLayout {
-            id: topBlock
             Layout.alignment: Qt.AlignHCenter
             Layout.preferredWidth: 280
             Layout.preferredHeight: surf.contentShown ? implicitHeight : 0
@@ -230,7 +227,6 @@ Scope {
           }
 
           ColumnLayout {
-            id: bottomBlock
             Layout.alignment: Qt.AlignHCenter
             Layout.preferredWidth: 280
             Layout.preferredHeight: surf.contentShown ? implicitHeight : 0
@@ -345,7 +341,6 @@ Scope {
         }
 
         Item {
-          id: powerClip
           anchors.fill: parent
           visible: (PowerState.open || PowerState.closePending) && LockState.locked && surf.contentShown
 

@@ -191,20 +191,9 @@ Scope {
     posYFile.setText(String(root.positionY))
   }
 
-  function setPreset(name) {
-    root.position = name
-    posXFile.setText(String(root.positionX))
-    posYFile.setText(String(root.positionY))
-  }
-
   function setLock(p) {
     root.lockPath = p
     lockFile.setText(p)
-  }
-
-  function clearLock() {
-    root.lockPath = ""
-    lockFile.setText("")
   }
 
   function resetPosition() {
@@ -231,39 +220,4 @@ Scope {
     lockPosYFile.setText(String(root.lockPositionY))
   }
 
-  function setLockPreset(name) {
-    root.lockPosition = name
-    lockPosXFile.setText(String(root.lockPositionX))
-    lockPosYFile.setText(String(root.lockPositionY))
-  }
-
-  function nearestPreset() {
-    var x = root.positionX, y = root.positionY;
-    function near(v) {
-      if (v < 0.25) return 0;
-      if (v > 0.75) return 2;
-      return 1;
-    }
-    var nx = near(x), ny = near(y);
-    function close(v) {
-      return v < 0.05 || (v > 0.45 && v < 0.55) || v > 0.95;
-    }
-    if (!close(x) || !close(y)) return "custom";
-    return [["topLeft", "topCenter", "topRight"], ["centerLeft", "center", "centerRight"], ["bottomLeft", "bottomCenter", "bottomRight"]][ny][nx];
-  }
-
-  function nearestLockPreset() {
-    var x = root.lockPositionX, y = root.lockPositionY;
-    function near(v) {
-      if (v < 0.25) return 0;
-      if (v > 0.75) return 2;
-      return 1;
-    }
-    var nx = near(x), ny = near(y);
-    function close(v) {
-      return v < 0.05 || (v > 0.45 && v < 0.55) || v > 0.95;
-    }
-    if (!close(x) || !close(y)) return "custom";
-    return [["topLeft", "topCenter", "topRight"], ["centerLeft", "center", "centerRight"], ["bottomLeft", "bottomCenter", "bottomRight"]][ny][nx];
-  }
 }

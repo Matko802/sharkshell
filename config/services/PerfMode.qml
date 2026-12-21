@@ -33,11 +33,6 @@ Scope {
     return "balanced"
   }
 
-  function modeLabel(m) {
-    const i = root.modes.indexOf(m || root.mode)
-    return i >= 0 ? root.modeNames[i] : "Balanced"
-  }
-
   function setMode(m) {
     m = String(m || "").toLowerCase()
     if (m === "powersaver" || m === "power_saver")
@@ -104,7 +99,6 @@ Scope {
   }
 
   Process {
-    id: mkdirProc
     running: true
     command: ["bash", "-c", "mkdir -p \"$HOME/.cache/sharkshell\""]
   }

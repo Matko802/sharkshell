@@ -1,5 +1,4 @@
 import QtQuick
-import Quickshell
 import QtQuick.Window
 import Quickshell.Io
 import qs.components
@@ -87,7 +86,6 @@ Rectangle {
   }
 
   Row {
-    id: tileRow
     anchors.centerIn: parent
     spacing: root.tileSpacing
 

@@ -121,10 +121,6 @@ Scope {
     return root.esc(p.slice(0, i)) + "<font color=\"" + root.matchColor + "\">" + root.esc(p.slice(i, i + q.length)) + "</font>" + root.esc(p.slice(i + q.length))
   }
 
-  function shellEscape(s) {
-    return "'" + s.replace(/'/g, "'\\''") + "'"
-  }
-
   function idOf(line) {
     return line.slice(0, line.indexOf("\t"))
   }
@@ -175,7 +171,6 @@ Scope {
   }
 
   Process {
-    id: gcbProc
     running: true
     command: Daemon.guarded(["gamescope-clipboard", "--start"])
   }
@@ -188,14 +183,6 @@ Scope {
       root.allEntries = Array.isArray(msg.entries) ? msg.entries : []
       root.thumbs = msg.thumbs && typeof msg.thumbs === "object" ? msg.thumbs : ({})
     }
-  }
-
-  function isEmojiOnly(s) {
-    const t = s.replace(/\s+/g, "")
-    if (t === "")
-      return false
-    const re = /^(?:[\u2600-\u27BF\u2B00-\u2BFF\u{1F000}-\u{1FAFF}\u{1F1E6}-\u{1F1FF}\uFE0F\u200D\u2122\u203C\u2049]|(?:[#*0-9]\uFE0F?\u20E3))+$/
-    return re.test(t)
   }
 
   IpcHandler {
@@ -277,7 +264,6 @@ Scope {
   readonly property int imgCellH: 96
 
   PanelWindow {
-    id: panel
     anchors.top: true
     anchors.left: true
     anchors.right: true
@@ -518,7 +504,6 @@ Scope {
           clip: true
 
           Row {
-            id: swipeRow
             x: -root.swipeIdx * swipeContainer.width
             Behavior on x { enabled: root.open && !root.closePending; NumberAnimation { duration: Theme.animSwipe; easing.type: Theme.easingSwipe } }
             height: swipeContainer.height
@@ -597,7 +582,6 @@ Scope {
                   required property int index
                   width: imgGrid.cellWidth
                   height: imgGrid.cellHeight
-                  readonly property bool isSel: root.selIdx === index
                   readonly property bool isHover: root.hoverIdx === index
                   color: "transparent"
 

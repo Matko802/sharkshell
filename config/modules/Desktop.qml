@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Window
 import Quickshell
 import Quickshell.Io
-import Quickshell.Wayland
 import Quickshell.Widgets
 import qs.components
 import qs.services
@@ -843,7 +842,6 @@ Item {
       }
 
       MouseArea {
-        id: cellMouse
 
         property bool holding: false
         property bool moved: false
@@ -913,7 +911,6 @@ Item {
   }
 
   Rectangle {
-    id: band
 
     visible: root.banding && root.bandMoved
     x: Math.min(root.bandStartX, root.bandEndX)
@@ -927,7 +924,6 @@ Item {
   }
 
   Rectangle {
-    id: menu
 
     visible: root.menuOpen
     width: Pixel.snap(210, root.dpr)

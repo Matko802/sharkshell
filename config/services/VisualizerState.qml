@@ -216,7 +216,6 @@ Scope {
     printErrors: false
   }
   Process {
-    id: cavaConfInit
     running: true
     command: ["mkdir", "-p", root.cacheDir]
     onExited: cavaConfFile.setText(root.cavaConfText())

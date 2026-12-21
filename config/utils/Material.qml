@@ -145,10 +145,6 @@ Singleton {
     return ""
   }
 
-  function has(name) {
-    return !!root.codepoints[String(name)]
-  }
-
   function isOutlined(name) {
     return !!root.outlined[String(name)]
   }

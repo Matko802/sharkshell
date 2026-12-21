@@ -74,10 +74,6 @@ Scope {
       root.openPicker()
   }
 
-  function forceOpen() {
-    root.openPicker()
-  }
-
   function openPicker() {
     closeTimer.stop()
     root.closePending = false

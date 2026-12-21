@@ -10,8 +10,6 @@ Scope {
   readonly property real def: 16
   readonly property real max: 32
   property real radius: root.def
-  property bool ready: false
-  property bool loading: false
   property bool _dirty: false
   property bool _awaiting: false
   property real _target: root.def
@@ -86,7 +84,6 @@ Scope {
         return
       if (msg.radius !== undefined)
         root._applySnapshot(Math.min(root.max, Math.max(0, Number(msg.radius) || 0)))
-      root.ready = true
     }
   }
 }

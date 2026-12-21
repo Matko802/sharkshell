@@ -4,7 +4,6 @@ import QtQuick.Controls
 import QtQuick.Window
 import Quickshell
 import Quickshell.Io
-import Quickshell.Wayland
 import Quickshell.Widgets
 import Quickshell.Services.Mpris
 import qs.components
@@ -243,7 +242,6 @@ Item {
     MouseArea { anchors.fill: parent }
 
     ColumnLayout {
-      id: col
       anchors.left: parent.left
       anchors.right: parent.right
       anchors.top: parent.top
@@ -301,7 +299,6 @@ Item {
         clip: true
 
         Row {
-          id: swipeRow
           x: root.activeTab * -(swipeContainer.width)
           Behavior on x {
             Anim { type: Anim.DefaultSpatial }
@@ -392,7 +389,6 @@ Item {
                 }
 
                 DayOfWeekRow {
-                  id: daysRow
                   Layout.fillWidth: true
                   locale: grid.locale
 
@@ -999,18 +995,15 @@ Item {
                   property string artUrl: (artFallback || hiResArt === "") ? rawArt : hiResArt
                   property string displayArt: artUrl
                  ColumnLayout {
-                    id: msRoot
                     anchors.fill: parent
                     spacing: 0
 
                     RowLayout {
-                      id: msBody
                       Layout.fillWidth: true
                       Layout.fillHeight: true
                       spacing: 0
 
                        ColumnLayout {
-                          id: msLeft
                           Layout.fillWidth: true
                           Layout.fillHeight: true
                           Layout.leftMargin: 12
@@ -1050,7 +1043,6 @@ Item {
                         }
 
                         Rectangle {
-                          id: termRect
                           Layout.fillWidth: true
                           Layout.fillHeight: true
                           Layout.preferredHeight: 150
@@ -1105,7 +1097,6 @@ Item {
                             }
                           }
                           Canvas {
-                            id: waveCanvas
                             anchors.centerIn: parent
                             readonly property bool square: VisualizerState.mode === "oscilloscope"
                             width: Math.max(0, (square ? Math.min(parent.width, parent.height) : parent.width) - 16)
@@ -1422,7 +1413,6 @@ Item {
                           }
                         }
                         Item {
-                          id: tabContainer
                           anchors.bottom: parent.bottom
                           anchors.horizontalCenter: parent.horizontalCenter
                           anchors.bottomMargin: 6
@@ -1479,7 +1469,6 @@ Item {
     }
 
     Row {
-      id: actionsRow
       anchors.top: parent.top
       anchors.topMargin: 12
       anchors.right: parent.right
@@ -1522,7 +1511,6 @@ Item {
   }
 
   component Group: Rectangle {
-    id: group
 
     default property alias contentData: content.data
 

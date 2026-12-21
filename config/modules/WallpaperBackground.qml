@@ -11,11 +11,8 @@ Item {
   property bool paused: false
 
   readonly property var currentSlot: bg.frontIsA ? slotA : slotB
-  readonly property string currentKind: bg.currentSlot.kind
-  readonly property bool hasVideo: bg.currentKind === "video"
   readonly property real naturalWidth: bg.currentSlot.naturalWidth
   readonly property real naturalHeight: bg.currentSlot.naturalHeight
-  readonly property bool loading: bg.pendingSlot !== null
 
   property bool frontIsA: true
   property var pendingSlot: null

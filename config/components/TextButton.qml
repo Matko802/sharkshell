@@ -4,7 +4,6 @@ ButtonBase {
   id: root
 
   property alias text: labelItem.text
-  readonly property alias label: labelItem
 
   font: M3.fontLabelLarge
   horizontalPadding: M3.paddingMedium

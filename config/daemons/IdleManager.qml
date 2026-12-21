@@ -1,6 +1,5 @@
 pragma Singleton
 import QtQuick
-import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.services
@@ -17,19 +16,13 @@ Item {
   readonly property int screenOffDef: 300
   readonly property int lockedScreenOffDef: 60
   readonly property int suspendDef: 900
-  readonly property int dimTimeout: 30
   readonly property real dimRatio: 0.3
 
-  property bool screenIsOff: false
   property bool dimmed: false
-  property bool audioActive: false
   property bool gameMode: false
   property bool fullscreenActive: false
   readonly property bool gaming: gameMode || fullscreenActive
   property bool stayAwake: false
-  property bool taskRunning: false
-  readonly property bool inhibited: stayAwake || gaming || audioActive
-  readonly property bool sessionInhibited: inhibited || taskRunning
 
   property bool _syncing: false
   property int _lockRequest: 0
@@ -60,22 +53,6 @@ Item {
     if (isNaN(v)) return
     root.suspendTimeout = Math.min(3600, Math.max(0, v))
     Daemon.send({ op: "idle.setSuspendTimeout", value: root.suspendTimeout })
-  }
-
-  function dimScreen() {
-    Daemon.send({ op: "idle.dim" })
-  }
-
-  function undimScreen() {
-    Daemon.send({ op: "idle.undim" })
-  }
-
-  function markActive() {
-    Daemon.send({ op: "idle.activity" })
-  }
-
-  function toggle() {
-    root.enabled = !root.enabled
   }
 
   function _sendState() {
@@ -136,10 +113,7 @@ Item {
       if (msg.stay_awake !== undefined && root.stayAwake !== !!msg.stay_awake)
         root.stayAwake = !!msg.stay_awake
       root.dimmed = !!msg.dimmed
-      root.screenIsOff = !!msg.screen_is_off
-      root.audioActive = !!msg.audio_active
       root.gameMode = !!msg.game_mode
-      root.taskRunning = !!msg.task_running
       root._syncing = false
       if (msg.lock_request !== undefined && msg.lock_request > root._lockRequest) {
         root._lockRequest = msg.lock_request

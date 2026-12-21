@@ -7,8 +7,6 @@ Scope {
   id: root
 
   property string compositor: Quickshell.env("SHARKSHELL_COMPOSITOR") || ""
-  readonly property bool hasNiri: root.compositor === "niri"
-  readonly property bool hasMango: root.compositor === "mango"
   readonly property string soundRelPath: "sounds/freedesktop/stereo/audio-volume-change.oga"
   readonly property string logoutScript:
     "if command -v niri >/dev/null 2>&1; then niri msg action quit --skip-confirmation; "

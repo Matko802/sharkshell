@@ -1,8 +1,8 @@
 import QtQuick
-import QtQuick.Window
 import Quickshell
 import Quickshell.Services.SystemTray
 import QtQuick.Layouts
+import QtQuick.Window
 import Quickshell.Wayland
 import qs.components
 import qs.services
@@ -11,8 +11,6 @@ import qs.utils
 Row {
   id: trayRoot
   spacing: Theme.spacingS
-
-  readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
 
   property var menuOwner: null
 
@@ -308,7 +306,6 @@ Row {
     onOpenChanged: root.setShown(root.open)
 
     PanelWindow {
-      id: win
       screen: root.anchorWindow.screen
       anchors.top: true
       anchors.bottom: true

@@ -11,15 +11,6 @@ Scope {
   property real amount: 0.15
   readonly property real amountDef: 0.15
   readonly property real amountMax: 0.5
-  readonly property real terminalOpacity: 1.0 - root.amount
-  readonly property bool ready: true
-
-  readonly property string cacheDir: Quickshell.env("HOME") + "/.cache/sharkshell"
-  readonly property string kittyTransName: "kitty-transparency.conf"
-  readonly property string niriDir: Quickshell.env("HOME") + "/.config/sharkshell"
-  readonly property string niriTransparency: root.niriDir + "/niri/transparency.kdl"
-  readonly property string niriBlur: root.niriDir + "/niri/blur.kdl"
-  readonly property string niriCorners: root.niriDir + "/niri/corners.kdl"
 
   property bool _amountDirty: false
   property bool _flagDirty: false

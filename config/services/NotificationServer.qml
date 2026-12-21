@@ -99,7 +99,6 @@ Scope {
   }
 
   NotificationServer {
-    id: server
     keepOnReload: true
     actionsSupported: true
     bodySupported: true
@@ -162,12 +161,6 @@ Scope {
     root.hiddenToasts = root.hiddenToasts.filter(x => x !== id)
   }
 
-  function hideToast(id) {
-    if (!root.hiddenToasts.includes(id)) root.hiddenToasts = [...root.hiddenToasts, id]
-    const i = findPopupIndex(id)
-    if (i >= 0) popupModel.remove(i)
-  }
-
   function hideAllPopups() {
     popupModel.clear()
   }
@@ -205,10 +198,6 @@ Scope {
     root.revision++
     root.hiddenToasts = []
     popupModel.clear()
-  }
-
-  function getLive(id) {
-    return root.notifications.find(n => n && n.id === id) || null
   }
 
   function setDnd(enabled) {

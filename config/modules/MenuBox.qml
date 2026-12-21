@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Window
-import Quickshell
 import qs.components
 import qs.services
 import qs.utils

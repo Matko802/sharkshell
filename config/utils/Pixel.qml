@@ -3,7 +3,6 @@ import QtQuick
 import Quickshell
 
 Singleton {
-  id: root
 
   function snap(v, dpr) {
     const d = dpr > 0 ? dpr : 1

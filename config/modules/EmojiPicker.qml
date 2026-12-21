@@ -195,7 +195,6 @@ Scope {
   }
 
   PanelWindow {
-    id: panel
     anchors.top: true
     anchors.left: true
     anchors.right: true

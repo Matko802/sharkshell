@@ -100,7 +100,6 @@ Item {
   }
 
   Item {
-    id: activeTrack
 
     anchors.verticalCenter: parent.verticalCenter
     width: root.fill
@@ -131,7 +130,6 @@ Item {
   }
 
   Item {
-    id: inactiveClip
 
     anchors.verticalCenter: parent.verticalCenter
     x: root.remainingX
@@ -141,7 +139,6 @@ Item {
     clip: true
 
     Rectangle {
-      id: inactiveTrack
 
       x: 0
       width: Math.max(0, root.width - root.remainingX)
@@ -157,7 +154,6 @@ Item {
   }
 
   Rectangle {
-    id: handle
 
     anchors.verticalCenter: parent.verticalCenter
     x: root.handleX
@@ -172,7 +168,6 @@ Item {
   }
 
   MouseArea {
-    id: mouse
 
     anchors.fill: parent
     cursorShape: Qt.PointingHandCursor

@@ -8,12 +8,8 @@ Scope {
 
   property string kind: "off"
   property int sig: 0
-  property string ssid: ""
   property bool wifiEnabled: false
   property bool wifiPresent: false
-  property string iface: ""
-  property real downRate: 0
-  property real upRate: 0
 
   property var networks: []
   property bool scanning: false
@@ -25,10 +21,8 @@ Scope {
   property string failedSsid: ""
   property var ethDevices: []
   property var ethPending: ({})
-  property var ethQueue: []
   property string wifiPending: ""
 
-  readonly property bool hasEthernet: ethDevices.length > 0
   readonly property bool wifiToggleChecked: wifiPending !== "" ? wifiPending === "on" : wifiEnabled
 
   readonly property bool online: kind === "eth" || kind === "wifi"
@@ -47,23 +41,6 @@ Scope {
     if (s >= 100) idx = 4
     else if (s === 0) idx = 0
     return names[idx]
-  }
-
-  function fmtRate(r) {
-    r = Math.max(0, Math.round(r))
-    if (r < 1024)
-      return r + " B/s"
-    if (r < 1048576)
-      return (r / 1024).toFixed(1) + " KiB/s"
-    return (r / 1048576).toFixed(1) + " MiB/s"
-  }
-
-  readonly property string tooltip: {
-    if (kind === "wifi")
-      return (ssid || "wifi") + " (" + sig + "%)\n↓ " + fmtRate(downRate) + "  ↑ " + fmtRate(upRate)
-    if (kind === "eth")
-      return (iface || "ethernet") + "\n↓ " + fmtRate(downRate) + "  ↑ " + fmtRate(upRate)
-    return "no network"
   }
 
   Timer {
@@ -102,14 +79,6 @@ Scope {
         return false
     }
     return true
-  }
-
-  function clearEthPending(device) {
-    if (root.ethPending[device] === undefined)
-      return
-    const pending = Object.assign({}, root.ethPending)
-    delete pending[device]
-    root.ethPending = pending
   }
 
   function reconcileEthPending() {
@@ -183,12 +152,8 @@ Scope {
       root.kind = msg.kind || "off"
       root.sig = msg.sig || 0
       root.activeSsid = msg.active_ssid || msg.ssid || ""
-      root.ssid = msg.ssid || root.activeSsid
       root.wifiEnabled = msg.radio === "enabled"
       root.wifiPresent = !!msg.wifi_present
-      root.iface = msg.iface || ""
-      root.downRate = msg.down || 0
-      root.upRate = msg.up || 0
       const devs = Array.isArray(msg.eth) ? msg.eth : []
       if (!root.sameEthDevices(devs))
         root.ethDevices = devs

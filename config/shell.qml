@@ -16,8 +16,6 @@ import qs.utils
 ShellRoot {
   id: root
   property bool barEnabled: true
-  readonly property bool staticRgbEnabled: StaticRgbState.enabled
-  readonly property var mediaState: MediaState
   readonly property var activeTop: ToplevelManager.activeToplevel
   readonly property bool fsActive: root.activeTop != null && root.activeTop.fullscreen
   readonly property bool barShown: barEnabled && (!root.fsActive
@@ -55,7 +53,6 @@ ShellRoot {
     model: Quickshell.screens
     delegate: Component {
       PanelWindow {
-        id: barExclusion
         required property var modelData
         screen: modelData
         anchors.top: true
@@ -110,7 +107,6 @@ ShellRoot {
           anchors.fill: parent
         }
         Item {
-          id: cardArea
           anchors.top: parent.top
           anchors.topMargin: Theme.barHeight
           anchors.left: parent.left
@@ -187,7 +183,6 @@ ShellRoot {
     model: Quickshell.screens
     delegate: Component {
       PanelWindow {
-        id: popupBackdrop
         required property var modelData
         screen: modelData
         anchors.top: true
@@ -241,7 +236,6 @@ ShellRoot {
     id: avatarPicker
   }
   ColorPicker {
-    id: colorPicker
     onPreparing: {
       launcher.forceClose()
       emojiPicker.forceClose()
@@ -255,13 +249,11 @@ ShellRoot {
     }
   }
   PowerMenu {
-    id: powerMenu
   }
   Polkit {}
   Lock {}
 
   Timer {
-    id: wallpaperPrewarmTimer
     interval: 4000
     repeat: false
     running: true
@@ -269,7 +261,6 @@ ShellRoot {
   }
 
   Timer {
-    id: avatarPrewarmTimer
     interval: 7000
     repeat: false
     running: true
@@ -297,7 +288,6 @@ ShellRoot {
     mask: Region { item: bar; radius: bar.radius }
 
     Timer {
-      id: armTimer
       interval: 1500
       running: true
       onTriggered: osd.armed = true
@@ -371,7 +361,6 @@ ShellRoot {
     }
 
     Item {
-      id: cardHolder
       anchors.top: parent.top
       anchors.right: parent.right
       anchors.rightMargin: Pixel.snap(8, ccCard.dpr)
@@ -416,7 +405,6 @@ ShellRoot {
     }
 
     PanelWindow {
-      id: menuWindow
       anchors.top: true
       anchors.bottom: true
       anchors.left: true
@@ -765,7 +753,6 @@ ShellRoot {
           }
 
           Rectangle {
-            id: passwordBox
 
             Layout.fillWidth: true
             Layout.preferredHeight: 32

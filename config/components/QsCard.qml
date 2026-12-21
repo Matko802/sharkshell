@@ -394,7 +394,6 @@ Rectangle {
       }
 
       Item {
-        id: wifiPanel
         readonly property bool shown: Network.wifiPresent && Network.wifiToggleChecked && Network.expanded
         Layout.fillWidth: true
         Layout.preferredHeight: shown ? wifiCard.implicitHeight : 0
@@ -489,7 +488,6 @@ Rectangle {
             }
 
             ColumnLayout {
-              id: pwForm
               visible: qs.pwFor !== ""
               Layout.fillWidth: true
               spacing: 6

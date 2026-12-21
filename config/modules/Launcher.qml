@@ -46,9 +46,6 @@ Scope {
   function isPinned(entry) {
     return root.pinnedIds.indexOf(root.entryId(entry)) >= 0
   }
-  function savePinned() {
-    Daemon.send({ op: "launcher.setPinned", ids: root.pinnedIds })
-  }
   function togglePinAt(i) {
     const entry = root.results[i]
     if (!entry)
@@ -108,7 +105,6 @@ Scope {
     }
   }
   Timer {
-    id: holdTick
     interval: 50
     repeat: true
     running: root.holdIdx >= 0 && !root.holdFired
@@ -292,7 +288,6 @@ Scope {
   readonly property int boxWidth: Math.round(30 * tm.advanceWidth) + 82
 
   PanelWindow {
-    id: panel
     anchors.top: true
     anchors.left: true
     anchors.right: true

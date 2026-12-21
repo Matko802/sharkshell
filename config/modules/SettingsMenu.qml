@@ -4,7 +4,6 @@ import QtQuick.Layouts
 import QtQuick.Window
 import Quickshell
 import Quickshell.Io
-import Quickshell.Wayland
 import Quickshell.Widgets
 import Quickshell.Services.Pipewire
 import qs.components
@@ -28,7 +27,6 @@ Item {
   property real lastTabSwitch: 0
   readonly property string fontFamily: Theme.fontFamily
   readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
-  function snap(v) { return Math.round(v * root.dpr) / root.dpr }
 
   readonly property int navWidth: 208
   readonly property int pagePadding: 20
@@ -259,7 +257,6 @@ Item {
     anchors.fill: parent
 
     Item {
-      id: navRail
 
       width: root.navWidth
       height: parent.height
@@ -335,7 +332,6 @@ Item {
     }
 
     Item {
-      id: contentArea
 
       width: parent.width - root.navWidth
       height: parent.height

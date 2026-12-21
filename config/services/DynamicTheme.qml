@@ -3,12 +3,10 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.services
-import qs.utils
 
 Scope {
   id: root
 
-  readonly property bool enabled: true
   property bool generating: false
   property bool appsThemed: false
   property var roles: ({})
@@ -28,14 +26,6 @@ Scope {
   readonly property color borderStrong: root.role("outline", "#888888")
   readonly property color muted: root.role("on_surface_variant", "#888888")
   readonly property color muted2: root.role("outline", "#888888")
-  readonly property color muted3: root.role("outline_variant", "#444444")
-
-  readonly property string cacheDir: Quickshell.env("HOME") + "/.cache/sharkshell"
-  readonly property string genDir: Quickshell.env("HOME") + "/.config/sharkshell"
-  readonly property string kittyConfName: "kitty-dynamic.conf"
-  readonly property string footConfName: "foot-dynamic.ini"
-  readonly property string niriDir: Quickshell.env("HOME") + "/.config/sharkshell"
-  readonly property string niriBorders: root.niriDir + "/niri/borders.kdl"
 
   function toCamel(name) {
     var parts = String(name).split("_")
@@ -61,12 +51,6 @@ Scope {
     return DynamicColor.validOr(root.roles[name], fallback)
   }
 
-  function setEnabled(v) {
-  }
-
-  function toggle() {
-  }
-
   function setDarkMode(v) {
     v = !!v
     if (root.darkMode === v)
@@ -81,14 +65,6 @@ Scope {
 
   function regenerate() {
     Daemon.send({ op: "theme.regenerate" })
-  }
-
-  function refreshFoot() {
-    Daemon.send({ op: "theme.refreshFoot" })
-  }
-
-  function schemeMode() {
-    return root.darkMode ? "dark" : "light"
   }
 
   IpcHandler {

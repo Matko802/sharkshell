@@ -46,7 +46,6 @@ Singleton {
   signal message(var data)
 
   Process {
-    id: probe
     running: true
     command: ["sh", "-c", "command -v sharkshelld >/dev/null 2>&1"]
     onExited: exitCode => root.daemonAvailable = exitCode === 0

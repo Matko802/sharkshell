@@ -281,10 +281,6 @@ Scope {
     root.browseSel = Math.max(0, Math.min(root.folderResults.length - 1, root.browseSel + step))
   }
 
-  function applyImage(i) {
-    root.chooseImage(root.activeTab, i)
-  }
-
   function chooseImage(tab, i) {
     const entry = root.imageResults[i]
     if (!entry)
@@ -352,21 +348,6 @@ Scope {
     const dx = scenePos.x - root.panStartX
     const dy = scenePos.y - root.panStartY
     root.setCurrentPosition(root.panStartPx - dx / o.ow, root.panStartPy - dy / o.oh)
-  }
-
-  function posXFor(tab) {
-    return tab === 1 ? WallpaperState.lockPositionX : WallpaperState.positionX
-  }
-
-  function posYFor(tab) {
-    return tab === 1 ? WallpaperState.lockPositionY : WallpaperState.positionY
-  }
-
-  function setPosFor(tab, x, y) {
-    if (tab === 1)
-      WallpaperState.setLockPosition(x, y)
-    else
-      WallpaperState.setPosition(x, y)
   }
 
   function grabFocus() {
@@ -826,7 +807,6 @@ Scope {
     }
 
     Item {
-      id: panLayer
       anchors.fill: parent
       z: -1
 
@@ -863,7 +843,6 @@ Scope {
       }
 
       MouseArea {
-        id: panDrag
         anchors.fill: parent
         enabled: root.opened && !root.closePending
         hoverEnabled: false

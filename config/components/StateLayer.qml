@@ -8,7 +8,6 @@ MouseArea {
   property bool showHoverBackground: true
   property bool manualPressOverride
   property bool manualHoverOverride
-  readonly property alias rect: base
 
   property bool shapeMorph
   property real stateOpacity: showHoverBackground && (containsMouse || manualHoverOverride) ? 0.08 : 0

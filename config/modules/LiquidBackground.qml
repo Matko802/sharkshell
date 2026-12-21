@@ -167,7 +167,6 @@ Item {
   }
 
   Item {
-    id: renderItem
 
     anchors.fill: parent
     visible: root.ready

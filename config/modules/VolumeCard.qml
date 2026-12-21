@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Window
 import QtQuick.Layouts
-import Quickshell
 import qs.components
 import qs.services
 import qs.utils

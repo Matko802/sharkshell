@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls
 import QtQuick.Shapes
 import Quickshell
 import Quickshell.Io
@@ -146,7 +145,6 @@ Item {
       }
 
       MouseArea {
-        id: quickSettingsMa
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
@@ -232,7 +230,6 @@ Item {
     visible: text !== "" && text !== "niri"
 
     Process {
-      id: detect
       running: true
       command: ["sh", "-c", "command -v niri >/dev/null 2>&1 && niri msg -j workspaces >/dev/null 2>&1 && echo niri || echo mango"]
       stdout: SplitParser {
@@ -278,7 +275,6 @@ Item {
     }
 
     IconImage {
-      id: appIcon
       Layout.preferredWidth: 16
       Layout.preferredHeight: 16
       Layout.alignment: Qt.AlignVCenter
@@ -295,7 +291,6 @@ Item {
     }
 
     Text {
-      id: windowLabel
       text: root.appTitle
       color: Theme.fg
       font.pixelSize: 12
@@ -423,7 +418,6 @@ Item {
     }
 
     Timer {
-      id: idleCheck
       interval: 1000
       repeat: true
       running: root.visWanted
@@ -437,7 +431,6 @@ Item {
     }
 
     Timer {
-      id: procWatch
       interval: 1000
       repeat: true
       running: root.visWanted

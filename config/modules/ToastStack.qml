@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Window
 import Quickshell
 import Quickshell.Wayland
 import QtQml.Models
@@ -42,13 +41,6 @@ Scope {
       w.setStackPosition(y)
       var h = w.cardHeight || 0
       y += (h > 0 ? h : 80) + 8
-    }
-  }
-
-  function dismissAllPopups() {
-    for (var i = 0; i < inst.count; i++) {
-      var o = inst.objectAt(i)
-      if (o && o.dismissCard) o.dismissCard()
     }
   }
 
@@ -512,7 +504,6 @@ Scope {
       }
 
       Item {
-        id: actionBar
         Layout.fillWidth: true
         Layout.preferredHeight: root.expanded ? 22 : 0
         visible: root.expanded || Layout.preferredHeight > 0.5
@@ -522,7 +513,6 @@ Scope {
         Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
 
         RowLayout {
-          id: actionRow
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.top: parent.top
