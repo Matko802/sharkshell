@@ -1078,7 +1078,10 @@ fn gtk_css_text(state: &LookState, include_variables: bool) -> String {
         lines.push("}".to_string());
     }
     lines.push(String::new());
-    lines.push("* { border-radius: 0px; }".to_string());
+    lines.push(format!(
+        "* {{ border-radius: {}px; }}",
+        fmt_num(state.corner_radius, 1)
+    ));
     lines.join("\n") + "\n"
 }
 
@@ -2240,8 +2243,11 @@ fn apply_outputs(ctx: &Ctx, state: &mut LookState) {
             sig.push(';');
         }
         sig.push_str(&format!(
-            "{}|{}|{}",
-            state.scheme, state.flavour, state.variant
+            "{}|{}|{}|{}",
+            state.scheme,
+            state.flavour,
+            state.variant,
+            fmt_num(state.corner_radius, 1)
         ));
         sig
     };
