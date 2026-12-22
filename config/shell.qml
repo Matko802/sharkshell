@@ -276,6 +276,69 @@ ShellRoot {
   PowerMenu {
   }
   Polkit {}
+  Variants {
+    model: Quickshell.screens
+    delegate: Component {
+      PanelWindow {
+        id: wakeGuard
+        required property var modelData
+        screen: modelData
+        anchors.top: true
+        anchors.bottom: true
+        anchors.left: true
+        anchors.right: true
+        exclusionMode: ExclusionMode.Ignore
+        color: "transparent"
+        WlrLayershell.namespace: "quickshell-wake-guard"
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.keyboardFocus: wakeGuard.visible ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+        visible: IdleManager.wakeGuard && !LockState.locked
+        mask: Region { item: wakeInput }
+
+        onVisibleChanged: if (visible) wakeFocus.restart()
+
+        Timer {
+          id: wakeFocus
+          interval: 20
+          onTriggered: if (wakeGuard.visible) wakeInput.forceActiveFocus()
+        }
+
+        Item {
+          id: wakeInput
+          anchors.fill: parent
+          focus: true
+
+          Keys.onPressed: function(event) {
+            event.accepted = true
+            IdleManager.wake()
+          }
+
+          Keys.onReleased: function(event) {
+            event.accepted = true
+            IdleManager.wakeRelease()
+          }
+
+          MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            hoverEnabled: false
+            onPressed: function(mouse) {
+              mouse.accepted = true
+              IdleManager.wake()
+            }
+            onReleased: function(mouse) {
+              mouse.accepted = true
+              IdleManager.wakeRelease()
+            }
+            onWheel: function(wheel) {
+              wheel.accepted = true
+              IdleManager.wake()
+            }
+          }
+        }
+      }
+    }
+  }
   Lock {}
 
   component VolumeOSD: PanelWindow {

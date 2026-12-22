@@ -272,8 +272,8 @@ impl IdleState {
 
     fn mark_active(&mut self) {
         self.restart_timers();
-        self.undim();
         self.set_screen(false);
+        self.undim();
     }
 
     fn dim(&mut self) {
@@ -482,9 +482,13 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                                 .unwrap_or(false);
                             state.native_idle = idle;
                             if !idle {
-                                state.idle_seconds = 0;
-                                state.suspend_seconds = 0;
-                                state.off_seconds = 0;
+                                if state.enabled && (state.screen_is_off || state.dimmed) {
+                                    state.mark_active();
+                                } else {
+                                    state.idle_seconds = 0;
+                                    state.suspend_seconds = 0;
+                                    state.off_seconds = 0;
+                                }
                             }
                             state.publish(&ctx);
                         }
@@ -509,8 +513,8 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                                     state.idle_seconds = 0;
                                     state.suspend_seconds = 0;
                                     state.lock_stage_armed = true;
-                                    state.undim();
                                     state.set_screen(false);
+                                    state.undim();
                                 }
                             }
                             state.publish(&ctx);
@@ -521,8 +525,8 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                                     state.enabled = value;
                                     if !value {
                                         state.restart_timers();
-                                        state.undim();
                                         state.set_screen(false);
+                                        state.undim();
                                     }
                                 }
                             }
@@ -551,8 +555,8 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                                         state.idle_seconds = 0;
                                         state.suspend_seconds = 0;
                                         state.lock_stage_armed = true;
-                                        state.undim();
                                         state.set_screen(false);
+                                        state.undim();
                                     }
                                 }
                             }

@@ -19,6 +19,9 @@ Item {
   readonly property real dimRatio: 0.3
 
   property bool dimmed: false
+  property bool screenIsOff: false
+  property bool wakeHeld: false
+  readonly property bool wakeGuard: root.screenIsOff || root.wakeHeld
   property bool gameMode: false
   property bool fullscreenActive: false
   readonly property bool gaming: gameMode || fullscreenActive
@@ -53,6 +56,17 @@ Item {
     if (isNaN(v)) return
     root.suspendTimeout = Math.min(3600, Math.max(0, v))
     Daemon.send({ op: "idle.setSuspendTimeout", value: root.suspendTimeout })
+  }
+
+  function wake() {
+    root.wakeHeld = true
+    wakeTimer.restart()
+    Daemon.send({ op: "idle.activity" })
+  }
+
+  function wakeRelease() {
+    root.wakeHeld = false
+    wakeTimer.stop()
   }
 
   function _sendState() {
@@ -113,6 +127,7 @@ Item {
       if (msg.stay_awake !== undefined && root.stayAwake !== !!msg.stay_awake)
         root.stayAwake = !!msg.stay_awake
       root.dimmed = !!msg.dimmed
+      root.screenIsOff = !!msg.screen_is_off
       root.gameMode = !!msg.game_mode
       root._syncing = false
       if (msg.lock_request !== undefined && msg.lock_request > root._lockRequest) {
@@ -121,6 +136,13 @@ Item {
           LockState.locked = true
       }
     }
+  }
+
+  Timer {
+    id: wakeTimer
+    interval: 2000
+    repeat: false
+    onTriggered: root.wakeHeld = false
   }
 
   Component.onCompleted: {

@@ -53,7 +53,8 @@ Scope {
             return
           surf.uiVisible = true
           idleTimer.restart()
-          passwordBox.forceActiveFocus()
+          if (!IdleManager.wakeGuard)
+            passwordBox.forceActiveFocus()
         }
 
         function goIdle() {
@@ -505,6 +506,56 @@ Scope {
           opacity: IdleManager.dimmed ? (1 - IdleManager.dimRatio) : 0
           visible: opacity > 0.001
           Behavior on opacity { NumberAnimation { duration: 350 } }
+        }
+
+        Item {
+          id: wakeGuard
+          anchors.fill: parent
+          visible: IdleManager.wakeGuard
+          focus: IdleManager.wakeGuard
+
+          onVisibleChanged: {
+            if (visible) {
+              forceActiveFocus()
+            } else if (LockState.locked) {
+              if (surf.graceActive)
+                surf.forceActiveFocus()
+              else if (surf.contentShown && !PowerState.open)
+                passwordBox.forceActiveFocus()
+            }
+          }
+
+          Keys.onPressed: function(event) {
+            event.accepted = true
+            IdleManager.wake()
+            if (LockState.locked)
+              surf.wake()
+          }
+
+          Keys.onReleased: function(event) {
+            event.accepted = true
+            IdleManager.wakeRelease()
+          }
+
+          MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            hoverEnabled: false
+            onPressed: function(mouse) {
+              mouse.accepted = true
+              IdleManager.wake()
+              if (LockState.locked)
+                surf.wake()
+            }
+            onReleased: function(mouse) {
+              mouse.accepted = true
+              IdleManager.wakeRelease()
+            }
+            onWheel: function(wheel) {
+              wheel.accepted = true
+              IdleManager.wake()
+            }
+          }
         }
       }
     }
