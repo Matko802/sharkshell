@@ -898,13 +898,9 @@ fn gtk_css_text(state: &LookState, include_variables: bool) -> String {
     lines.join("\n") + "\n"
 }
 
-fn qtengine_json_text(state: &LookState) -> String {
+fn qtengine_json_text() -> String {
     let font = font_family();
-    let icon_theme = if state.dark_mode {
-        "Papirus-Dark"
-    } else {
-        "Papirus"
-    };
+    let icon_theme = "ii-icon-pack";
     let value = json!({
         "theme": {
             "colorScheme": sharkshell_config().join("kde-dynamic.colors").to_string_lossy(),
@@ -923,7 +919,7 @@ fn qtengine_json_text(state: &LookState) -> String {
 }
 
 fn settings_ini_text(current: &str, dark: bool) -> String {
-    let icon = if dark { "Papirus-Dark" } else { "Papirus" };
+    let icon = "ii-icon-pack";
     let theme = if dark {
         "adw-gtk3-dark"
     } else {
@@ -982,7 +978,7 @@ fn flatpak_overrides_text(dark: bool) -> String {
     } else {
         "adw-gtk3"
     };
-    let icon = if dark { "Papirus-Dark" } else { "Papirus" };
+    let icon = "ii-icon-pack";
     [
         "[Context]".to_string(),
         "filesystems=xdg-config/gtk-3.0:ro;xdg-config/gtk-4.0:ro;xdg-config/kdeglobals:ro;xdg-data/color-schemes:ro;xdg-data/themes:ro;xdg-data/icons:ro;/nix/store:ro;".to_string(),
@@ -998,7 +994,7 @@ fn flatpak_overrides_text(dark: bool) -> String {
 
 fn dconf_push(dark: bool) {
     let scheme = if dark { "dark" } else { "light" };
-    let icon = if dark { "Papirus-Dark" } else { "Papirus" };
+    let icon = "ii-icon-pack";
     let theme = if dark {
         "adw-gtk3-dark"
     } else {
@@ -1042,7 +1038,7 @@ fn push_app_theme(state: &LookState) {
     let _ = write_file(&gen_dir.join("kde-dynamic.colors"), &kde_colors_text(state));
     let _ = write_file(
         &home.join(".config/qtengine/config.json"),
-        &qtengine_json_text(state),
+        &qtengine_json_text(),
     );
     let _ = write_file(
         &home.join(".config/gtk-3.0/gtk.css"),
