@@ -20,7 +20,9 @@ const CORNER_DEF: f64 = 16.0;
 const RADIUS_MAX: f64 = 32.0;
 const AMOUNT_DEF: f64 = 0.15;
 const AMOUNT_MAX: f64 = 0.5;
-const DEFAULT_ICON_THEME: &str = "ii-icon-pack";
+const DEFAULT_ICON_THEME: &str = "sharkshell-material";
+const GENERATED_ICON_THEME: &str = "sharkshell-material";
+const MATERIAL_ICON_SOURCE: &str = "ii-icon-pack";
 
 fn sharkshell_cache() -> PathBuf {
     cache_dir().join("sharkshell")
@@ -53,6 +55,181 @@ fn icon_theme_name(value: &str) -> String {
     } else {
         cleaned
     }
+}
+
+fn icons_data_dir() -> PathBuf {
+    env::var("XDG_DATA_HOME")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/share"))
+        .join("icons")
+}
+
+fn material_icon_source() -> Option<PathBuf> {
+    let data = icons_data_dir()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| home().join(".local/share"));
+    let checkout = data.join(MATERIAL_ICON_SOURCE).join(MATERIAL_ICON_SOURCE);
+    if checkout.join("apps/scalable").is_dir() {
+        return Some(checkout);
+    }
+    let installed = data.join("icons").join(MATERIAL_ICON_SOURCE);
+    if installed.join("apps/scalable").is_dir() {
+        return Some(installed);
+    }
+    None
+}
+
+fn svg_plate_color(text: &str) -> String {
+    for tag in text.split('<') {
+        let is_plate = (tag.starts_with("path") && tag.contains("ii-plate"))
+            || (tag.starts_with("circle") && tag.contains("cx=\"96\""));
+        if !is_plate {
+            continue;
+        }
+        if let Some(rest) = tag.split("fill=\"").nth(1) {
+            if let Some(hex) = rest.split('"').next() {
+                if is_hex6(hex) {
+                    return hex.to_lowercase();
+                }
+            }
+        }
+    }
+    "#1a2636".to_string()
+}
+
+fn recolor_material_svg(text: &str, plate_source: &str, plate: &str, glyph: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0usize;
+    let mut i = 0usize;
+    let mut changed = false;
+    while i < bytes.len() {
+        if bytes[i] == b'#' && (i == 0 || bytes[i - 1] != b'(') {
+            let mut end = i + 1;
+            while end < bytes.len() && bytes[end].is_ascii_hexdigit() {
+                end += 1;
+            }
+            let len = end - (i + 1);
+            if (len == 6 || len == 3)
+                && (end >= bytes.len() || !bytes[end].is_ascii_alphanumeric())
+            {
+                let token = &text[i..end];
+                let replacement = if token.eq_ignore_ascii_case(plate_source) {
+                    plate
+                } else {
+                    glyph
+                };
+                out.push_str(&text[last..i]);
+                out.push_str(replacement);
+                last = end;
+                i = end;
+                changed = true;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if !changed {
+        text.to_string()
+    } else {
+        out.push_str(&text[last..]);
+        out
+    }
+}
+
+fn ensure_icon_link(target: &str, link: &Path) {
+    if fs::read_link(link)
+        .map(|value| value.as_path() == Path::new(target))
+        .unwrap_or(false)
+    {
+        return;
+    }
+    if fs::symlink_metadata(link).is_ok() {
+        let _ = fs::remove_file(link);
+    }
+    if let Some(parent) = link.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = std::os::unix::fs::symlink(target, link);
+}
+
+fn ensure_regular_file(path: &Path, text: &str) -> bool {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            let _ = fs::remove_file(path);
+        }
+    }
+    write_file(path, text)
+}
+
+fn ensure_material_icon_theme(state: &LookState) -> bool {
+    let Some(source) = material_icon_source() else {
+        return false;
+    };
+    let dest = icons_data_dir().join(GENERATED_ICON_THEME);
+    let plate = theme_role(&state.roles, "surface_container_highest", "#363435");
+    let glyph = theme_role(&state.roles, "primary", "#cbc4cb");
+    let source_state = fs::read_to_string(source.join(".ii-icon-pack.json")).unwrap_or_default();
+    let meta_path = dest.join(".sharkshell-material");
+    let meta = format!(
+        "plate={}\nglyph={}\nsource={}\nstate={}",
+        plate,
+        glyph,
+        source.display(),
+        source_state
+    );
+    if let Ok(existing) = fs::read_to_string(&meta_path) {
+        if existing.trim() == meta.trim() && dest.join("index.theme").is_file() {
+            return true;
+        }
+    }
+    let _ = fs::create_dir_all(&dest);
+    for sub in ["apps/scalable", "preferences/scalable"] {
+        let src_dir = source.join(sub);
+        let dst_dir = dest.join(sub);
+        let _ = fs::create_dir_all(&dst_dir);
+        let mut names = HashSet::new();
+        if let Ok(entries) = fs::read_dir(&src_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                names.insert(name);
+                let src_path = entry.path();
+                let dst_path = dst_dir.join(entry.file_name());
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                if file_type.is_symlink() {
+                    if let Ok(target) = fs::read_link(&src_path) {
+                        let target = target.to_string_lossy();
+                        ensure_icon_link(&target, &dst_path);
+                    }
+                } else if file_type.is_file() && src_path.extension().and_then(|ext| ext.to_str()) == Some("svg") {
+                    if let Ok(text) = fs::read_to_string(&src_path) {
+                        let plate_source = svg_plate_color(&text);
+                        let recolored = recolor_material_svg(&text, &plate_source, &plate, &glyph);
+                        let _ = ensure_regular_file(&dst_path, &recolored);
+                    }
+                }
+            }
+        }
+        if let Ok(entries) = fs::read_dir(&dst_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if !names.contains(&name) {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+    ensure_icon_link("apps", &dest.join("apps@2x"));
+    ensure_icon_link("preferences", &dest.join("preferences@2x"));
+    let index = "[Icon Theme]\nName=Sharkshell Material\nComment=Material You colored app icons matching the Sharkshell palette\nInherits=ii-icon-pack,Adwaita,hicolor\nDisplayDepth=32\nFollowsColorScheme=true\nDirectories=apps/scalable,preferences/scalable\nScaledDirectories=apps@2x/scalable,preferences@2x/scalable\n\n[apps/scalable]\nContext=Applications\nSize=64\nMinSize=16\nMaxSize=512\nType=Scalable\n\n[preferences/scalable]\nContext=Preferences\nSize=64\nMinSize=16\nMaxSize=512\nType=Scalable\n";
+    let _ = write_file(&dest.join("index.theme"), index);
+    let _ = write_file(&meta_path, &format!("{}\n", meta));
+    true
 }
 
 fn read_trim(path: &Path) -> Option<String> {
@@ -1100,7 +1277,7 @@ fn update_ini_sections(current: &str, updates: &[(&str, &str, &str)]) -> String 
     out
 }
 
-fn push_kde_theme(state: &LookState) {
+fn push_kde_theme(state: &LookState, icon: &str) {
     let home = home();
     let colors = kde_colors_text(state);
     let _ = write_file(
@@ -1112,7 +1289,7 @@ fn push_kde_theme(state: &LookState) {
     let text = update_ini_sections(
         &current,
         &[
-            ("Icons", "Theme", state.icon_theme.as_str()),
+            ("Icons", "Theme", icon),
             ("General", "ColorScheme", "SharkDynamic"),
             ("KDE", "ColorScheme", "SharkDynamic"),
         ],
@@ -1123,9 +1300,21 @@ fn push_kde_theme(state: &LookState) {
 fn push_app_theme(state: &LookState) {
     let home = home();
     let gen_dir = sharkshell_config();
-    let icon = state.icon_theme.as_str();
+    let mut fallback = String::new();
+    let icon = if state.icon_theme == GENERATED_ICON_THEME
+        && !ensure_material_icon_theme(state)
+    {
+        fallback = if icons_data_dir().join(MATERIAL_ICON_SOURCE).is_dir() {
+            MATERIAL_ICON_SOURCE.to_string()
+        } else {
+            "Adwaita".to_string()
+        };
+        fallback.as_str()
+    } else {
+        state.icon_theme.as_str()
+    };
     let _ = write_file(&gen_dir.join("kde-dynamic.colors"), &kde_colors_text(state));
-    push_kde_theme(state);
+    push_kde_theme(state, icon);
     let _ = write_file(
         &home.join(".config/qtengine/config.json"),
         &qtengine_json_text(icon),

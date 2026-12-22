@@ -82,6 +82,7 @@ Item {
   readonly property var currentItems: root.activeTab === 0 ? root.themeItems : (root.activeTab === 5 ? root.appsItems : (root.activeTab === 3 ? root.visualItems : (root.activeTab === 2 || root.activeTab === 4 || root.activeTab === 6 ? [] : root.audioModel)))
 
   property int expandedApp: -1
+  property bool iconThemeExpanded: false
   readonly property var appsItems: DefaultApps.rows
   function toggleApp(i) {
     root.expandedApp = root.expandedApp === i ? -1 : i
@@ -134,7 +135,7 @@ Item {
     if (root.activeTab === 0) {
       if (item.kind === "iconTheme") {
         root.selIdx = i
-        IconThemeState.cycle()
+        root.iconThemeExpanded = !root.iconThemeExpanded
       } else if (item.kind === "staticRgb") {
         root.selIdx = i
         StaticRgbState.setEnabled(!StaticRgbState.enabled)
@@ -170,6 +171,7 @@ Item {
     root.selIdx = 0
     root.hoverIdx = -1
     root.expandedApp = -1
+    root.iconThemeExpanded = false
     root.skipHeader(1)
     pageFlick.contentY = 0
   }
@@ -466,6 +468,39 @@ Item {
                       valueText: IconThemeState.currentLabel
                       active: root.selIdx === 1
                       onActivated: root.activate(1)
+                    }
+
+                    ColumnLayout {
+                      Layout.fillWidth: true
+                      Layout.leftMargin: 60
+                      Layout.rightMargin: 14
+                      Layout.bottomMargin: 10
+                      visible: root.iconThemeExpanded
+                      spacing: 2
+
+                      Repeater {
+                        model: IconThemeState.themes
+                        delegate: OptionRow {
+                          required property var modelData
+                          label: modelData.name
+                          selected: modelData.id === IconThemeState.current
+                          onActivated: {
+                            IconThemeState.setTheme(modelData.id)
+                            root.iconThemeExpanded = false
+                          }
+                        }
+                      }
+
+                      NativeText {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 4
+                        Layout.bottomMargin: 4
+                        visible: IconThemeState.themes.length === 0
+                        text: "No icon themes found"
+                        color: M3.surfaceVariantOn
+                        font.family: root.fontFamily
+                        font.pixelSize: 10
+                      }
                     }
 
                     Divider {}

@@ -7,7 +7,7 @@ import qs.services
 Scope {
   id: root
 
-  readonly property string defaultTheme: "ii-icon-pack"
+  readonly property string defaultTheme: "sharkshell-material"
   property var themes: []
   property string current: root.defaultTheme
   readonly property string currentLabel: {
@@ -38,7 +38,13 @@ Scope {
       if (id !== "")
         list.push({ id: id, name: name })
     }
-    list.sort((a, b) => a.name.localeCompare(b.name))
+    list.sort((a, b) => {
+      if (a.id === root.defaultTheme)
+        return -1
+      if (b.id === root.defaultTheme)
+        return 1
+      return a.name.localeCompare(b.name)
+    })
     root.themes = list
   }
 
