@@ -50,6 +50,7 @@ Item {
 
   readonly property var themeItems: [
     { name: "Wallpaper", glyph: "wallpaper", action: "wallpaper", hint: "Set desktop wallpaper" },
+    { name: "Icon theme", glyph: "apps", kind: "iconTheme" },
     { name: "Pause wallpaper", glyph: "player-pause", kind: "pauseWallpaper" },
     { name: "Static colors", glyph: "brightness", kind: "staticRgb" }
   ]
@@ -131,7 +132,10 @@ Item {
     if (!item || item.header)
       return
     if (root.activeTab === 0) {
-      if (item.kind === "staticRgb") {
+      if (item.kind === "iconTheme") {
+        root.selIdx = i
+        IconThemeState.cycle()
+      } else if (item.kind === "staticRgb") {
         root.selIdx = i
         StaticRgbState.setEnabled(!StaticRgbState.enabled)
       } else if (item.kind === "pauseWallpaper") {
@@ -238,9 +242,10 @@ Item {
     focusTimer.restart()
   }
   onShownChanged: {
-    if (shown)
+    if (shown) {
+      IconThemeState.rescan()
       focusTimer.restart()
-    else
+    } else
       root.endTabRepeat()
   }
   Timer {
@@ -456,11 +461,21 @@ Item {
                     Divider {}
 
                     ValueRow {
+                      icon: "apps"
+                      label: "Icon theme"
+                      valueText: IconThemeState.currentLabel
+                      active: root.selIdx === 1
+                      onActivated: root.activate(1)
+                    }
+
+                    Divider {}
+
+                    ValueRow {
                       icon: "player-pause"
                       label: "Pause wallpaper"
                       valueText: WallpaperState.pauseModeLabel()
-                      active: root.selIdx === 1
-                      onActivated: root.activate(1)
+                      active: root.selIdx === 2
+                      onActivated: root.activate(2)
                     }
 
                     Divider {}
@@ -482,9 +497,9 @@ Item {
                         ? "Override RGB with wallpaper colors"
                         : "OpenRGB server not detected"
                       checked: StaticRgbState.enabled
-                      active: root.selIdx === 2
+                      active: root.selIdx === 3
                       onToggled: v => {
-                        root.selIdx = 2
+                        root.selIdx = 3
                         StaticRgbState.setEnabled(v)
                       }
                     }

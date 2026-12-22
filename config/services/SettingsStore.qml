@@ -27,6 +27,7 @@ Scope {
         lockWallpaperPosition: { x: 0.5, y: 0.5 },
         pauseWallpaper: "off",
         darkMode: true,
+        iconTheme: "ii-icon-pack",
         blurRadius: 16,
         cornerRadius: 16,
         transparency: false,

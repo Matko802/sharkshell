@@ -20,6 +20,7 @@ const CORNER_DEF: f64 = 16.0;
 const RADIUS_MAX: f64 = 32.0;
 const AMOUNT_DEF: f64 = 0.15;
 const AMOUNT_MAX: f64 = 0.5;
+const DEFAULT_ICON_THEME: &str = "ii-icon-pack";
 
 fn sharkshell_cache() -> PathBuf {
     cache_dir().join("sharkshell")
@@ -43,6 +44,15 @@ fn write_file(path: &Path, text: &str) -> bool {
         let _ = fs::create_dir_all(parent);
     }
     fs::write(path, text).is_ok()
+}
+
+fn icon_theme_name(value: &str) -> String {
+    let cleaned = value.trim().replace('\n', "").replace('\r', "");
+    if cleaned.is_empty() {
+        DEFAULT_ICON_THEME.to_string()
+    } else {
+        cleaned
+    }
 }
 
 fn read_trim(path: &Path) -> Option<String> {
@@ -898,9 +908,8 @@ fn gtk_css_text(state: &LookState, include_variables: bool) -> String {
     lines.join("\n") + "\n"
 }
 
-fn qtengine_json_text() -> String {
+fn qtengine_json_text(icon_theme: &str) -> String {
     let font = font_family();
-    let icon_theme = "ii-icon-pack";
     let value = json!({
         "theme": {
             "colorScheme": sharkshell_config().join("kde-dynamic.colors").to_string_lossy(),
@@ -918,8 +927,7 @@ fn qtengine_json_text() -> String {
     serde_json::to_string(&value).unwrap_or_default()
 }
 
-fn settings_ini_text(current: &str, dark: bool) -> String {
-    let icon = "ii-icon-pack";
+fn settings_ini_text(current: &str, dark: bool, icon: &str) -> String {
     let theme = if dark {
         "adw-gtk3-dark"
     } else {
@@ -972,13 +980,12 @@ fn settings_ini_text(current: &str, dark: bool) -> String {
     out + "\n"
 }
 
-fn flatpak_overrides_text(dark: bool) -> String {
+fn flatpak_overrides_text(dark: bool, icon: &str) -> String {
     let theme = if dark {
         "adw-gtk3-dark"
     } else {
         "adw-gtk3"
     };
-    let icon = "ii-icon-pack";
     [
         "[Context]".to_string(),
         "filesystems=xdg-config/gtk-3.0:ro;xdg-config/gtk-4.0:ro;xdg-config/kdeglobals:ro;xdg-data/color-schemes:ro;xdg-data/themes:ro;xdg-data/icons:ro;/nix/store:ro;".to_string(),
@@ -992,9 +999,8 @@ fn flatpak_overrides_text(dark: bool) -> String {
         + "\n"
 }
 
-fn dconf_push(dark: bool) {
+fn dconf_push(dark: bool, icon: &str) {
     let scheme = if dark { "dark" } else { "light" };
-    let icon = "ii-icon-pack";
     let theme = if dark {
         "adw-gtk3-dark"
     } else {
@@ -1032,13 +1038,97 @@ fn dconf_push(dark: bool) {
     }
 }
 
+fn update_ini_sections(current: &str, updates: &[(&str, &str, &str)]) -> String {
+    let mut lines: Vec<String> = current.lines().map(String::from).collect();
+    for &(section, key, value) in updates {
+        let mut start = None;
+        for (idx, line) in lines.iter().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                let name = trimmed[1..trimmed.len() - 1].trim();
+                if name == section {
+                    start = Some(idx);
+                    break;
+                }
+            }
+        }
+        if let Some(start) = start {
+            let mut end = lines.len();
+            for (idx, line) in lines.iter().enumerate().skip(start + 1) {
+                let trimmed = line.trim();
+                if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                    end = idx;
+                    break;
+                }
+            }
+            let mut replaced = false;
+            for line in lines.iter_mut().take(end).skip(start + 1) {
+                let trimmed = line.trim();
+                if let Some((existing_key, _)) = trimmed.split_once('=') {
+                    if existing_key.trim() == key {
+                        *line = format!("{}={}", key, value);
+                        replaced = true;
+                        break;
+                    }
+                }
+            }
+            if !replaced {
+                let mut insert_at = end;
+                while insert_at > start + 1 && lines[insert_at - 1].trim().is_empty() {
+                    insert_at -= 1;
+                }
+                lines.insert(insert_at, format!("{}={}", key, value));
+            }
+        } else {
+            if !lines.is_empty()
+                && !lines
+                    .last()
+                    .map(|line| line.trim().is_empty())
+                    .unwrap_or(false)
+            {
+                lines.push(String::new());
+            }
+            lines.push(format!("[{}]", section));
+            lines.push(format!("{}={}", key, value));
+        }
+    }
+    let mut out = lines.join("\n");
+    while out.ends_with('\n') {
+        out.pop();
+    }
+    out.push('\n');
+    out
+}
+
+fn push_kde_theme(state: &LookState) {
+    let home = home();
+    let colors = kde_colors_text(state);
+    let _ = write_file(
+        &home.join(".local/share/color-schemes/SharkDynamic.colors"),
+        &colors,
+    );
+    let path = home.join(".config/kdeglobals");
+    let current = fs::read_to_string(&path).unwrap_or_default();
+    let text = update_ini_sections(
+        &current,
+        &[
+            ("Icons", "Theme", state.icon_theme.as_str()),
+            ("General", "ColorScheme", "SharkDynamic"),
+            ("KDE", "ColorScheme", "SharkDynamic"),
+        ],
+    );
+    let _ = write_file(&path, &text);
+}
+
 fn push_app_theme(state: &LookState) {
     let home = home();
     let gen_dir = sharkshell_config();
+    let icon = state.icon_theme.as_str();
     let _ = write_file(&gen_dir.join("kde-dynamic.colors"), &kde_colors_text(state));
+    push_kde_theme(state);
     let _ = write_file(
         &home.join(".config/qtengine/config.json"),
-        &qtengine_json_text(),
+        &qtengine_json_text(icon),
     );
     let _ = write_file(
         &home.join(".config/gtk-3.0/gtk.css"),
@@ -1051,33 +1141,39 @@ fn push_app_theme(state: &LookState) {
     for dir in ["gtk-3.0", "gtk-4.0"] {
         let path = home.join(".config").join(dir).join("settings.ini");
         let current = fs::read_to_string(&path).unwrap_or_default();
-        let text = settings_ini_text(&current, state.dark_mode);
+        let text = settings_ini_text(&current, state.dark_mode, icon);
         let _ = write_file(&path, &text);
     }
     let _ = write_file(
         &home.join(".local/share/flatpak/overrides/global"),
-        &flatpak_overrides_text(state.dark_mode),
+        &flatpak_overrides_text(state.dark_mode, icon),
     );
-    dconf_push(state.dark_mode);
+    dconf_push(state.dark_mode, icon);
 }
 
-fn reset_app_theme() {
+fn reset_app_theme(icon_theme: &str) {
     let home = home();
+    let icon = icon_theme_name(icon_theme);
     let _ = fs::remove_file(home.join(".config/qtengine/config.json"));
     let _ = fs::remove_file(sharkshell_config().join("kde-dynamic.colors"));
+    let _ = fs::remove_file(home.join(".local/share/color-schemes/SharkDynamic.colors"));
     let _ = fs::remove_file(home.join(".config/gtk-3.0/gtk.css"));
     let _ = fs::remove_file(home.join(".config/gtk-4.0/gtk.css"));
     for dir in ["gtk-3.0", "gtk-4.0"] {
         let path = home.join(".config").join(dir).join("settings.ini");
         let current = fs::read_to_string(&path).unwrap_or_default();
-        let text = settings_ini_text(&current, true);
+        let text = settings_ini_text(&current, true, &icon);
         let _ = write_file(&path, &text);
     }
     let _ = write_file(
         &home.join(".local/share/flatpak/overrides/global"),
-        &flatpak_overrides_text(true),
+        &flatpak_overrides_text(true, &icon),
     );
-    dconf_push(true);
+    let path = home.join(".config/kdeglobals");
+    let current = fs::read_to_string(&path).unwrap_or_default();
+    let text = update_ini_sections(&current, &[("Icons", "Theme", icon.as_str())]);
+    let _ = write_file(&path, &text);
+    dconf_push(true, &icon);
 }
 
 fn schedule_reloads(state: &mut LookState, kitty: bool, niri: bool) {
@@ -1112,6 +1208,7 @@ fn reload_niri() {
 
 struct LookState {
     dark_mode: bool,
+    icon_theme: String,
     roles: HashMap<String, String>,
     seed: String,
     scheme: String,
@@ -1167,6 +1264,9 @@ impl LookState {
         let cache = sharkshell_cache();
         let doc = settings::load();
         let dark_mode = settings::get_bool(&doc, "appearance", "darkMode").unwrap_or(true);
+        let icon_theme = icon_theme_name(
+            settings::get_str(&doc, "appearance", "iconTheme").unwrap_or(DEFAULT_ICON_THEME),
+        );
         let scheme_wall = read_trim(&cache.join("dynamic-scheme-wall")).unwrap_or_default();
         let scheme_text_dark =
             fs::read_to_string(cache.join("dynamic-scheme-dark.json")).unwrap_or_default();
@@ -1195,6 +1295,7 @@ impl LookState {
             .to_string();
         let mut state = Self {
             dark_mode,
+            icon_theme,
             roles: HashMap::new(),
             seed: String::new(),
             scheme: "dynamic".into(),
@@ -1274,6 +1375,7 @@ impl LookState {
             "type": "theme",
             "roles": self.roles,
             "darkMode": self.dark_mode,
+            "iconTheme": self.icon_theme,
             "generating": self.generating,
             "appsThemed": !self.roles.is_empty(),
             "scheme": self.scheme,
@@ -1837,6 +1939,13 @@ fn watch_inputs(
         set_dark_internal(state, dark, tx);
         dirty = true;
     }
+    if let Some(value) = settings::get_str(&doc, "appearance", "iconTheme") {
+        let value = icon_theme_name(value);
+        if value != state.icon_theme {
+            state.icon_theme = value;
+            dirty = true;
+        }
+    }
     if let Some(value) = settings::get_f64(&doc, "appearance", "transparencyAmount") {
         let value = value.clamp(0.0, AMOUNT_MAX);
         if (value - state.amount).abs() > 0.0001 {
@@ -1943,7 +2052,7 @@ fn apply_outputs(ctx: &Ctx, state: &mut LookState) {
     let theme_sig = {
         let mut keys: Vec<&String> = state.roles.keys().collect();
         keys.sort();
-        let mut sig = format!("{}|", state.dark_mode);
+        let mut sig = format!("{}|{}|", state.dark_mode, state.icon_theme);
         for key in keys {
             sig.push_str(key);
             sig.push('=');
@@ -2107,6 +2216,21 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                         settings::set_bool("appearance", "darkMode", dark);
                         changed = true;
                     }
+                    "theme.setIconTheme" | "look.setIconTheme" | "apptheme.setIconTheme" => {
+                        let value = message
+                            .get("theme")
+                            .or_else(|| message.get("name"))
+                            .or_else(|| message.get("value"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let value = icon_theme_name(value);
+                        if value != state.icon_theme {
+                            state.icon_theme = value;
+                            settings::set_str("appearance", "iconTheme", &state.icon_theme);
+                            state.last_theme_sig.clear();
+                            changed = true;
+                        }
+                    }
                     "theme.refreshFoot" | "look.refreshFoot" | "transparency.refreshFoot" => {
                         changed = true;
                     }
@@ -2188,7 +2312,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                         changed = true;
                     }
                     "apptheme.reset" => {
-                        reset_app_theme();
+                        reset_app_theme(&state.icon_theme);
                         state.last_theme_sig.clear();
                         changed = true;
                     }
