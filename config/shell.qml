@@ -84,19 +84,14 @@ ShellRoot {
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "quickshell"
         WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.keyboardFocus: (ClockState.open || SettingsState.open) ? WlrKeyboardFocus.Exclusive
-          : (ControlState.open ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None)
+        WlrLayershell.keyboardFocus: (ClockState.open || SettingsState.open) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
         readonly property bool blurWanted: root.barShown && TransparencyState.transparent && !IdleManager.gaming
-        readonly property bool barVisible: root.barShown || menuBox.shown || controlCard.shown
-        readonly property bool menuOpen: menuBox.shown || controlCard.shown
+        readonly property bool barVisible: root.barShown || menuBox.shown
+        readonly property bool menuOpen: menuBox.shown
         visible: barVisible
         mask: Region { item: barWindow.menuOpen ? inputFull : (root.barShown ? barBg : null) }
         BackgroundEffect.blurRegion: Region {
           Region { item: blurTracker }
-          Region {
-            item: TransparencyState.transparent && controlCard.shown ? controlCard.blurItem : null
-            radius: controlCard.blurItem ? controlCard.blurItem.radius : 0
-          }
           Region {
             item: TransparencyState.transparent && menuBox.shown ? menuBox.blurItem : null
             radius: menuBox.blurItem ? menuBox.blurItem.radius : 0
@@ -113,10 +108,6 @@ ShellRoot {
           anchors.right: parent.right
           anchors.bottom: parent.bottom
           clip: true
-          ControlCenterCard {
-            id: controlCard
-            targetScreen: modelData
-          }
           MenuBox {
             id: menuBox
             targetScreen: modelData
@@ -146,6 +137,39 @@ ShellRoot {
           width: barWindow.blurWanted ? Math.ceil(parent.width) : 0
           height: barWindow.blurWanted ? Math.ceil(barBg.height) : 0
           color: "transparent"
+        }
+      }
+    }
+  }
+
+  Variants {
+    model: Quickshell.screens
+    delegate: Component {
+      PanelWindow {
+        id: qsWindow
+        required property var modelData
+        screen: modelData
+        anchors.top: true
+        anchors.right: true
+        margins.top: Theme.barHeight
+        implicitWidth: Math.ceil(controlCard.cardWidth + Pixel.snap(8, controlCard.dpr) + 2)
+        implicitHeight: Math.ceil(controlCard.maxCardHeight + 12)
+        color: "transparent"
+        exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.namespace: "quickshell"
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.keyboardFocus: ControlState.open && (!ControlState.screen || ControlState.screen === qsWindow.modelData) ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+        visible: root.barShown || ControlState.open || controlCard.shown
+        mask: Region { item: controlCard.visible ? controlCard.cardItem : null }
+        BackgroundEffect.blurRegion: Region {
+          item: TransparencyState.transparent && controlCard.shown && (!ControlState.screen || ControlState.screen === qsWindow.modelData) ? controlCard.blurItem : null
+          radius: controlCard.blurItem ? controlCard.blurItem.radius : 0
+        }
+
+        ControlCenterCard {
+          id: controlCard
+          anchors.fill: parent
+          targetScreen: qsWindow.modelData
         }
       }
     }
@@ -199,6 +223,7 @@ ShellRoot {
           || (clipboard.open || clipboard.closePending)
           || ((wallpaperPicker.opened || wallpaperPicker.closePending) && wallpaperPicker.imagesLoaded)
           || (avatarPicker.opened || avatarPicker.closePending)
+          || ControlState.open
 
         MouseArea {
           anchors.fill: parent
@@ -337,13 +362,9 @@ ShellRoot {
     property int maxCardHeight: Math.max(320, Math.min(640, (ccCard.targetScreen?.height ?? 900) - 80))
     readonly property real cardHeight: Pixel.snap(Math.min(card.contentHeight + 32, maxCardHeight), ccCard.dpr)
     readonly property Item blurItem: controlBlur
+    readonly property Item cardItem: card
 
     visible: ccCard.shown && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
-
-    MouseArea {
-      anchors.fill: parent
-      onClicked: ControlState.close()
-    }
 
     Item {
       anchors.top: parent.top
