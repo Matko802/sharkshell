@@ -2269,6 +2269,116 @@ fn watch_inputs(
     dirty
 }
 
+const MATUGEN_ROLES: [&str; 48] = [
+    "primary",
+    "on_primary",
+    "primary_container",
+    "on_primary_container",
+    "inverse_primary",
+    "secondary",
+    "on_secondary",
+    "secondary_container",
+    "on_secondary_container",
+    "tertiary",
+    "on_tertiary",
+    "tertiary_container",
+    "on_tertiary_container",
+    "background",
+    "on_background",
+    "surface",
+    "on_surface",
+    "surface_variant",
+    "on_surface_variant",
+    "surface_tint",
+    "inverse_surface",
+    "inverse_on_surface",
+    "error",
+    "on_error",
+    "error_container",
+    "on_error_container",
+    "outline",
+    "outline_variant",
+    "scrim",
+    "surface_bright",
+    "surface_container",
+    "surface_container_high",
+    "surface_container_highest",
+    "surface_container_low",
+    "surface_container_lowest",
+    "surface_dim",
+    "primary_fixed",
+    "primary_fixed_dim",
+    "on_primary_fixed",
+    "on_primary_fixed_variant",
+    "secondary_fixed",
+    "secondary_fixed_dim",
+    "on_secondary_fixed",
+    "on_secondary_fixed_variant",
+    "tertiary_fixed",
+    "tertiary_fixed_dim",
+    "on_tertiary_fixed",
+    "on_tertiary_fixed_variant",
+];
+
+fn camel_role(name: &str) -> String {
+    let mut out = String::new();
+    let mut upper = false;
+    for ch in name.chars() {
+        if ch == '_' {
+            upper = true;
+        } else if upper {
+            for up in ch.to_uppercase() {
+                out.push(up);
+            }
+            upper = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn matugen_properties_text(dark: &Value, light: &Value) -> Option<String> {
+    let dark_roles = normalize_scheme(dark)?;
+    let light_roles = normalize_scheme(light)?;
+    let source = dark
+        .get("seed")
+        .and_then(Value::as_str)
+        .and_then(valid_color)
+        .or_else(|| dark_roles.get("primaryPaletteKeyColor").cloned())
+        .or_else(|| light_roles.get("primaryPaletteKeyColor").cloned())?;
+    let mut lines = vec![format!("source_color={}", source)];
+    for (mode, roles) in [("light", &light_roles), ("dark", &dark_roles)] {
+        for role in MATUGEN_ROLES {
+            if let Some(color) = roles.get(&camel_role(role)) {
+                lines.push(format!("{}.{}={}", mode, role, color));
+            }
+        }
+    }
+    Some(lines.join("\n") + "\n")
+}
+
+fn push_matugen_colors(state: &LookState) -> bool {
+    if state.scheme_wall_dark.is_empty()
+        || state.scheme_wall_dark != state.scheme_wall_light
+    {
+        return false;
+    }
+    let Some(dark) = parse_scheme_text(&state.scheme_text_dark, Some("dark")) else {
+        return false;
+    };
+    let Some(light) = parse_scheme_text(&state.scheme_text_light, Some("light")) else {
+        return false;
+    };
+    let Some(text) = matugen_properties_text(&dark, &light) else {
+        return false;
+    };
+    write_file(
+        &home().join(".config/metrolist/matugen.properties"),
+        &text,
+    )
+}
+
 fn apply_outputs(ctx: &Ctx, state: &mut LookState) {
     let colors = ThemeColors::from_state(state);
     let alpha = if state.transparency {
@@ -2317,6 +2427,8 @@ fn apply_outputs(ctx: &Ctx, state: &mut LookState) {
     ) {
         kitty_changed = true;
     }
+
+    let _ = push_matugen_colors(state);
 
     let theme_sig = theme_signature(state);
     if theme_sig != state.last_theme_sig {
@@ -2657,6 +2769,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             &result.mode,
                             &result.wall,
                         );
+                        changed = true;
                     }
                 }
             }

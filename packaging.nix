@@ -17,7 +17,7 @@ let
 
   matugenConfig = pkgs.runCommand "sharkshell-matugen-config-${version}" { src = ./matugen; } ''
     mkdir -p $out/matugen/templates
-    cp $src/templates/kitty.conf $src/templates/niri-borders.kdl $out/matugen/templates/
+    cp $src/templates/kitty.conf $src/templates/niri-borders.kdl $src/templates/metrolist.properties $out/matugen/templates/
     sed "s|@TEMPLATE_DIR@|$out/matugen/templates|g" $src/config.toml > $out/matugen/config.toml
   '';
 
