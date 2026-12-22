@@ -11,10 +11,11 @@ let
     printf 'fn main() {}\n' > $out/src/gamescope_clipboard.rs
   '';
   appSrc = pkgs.runCommand "source" { } ''
-    mkdir -p $out
+    mkdir -p $out/fonts
     cp ${./sharkshelld/Cargo.toml} $out/Cargo.toml
     cp ${./sharkshelld/Cargo.lock} $out/Cargo.lock
     cp -r ${./sharkshelld/src} $out/src
+    cp ${./config/fonts/material-icons.ttf} $out/fonts/material-icons.ttf
   '';
   deps = pkgs.rustPlatform.buildRustPackage {
     pname = "sharkshelld-deps";

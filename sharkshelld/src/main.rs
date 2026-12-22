@@ -20,6 +20,7 @@ mod apps;
 mod artwork;
 mod colors;
 mod cover;
+mod icons;
 mod idle;
 mod look;
 mod media;
