@@ -1019,29 +1019,44 @@ Rectangle {
         }
 
         Repeater {
-          model: card.tiles
+          model: card.allTileIds
           delegate: TileButton {
-            required property var modelData
-            readonly property bool networkTile: modelData.id === "wifi"
-            readonly property bool wideTile: modelData.span === 2
-            readonly property real tileWidth: wideTile ? card.tileSlotSize * 2 + card.tileGap : card.tileSlotSize
+            required property string modelData
+            readonly property var tile: {
+              const i = card.tileIndex(modelData)
+              return i >= 0 ? card.tiles[i] : null
+            }
+            readonly property bool added: tile !== null
+            readonly property bool networkTile: modelData === "wifi"
+            readonly property bool shownTile: added && (card.editing || !networkTile || Network.wifiPresent || Network.ethDevices.length > 0)
+            property int slot: tile ? parseInt(tile.slot, 10) || 0 : 0
+            property bool span2: tile ? tile.span === 2 : false
 
-            x: card.tileSlotCol(modelData.slot) * card.tileStep
-            y: card.tileSlotRow(modelData.slot) * card.tileStep
-            width: tileWidth
+            onTileChanged: {
+              if (tile) {
+                slot = parseInt(tile.slot, 10) || 0
+                span2 = tile.span === 2
+              }
+            }
+
+            x: card.tileSlotCol(slot) * card.tileStep
+            y: card.tileSlotRow(slot) * card.tileStep
+            width: span2 ? card.tileSlotSize * 2 + card.tileGap : card.tileSlotSize
             height: card.tileSlotSize
-            visible: card.editing || !networkTile || Network.wifiPresent || Network.ethDevices.length > 0
-            wide: wideTile
+            visible: shownTile || opacity > 0.001
+            enabled: shownTile
+            wide: span2
             slotSize: card.tileSlotSize
-            tileId: modelData.id
+            tileId: modelData
+            present: shownTile
             editing: card.editing
-            dragging: card.dragTileId !== "" && card.dragTileId === modelData.id
+            dragging: card.dragTileId !== "" && card.dragTileId === modelData
             dragOffsetX: dragging ? card.dragPointerX - card.dragStartX : 0
             dragOffsetY: dragging ? card.dragPointerY - card.dragStartY : 0
-            icon: card.tileIcon(modelData.id)
-            label: card.tileLabel(modelData.id)
-            checked: card.tileChecked(modelData.id)
-            interactive: networkTile ? true : card.tileInteractive(modelData.id)
+            icon: card.tileIcon(modelData)
+            label: card.tileLabel(modelData)
+            checked: card.tileChecked(modelData)
+            interactive: networkTile ? true : card.tileInteractive(modelData)
             accent: card.qsAccent
             accentForeground: card.qsAccentForeground
             tileColor: card.qsTile
@@ -1054,7 +1069,7 @@ Rectangle {
                 return
               }
               card.activity()
-              card.toggleTile(modelData.id)
+              card.toggleTile(modelData)
             }
             onBodyClicked: {
               if (card.editing)
@@ -1064,15 +1079,15 @@ Rectangle {
                 return
               }
               card.activity()
-              card.toggleTile(modelData.id)
+              card.toggleTile(modelData)
             }
             onRemoveClicked: {
               card.activity()
-              card.removeTile(modelData.id)
+              card.removeTile(modelData)
             }
             onResizeClicked: {
               card.activity()
-              card.setTileSpan(modelData.id, card.tileSpan(modelData.id) === 2 ? 1 : 2)
+              card.setTileSpan(modelData, card.tileSpan(modelData) === 2 ? 1 : 2)
             }
           }
         }
@@ -1734,6 +1749,7 @@ Rectangle {
     property bool editing: false
     property bool dragging: false
     property bool entered: false
+    property bool present: true
     property real dragOffsetX: 0
     property real dragOffsetY: 0
     property real slotSize: 72
@@ -1753,8 +1769,8 @@ Rectangle {
     implicitWidth: wide ? slotSize * 2 + card.tileGap : slotSize
     radius: Math.min(M3.shapeFull, Math.min(width, height) / 2)
     color: checked ? accent : tileColor
-    opacity: (dragging ? 0.92 : (interactive ? 1 : 0.5)) * (entered ? 1 : 0)
-    scale: (dragging ? 1.04 : ((bodyLayer.pressed || (wide && circleLayer.pressed)) ? 0.97 : 1)) * (entered ? 1 : 0.85)
+    opacity: (present ? 1 : 0) * (dragging ? 0.92 : (interactive ? 1 : 0.5)) * (entered ? 1 : 0)
+    scale: (present ? 1 : 0.85) * (dragging ? 1.04 : ((bodyLayer.pressed || (wide && circleLayer.pressed)) ? 0.97 : 1)) * (entered ? 1 : 0.85)
     z: dragging ? 20 : 0
 
     Behavior on x {
