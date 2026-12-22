@@ -56,19 +56,177 @@ fn icon_theme_name(value: &str) -> String {
     }
 }
 
-fn icons_data_dir() -> PathBuf {
+fn data_home() -> PathBuf {
     env::var("XDG_DATA_HOME")
         .ok()
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".local/share"))
-        .join("icons")
+}
+
+fn icons_data_dir() -> PathBuf {
+    data_home().join("icons")
+}
+
+fn resolve_source(var: &str, extra: &[PathBuf]) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(value) = env::var(var).ok().filter(|value| !value.is_empty()) {
+        candidates.push(PathBuf::from(value));
+    }
+    candidates.extend(extra.iter().cloned());
+    candidates
+        .into_iter()
+        .find_map(|path| fs::canonicalize(path).ok())
+}
+
+fn ensure_symlink(link: &Path, target: &Path, replace_regular_file: bool) -> bool {
+    match fs::symlink_metadata(link) {
+        Ok(meta) => {
+            let kind = meta.file_type();
+            if kind.is_symlink() {
+                if fs::read_link(link)
+                    .map(|current| current == target)
+                    .unwrap_or(false)
+                {
+                    return false;
+                }
+                if fs::remove_file(link).is_err() {
+                    return false;
+                }
+            } else if replace_regular_file && kind.is_file() {
+                if fs::remove_file(link).is_err() {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return false,
+    }
+    if let Some(parent) = link.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+    }
+    std::os::unix::fs::symlink(target, link).is_ok()
+}
+
+fn remove_if_symlink(path: &Path) {
+    if fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn refresh_icon_cache(directory: &Path, ignore_index: bool) {
+    if !directory.is_dir() {
+        return;
+    }
+    let mut command = Command::new("gtk-update-icon-cache");
+    command.args(["-f", "-q"]);
+    if ignore_index {
+        command.arg("-t");
+    }
+    let _ = command
+        .arg(directory)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn refresh_icon_caches(icons_dir: &Path) {
+    let Ok(entries) = fs::read_dir(icons_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_real_dir = fs::symlink_metadata(&path)
+            .map(|meta| meta.file_type().is_dir())
+            .unwrap_or(false);
+        if !is_real_dir {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.join("index.theme").is_file() {
+            refresh_icon_cache(&path, false);
+        } else if name == "hicolor" || name == GENERATED_ICON_THEME {
+            refresh_icon_cache(&path, true);
+        }
+    }
+}
+
+fn refresh_font_cache(fonts_dir: &Path) {
+    let _ = Command::new("fc-cache")
+        .arg("-f")
+        .arg(fonts_dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn sync_runtime_assets() {
+    let data = data_home();
+    let themes = data.join("themes");
+    let icons = data.join("icons");
+    let fonts = data.join("fonts");
+    let _ = fs::create_dir_all(&themes);
+    let _ = fs::create_dir_all(&icons);
+    let _ = fs::create_dir_all(&fonts);
+
+    if let Some(target) = resolve_source(
+        "SHARKSHELL_ADW_GTK3_THEME",
+        &[
+            PathBuf::from("/run/current-system/sw/share/themes/adw-gtk3"),
+            PathBuf::from("/usr/share/themes/adw-gtk3"),
+        ],
+    ) {
+        ensure_symlink(&themes.join("adw-gtk3"), &target, false);
+    }
+    if let Some(target) = resolve_source(
+        "SHARKSHELL_ADW_GTK3_DARK_THEME",
+        &[
+            PathBuf::from("/run/current-system/sw/share/themes/adw-gtk3-dark"),
+            PathBuf::from("/usr/share/themes/adw-gtk3-dark"),
+        ],
+    ) {
+        ensure_symlink(&themes.join("adw-gtk3-dark"), &target, false);
+    }
+    if let Some(target) = resolve_source(
+        "SHARKSHELL_ADWAITA_ICON_THEME",
+        &[
+            PathBuf::from("/run/current-system/sw/share/icons/Adwaita"),
+            PathBuf::from("/usr/share/icons/Adwaita"),
+        ],
+    ) {
+        ensure_symlink(&icons.join("Adwaita"), &target, false);
+    }
+    for name in ["Papirus", "Papirus-Dark"] {
+        remove_if_symlink(&icons.join(name));
+    }
+
+    let mut font_sources = vec![PathBuf::from(
+        "/run/current-system/sw/share/fonts/material-icons.ttf",
+    )];
+    font_sources.push(home().join(".config/quickshell/fonts/material-icons.ttf"));
+    if let Some(target) = resolve_source("SHARKSHELL_MATERIAL_ICON_FONT", &font_sources) {
+        ensure_symlink(&fonts.join("material-icons.ttf"), &target, true);
+    }
+
+    refresh_icon_caches(&icons);
+    refresh_font_cache(&fonts);
 }
 
 fn ensure_material_icon_theme(state: &LookState) -> bool {
     let dest = icons_data_dir().join(GENERATED_ICON_THEME);
     let fill = theme_role(&state.roles, "on_surface", "#ffffff");
-    crate::icons::ensure_theme(&dest, &fill)
+    let ok = crate::icons::ensure_theme(&dest, &fill);
+    if ok {
+        refresh_icon_cache(&dest, false);
+    }
+    ok
 }
 
 fn read_trim(path: &Path) -> Option<String> {
@@ -2102,6 +2260,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
     let (gen_tx, gen_rx) = mpsc::channel::<GenResult>();
     let (cover_tx, cover_rx) = mpsc::channel::<CoverGenResult>();
     let (palette_tx, palette_rx) = mpsc::channel::<(String, CoverPalette)>();
+    sync_runtime_assets();
     let mut state = LookState::load();
     apply_outputs(&ctx, &mut state);
     rgb_detect(&mut state);

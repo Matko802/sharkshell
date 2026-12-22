@@ -80,7 +80,11 @@ let
       rm -f "$out/bin/sharkshell"
       makeWrapper ${sharkshelld}/bin/sharkshelld "$out/bin/sharkshell" \
         --argv0 sharkshell \
-        --prefix PATH : "$out/libexec:$out/bin:${lib.makeBinPath [ pkgs.networkmanager pkgs.imagemagick pkgs.ffmpeg-headless pkgs.xclip pkgs.iproute2 pkgs.openrgb-with-all-plugins ]}"
+        --set SHARKSHELL_ADW_GTK3_THEME "${pkgs.adw-gtk3}/share/themes/adw-gtk3" \
+        --set SHARKSHELL_ADW_GTK3_DARK_THEME "${pkgs.adw-gtk3}/share/themes/adw-gtk3-dark" \
+        --set SHARKSHELL_ADWAITA_ICON_THEME "${pkgs.adwaita-icon-theme}/share/icons/Adwaita" \
+        --set SHARKSHELL_MATERIAL_ICON_FONT "${qsConfig}/quickshell/fonts/material-icons.ttf" \
+        --prefix PATH : "$out/libexec:$out/bin:${lib.makeBinPath [ pkgs.networkmanager pkgs.imagemagick pkgs.ffmpeg-headless pkgs.xclip pkgs.iproute2 pkgs.openrgb-with-all-plugins pkgs.gtk3 pkgs.fontconfig ]}"
       rm -f "$out/bin/sharkshellctl"
       cp ${sharkshelld}/bin/sharkshellctl "$out/bin/sharkshellctl"
       for n in ${pkgs.lib.concatStringsSep " " ipcNames}; do

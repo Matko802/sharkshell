@@ -125,26 +125,6 @@ in {
       ''}";
     };
 
-    systemd.user.services.gtk-flatpak-theme = {
-      description = "Expose GTK themes and icons to Flatpak apps";
-      wantedBy = [ "default.target" ];
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-      };
-      script = ''
-        mkdir -p "$HOME/.local/share/themes" "$HOME/.local/share/icons"
-
-        ln -sfn "${pkgs.adw-gtk3}/share/themes/adw-gtk3" "$HOME/.local/share/themes/adw-gtk3"
-        ln -sfn "${pkgs.adw-gtk3}/share/themes/adw-gtk3-dark" "$HOME/.local/share/themes/adw-gtk3-dark"
-        ln -sfn "${pkgs.adwaita-icon-theme}/share/icons/Adwaita" "$HOME/.local/share/icons/Adwaita"
-
-        for link in "$HOME/.local/share/icons/Papirus" "$HOME/.local/share/icons/Papirus-Dark"; do
-          if [ -L "$link" ]; then rm -f "$link"; fi
-        done
-      '';
-    };
-
     systemd.user.services.qtengine-dbus-propagation = {
       description = "Propagate QT_QPA_PLATFORMTHEME to systemd/dbus for qtengine";
       wantedBy = [ "default.target" ];

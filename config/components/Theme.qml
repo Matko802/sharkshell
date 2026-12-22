@@ -14,7 +14,12 @@ Singleton {
   readonly property int radius: 0
   readonly property int animFast: 90
   readonly property int animDefault: 140
-  readonly property real surfaceAlpha: TransparencyState.transparent ? 1.0 - TransparencyState.amount : 1.0
+  readonly property real surfaceAlpha: {
+    if (!TransparencyState.transparent)
+      return 1.0
+    const alpha = 1.0 - TransparencyState.amount
+    return DynamicTheme.darkMode ? alpha : Math.max(alpha, 0.9)
+  }
   readonly property int easingOut: Easing.OutCubic
   readonly property int animSwipe: 260
   readonly property int easingSwipe: Easing.InOutCubic
