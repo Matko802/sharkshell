@@ -707,9 +707,8 @@ Rectangle {
           rotation: card.volumeExpanded ? 180 : 0
           Layout.alignment: Qt.AlignVCenter
           Behavior on rotation {
-            NumberAnimation {
-              duration: 200
-              easing.type: Easing.OutCubic
+            Anim {
+              type: Anim.FastEffects
             }
           }
           onClicked: {
@@ -725,11 +724,18 @@ Rectangle {
         Layout.preferredHeight: shown ? appVolumesCard.implicitHeight : 0
         visible: shown || height > 0.5
         clip: true
+        opacity: shown ? 1 : 0
 
         Behavior on Layout.preferredHeight {
           NumberAnimation {
-            duration: 200
+            duration: 170
             easing.type: Easing.OutCubic
+          }
+        }
+
+        Behavior on opacity {
+          Anim {
+            type: Anim.FastEffects
           }
         }
 
@@ -1105,11 +1111,18 @@ Rectangle {
         Layout.preferredHeight: shown ? wifiCard.implicitHeight : 0
         visible: shown || height > 0.5
         clip: true
+        opacity: shown ? 1 : 0
 
         Behavior on Layout.preferredHeight {
           NumberAnimation {
-            duration: 200
+            duration: 170
             easing.type: Easing.OutCubic
+          }
+        }
+
+        Behavior on opacity {
+          Anim {
+            type: Anim.FastEffects
           }
         }
 

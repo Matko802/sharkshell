@@ -337,21 +337,7 @@ ShellRoot {
     property int maxCardHeight: Math.max(320, Math.min(640, (ccCard.targetScreen?.height ?? 900) - 80))
     readonly property real cardHeight: Pixel.snap(Math.min(card.contentHeight + 32, maxCardHeight), ccCard.dpr)
     readonly property Item blurItem: controlBlur
-    property bool heightAnimating: false
-    readonly property bool blurStable: card.shown && card.offsetScale < 0.001 && !ccCard.heightAnimating
-    onCardHeightChanged: {
-      ccCard.heightAnimating = true
-      if (heightSettle)
-        heightSettle.restart()
-    }
-
-    Timer {
-      id: heightSettle
-      interval: 230
-      repeat: false
-      running: ccCard.heightAnimating
-      onTriggered: ccCard.heightAnimating = false
-    }
+    readonly property bool blurStable: card.shown && card.offsetScale < 0.001
 
     visible: ccCard.shown && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
 
