@@ -6,7 +6,27 @@ import Quickshell.Io
 Scope {
   id: root
 
-  property string compositor: Quickshell.env("SHARKSHELL_COMPOSITOR") || ""
+  property string compositor: {
+    const explicit = Quickshell.env("SHARKSHELL_COMPOSITOR")
+    if (explicit)
+      return explicit
+    if (Quickshell.env("NIRI_SOCKET"))
+      return "niri"
+    if (Quickshell.env("SWAYSOCK"))
+      return "sway"
+    if (Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE"))
+      return "hyprland"
+    const desktop = (Quickshell.env("XDG_CURRENT_DESKTOP") || Quickshell.env("XDG_SESSION_DESKTOP") || "").toLowerCase()
+    if (desktop.indexOf("niri") >= 0)
+      return "niri"
+    if (desktop.indexOf("mango") >= 0)
+      return "mango"
+    if (desktop.indexOf("sway") >= 0)
+      return "sway"
+    if (desktop.indexOf("hyprland") >= 0)
+      return "hyprland"
+    return ""
+  }
   readonly property string soundRelPath: "sounds/freedesktop/stereo/audio-volume-change.oga"
   readonly property string logoutScript:
     "if command -v niri >/dev/null 2>&1; then niri msg action quit --skip-confirmation; "
@@ -17,7 +37,7 @@ Scope {
   Process {
     running: root.compositor === ""
     command: ["sh", "-c",
-      "if command -v niri >/dev/null 2>&1; then echo niri"
+      "if command -v niri >/dev/null 2>&1 && niri msg -j workspaces >/dev/null 2>&1; then echo niri"
       + "; elif command -v mango >/dev/null 2>&1; then echo mango"
       + "; elif command -v swaymsg >/dev/null 2>&1; then echo sway"
       + "; elif command -v hyprctl >/dev/null 2>&1; then echo hyprland"

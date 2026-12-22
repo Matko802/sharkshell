@@ -291,11 +291,6 @@ Scope {
     onFileChanged: settingsFile.reload()
   }
 
-  Process {
-    running: true
-    command: ["mkdir", "-p", Quickshell.env("HOME") + "/.config/sharkshell"]
-  }
-
   Timer {
     interval: 2000
     repeat: true

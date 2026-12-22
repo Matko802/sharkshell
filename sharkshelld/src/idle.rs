@@ -459,8 +459,8 @@ impl IdleState {
 
 pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
     let mut state = IdleState::load();
-    state.poll(&ctx);
     state.publish(&ctx);
+    state.poll(&ctx);
 
     loop {
         let timeout = Duration::from_millis(200);

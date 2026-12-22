@@ -108,7 +108,8 @@ Item {
 
   Process {
     id: infoProc
-    running: true
+    running: false
+    onStarted: infoProc.lines = []
     command: ["sh", "-c",
       "qs=$(sharkshell --version 2>/dev/null | head -n1); "
       + "kr=$(uname -r 2>/dev/null); "
@@ -174,6 +175,8 @@ Item {
     root.iconThemeExpanded = false
     root.skipHeader(1)
     pageFlick.contentY = 0
+    if (activeTab === 6 && !infoProc.running)
+      infoProc.running = true
   }
   onCurrentItemsChanged: {
     if (root.selIdx >= root.currentItems.length)

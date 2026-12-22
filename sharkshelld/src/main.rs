@@ -374,8 +374,15 @@ fn launch_shell() -> ! {
     if detached {
         detach();
     }
+    prepare_runtime();
     let child = spawn_shell(&argv0, &args);
     serve(Some(child))
+}
+
+fn prepare_runtime() {
+    settings::migrate_legacy();
+    let _ = fs::create_dir_all(settings::settings_dir());
+    let _ = fs::create_dir_all(cache_dir().join("sharkshell"));
 }
 
 fn main() {
@@ -412,6 +419,9 @@ fn hold_power_key_inhibitor() -> Option<Child> {
 }
 
 fn serve(child: Option<Child>) -> ! {
+    if child.is_none() {
+        prepare_runtime();
+    }
     let (listener, clients, state) = match start_daemon() {
         Some(parts) => parts,
         None => {
@@ -421,7 +431,6 @@ fn serve(child: Option<Child>) -> ! {
             std::process::exit(1);
         }
     };
-    settings::migrate_legacy();
     let ctx = Ctx {
         clients: clients.clone(),
         state: state.clone(),
@@ -1547,6 +1556,8 @@ fn net_loop(ctx: Ctx, rx: mpsc::Receiver<Value>) {
         cycle: 0,
         sysfs: json!({}),
     };
+    st.sysfs = read_net_sysfs();
+    net_publish(&ctx, &mut st);
     net_refresh(&mut st);
     net_publish(&ctx, &mut st);
 

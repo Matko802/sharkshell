@@ -203,7 +203,6 @@ Singleton {
     interval: 3000
     repeat: true
     running: !Daemon.connected
-    triggeredOnStart: true
     onTriggered: if (!fallback.running) fallback.running = true
   }
 }

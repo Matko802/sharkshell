@@ -88,6 +88,8 @@ Scope {
   function resolveImageDirs() {
     const custom = String(SettingsStore.value("wallpaperPicker", "directories", "") || "").trim()
     const home = Quickshell.env("HOME")
+    if (!custom && waypaperIni.path === "")
+      waypaperIni.path = home + "/.config/waypaper/config.ini"
     const all = custom || waypaperIni.text().match(/^folder\s*=\s*(.+)$/m)?.[1]?.trim()
         || home + "/Pictures/Wallpapers"
     return all.split("\n")[0].trim() || home + "/Pictures/Wallpapers"
@@ -108,28 +110,6 @@ Scope {
       root.navigate(root.rootDir)
     root.opened = true
     panel.forceActiveFocus()
-  }
-
-  function prewarm() {
-    if (root.opened || root.closePending)
-      return
-    if (!SettingsStore.ready)
-      return
-    if (root.navDir !== "")
-      return
-    if (root.listing)
-      return
-    root.rootDir = root.resolveImageDirs()
-    root.selectedImage = WallpaperState.path
-    root.navigate(root.rootDir)
-  }
-
-  Connections {
-    target: SettingsStore
-    function onReloaded() {
-      if (root.navDir === "" && !root.opened && !root.closePending && !root.listing)
-        root.prewarm()
-    }
   }
 
   function switchTab(idx) {
@@ -181,7 +161,9 @@ Scope {
 
   FileView {
     id: waypaperIni
-    path: Quickshell.env("HOME") + "/.config/waypaper/config.ini"
+    path: ""
+    preload: false
+    blockLoading: true
     watchChanges: false
     printErrors: false
   }

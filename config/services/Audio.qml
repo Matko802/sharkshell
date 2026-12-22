@@ -63,7 +63,7 @@ Scope {
 
   Process {
     id: volInit
-    running: true
+    running: false
     command: ["sh", "-c", "wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null; wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null"]
     stdout: SplitParser {
       onRead: line => {
@@ -87,11 +87,23 @@ Scope {
 
   property int _volRetries: 0
   Timer {
+    id: volInitDelay
+    interval: 200
+    repeat: false
+    running: !root.sinkReady || !root.sourceReady
+    onTriggered: {
+      if ((!root.sinkReady || !root.sourceReady) && !volInit.running) {
+        root._volIdx = 0
+        volInit.running = true
+      }
+    }
+  }
+  Timer {
     interval: 2000
-    running: !root.sinkReady && root._volRetries < 15
+    running: (!root.sinkReady || !root.sourceReady) && root._volRetries < 15
     repeat: true
     onTriggered: {
-      if (!root.sinkReady && !volInit.running) {
+      if ((!root.sinkReady || !root.sourceReady) && !volInit.running) {
         root._volIdx = 0
         root._volRetries += 1
         volInit.running = true

@@ -670,7 +670,6 @@ Item {
     interval: 5000
     repeat: true
     running: !Daemon.connected
-    triggeredOnStart: true
     onTriggered: root.scan()
   }
 

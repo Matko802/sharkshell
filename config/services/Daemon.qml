@@ -46,7 +46,7 @@ Singleton {
   signal message(var data)
 
   Process {
-    running: true
+    running: Quickshell.env("SHARKSHELL_DAEMON") !== "1"
     command: ["sh", "-c", "command -v sharkshelld >/dev/null 2>&1"]
     onExited: exitCode => root.daemonAvailable = exitCode === 0
   }

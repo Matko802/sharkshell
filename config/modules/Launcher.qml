@@ -147,8 +147,6 @@ Scope {
     }
   }
 
-  Component.onCompleted: Daemon.send({ op: "launcher.search", query: root.query })
-
   function requestClose() {
     if (!root.open || root.closePending)
       return

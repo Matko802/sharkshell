@@ -67,6 +67,8 @@ struct AppsState {
     system_defaults: HashMap<String, String>,
     mime_text: String,
     mime_defaults: HashMap<String, String>,
+    mime_stamp: Option<(u128, u64)>,
+    settings_stamp: Option<(u128, u64)>,
     term_choice: String,
     terminal_cmd: Vec<String>,
     query: String,
@@ -74,6 +76,17 @@ struct AppsState {
     pinned: Vec<String>,
     last_apps_publish: String,
     last_launcher_publish: String,
+}
+
+fn file_stamp(path: &Path) -> Option<(u128, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    Some((mtime, meta.len()))
 }
 
 fn is_word_char(ch: char) -> bool {
@@ -1077,19 +1090,35 @@ fn resolve_terminal_cmd(entries: &[Entry], term_choice: &str) -> Vec<String> {
     Vec::new()
 }
 
-fn reload_config(state: &mut AppsState) -> bool {
-    let mut changed = false;
-    let new_mime = fs::read_to_string(mimeapps_path()).unwrap_or_default();
-    if new_mime != state.mime_text {
-        state.mime_text = new_mime;
-        state.mime_defaults = parse_mimeapps(&state.mime_text);
-        changed = true;
+fn reload_config(state: &mut AppsState, force: bool) -> bool {
+    let mime_stamp = file_stamp(&mimeapps_path());
+    let settings_stamp = file_stamp(&settings::settings_path());
+    if !force && mime_stamp == state.mime_stamp && settings_stamp == state.settings_stamp {
+        return false;
     }
-    if let Some(new_term) = read_term_choice() {
-        if new_term != state.term_choice {
-            state.term_choice = new_term;
+    let reload_mime_file = force || mime_stamp != state.mime_stamp;
+    let reload_term_file = force || settings_stamp != state.settings_stamp;
+    let mut changed = false;
+    if reload_mime_file {
+        let new_mime = fs::read_to_string(mimeapps_path()).unwrap_or_default();
+        if new_mime != state.mime_text {
+            state.mime_text = new_mime;
+            state.mime_defaults = parse_mimeapps(&state.mime_text);
             changed = true;
         }
+    }
+    if reload_term_file {
+        if let Some(new_term) = read_term_choice() {
+            if new_term != state.term_choice {
+                state.term_choice = new_term;
+                changed = true;
+            }
+        }
+    }
+    if !force && !changed {
+        state.mime_stamp = mime_stamp;
+        state.settings_stamp = settings_stamp;
+        return false;
     }
     let actions = compute_heal_actions(
         &state.entries,
@@ -1108,6 +1137,8 @@ fn reload_config(state: &mut AppsState) -> bool {
         state.terminal_cmd = new_terminal;
         changed = true;
     }
+    state.mime_stamp = file_stamp(&mimeapps_path());
+    state.settings_stamp = file_stamp(&settings::settings_path());
     changed
 }
 
@@ -1643,14 +1674,18 @@ fn publish_launcher(state: &mut AppsState, ctx: &Ctx) {
 }
 
 pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
+    let defaults = thread::spawn(query_system_defaults);
     let (files, sig) = scan_desktop_files();
     let entries = parse_entries(&files);
+    let system_defaults = defaults.join().unwrap_or_default();
     let mut state = AppsState {
         entries,
         desktop_sig: sig,
-        system_defaults: query_system_defaults(),
+        system_defaults,
         mime_text: String::new(),
         mime_defaults: HashMap::new(),
+        mime_stamp: None,
+        settings_stamp: None,
         term_choice: String::new(),
         terminal_cmd: Vec::new(),
         query: String::new(),
@@ -1659,10 +1694,8 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
         last_apps_publish: String::new(),
         last_launcher_publish: String::new(),
     };
-    reload_config(&mut state);
-    recompute_results(&mut state);
+    reload_config(&mut state, true);
     publish_apps(&mut state, &ctx);
-    publish_launcher(&mut state, &ctx);
 
     let mut next_scan = Instant::now() + Duration::from_secs(2);
     let mut next_config = Instant::now() + Duration::from_millis(500);
@@ -1682,7 +1715,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                         let (files, sig) = scan_desktop_files();
                         state.entries = parse_entries(&files);
                         state.desktop_sig = sig;
-                        reload_config(&mut state);
+                        reload_config(&mut state, true);
                         recompute_results(&mut state);
                         need_apps = true;
                         need_launcher = true;
@@ -1702,7 +1735,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                         if !full.is_empty() {
                             apply_direct_action(&mut state, &cat, &full);
                         }
-                        reload_config(&mut state);
+                        reload_config(&mut state, true);
                         recompute_results(&mut state);
                         need_apps = true;
                         need_launcher = true;
@@ -1724,7 +1757,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                         if !full.is_empty() {
                             apply_direct_action(&mut state, cat, &full);
                         }
-                        reload_config(&mut state);
+                        reload_config(&mut state, true);
                         recompute_results(&mut state);
                         need_apps = true;
                         need_launcher = true;
@@ -1750,7 +1783,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                         if !full.is_empty() && !mimes.is_empty() {
                             let refs: Vec<&str> = mimes.iter().map(String::as_str).collect();
                             set_mime_default_files(&full, &refs);
-                            reload_config(&mut state);
+                            reload_config(&mut state, true);
                             recompute_results(&mut state);
                             need_apps = true;
                             need_launcher = true;
@@ -1843,7 +1876,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
             if sig != state.desktop_sig {
                 state.desktop_sig = sig;
                 state.entries = parse_entries(&files);
-                reload_config(&mut state);
+                reload_config(&mut state, true);
                 recompute_results(&mut state);
                 publish_apps(&mut state, &ctx);
                 publish_launcher(&mut state, &ctx);
@@ -1851,7 +1884,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
         }
         if now >= next_config {
             next_config = now + Duration::from_millis(500);
-            if reload_config(&mut state) {
+            if reload_config(&mut state, false) {
                 recompute_results(&mut state);
                 publish_apps(&mut state, &ctx);
                 publish_launcher(&mut state, &ctx);

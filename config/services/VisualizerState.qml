@@ -21,6 +21,7 @@ Scope {
   property bool followMusic: false
   property bool sharkvisAvailable: false
   property bool cavaAvailable: false
+  property bool backendsChecked: false
   readonly property bool visualizerAvailable: root.sharkvisAvailable || root.cavaAvailable
   readonly property var modes: ["bars", "wave", "oscilloscope"]
   readonly property var barOptions: [24, 32, 48, 64]
@@ -28,7 +29,8 @@ Scope {
   readonly property var thicknessOptions: [1, 2, 3, 4]
   readonly property var fpsOptions: [10, 15, 20, 30, 45, 60]
   readonly property var waveSmoothOptions: [0, 0.25, 0.5, 0.75, 0.9, 0.95]
-  readonly property string cacheDir: Quickshell.env("HOME") + "/.cache/sharkshell"
+  readonly property string cacheHome: Quickshell.env("XDG_CACHE_HOME") || (Quickshell.env("HOME") + "/.cache")
+  readonly property string cacheDir: root.cacheHome + "/sharkshell"
   readonly property string localSharkvis: "/mnt/ssd/My-Files/Projects/linux stuff/sharkvis/target/release/sharkvis"
 
   function loadFromSettings() {
@@ -59,6 +61,8 @@ Scope {
     const nextFollow = !!s.followMusic
     if (root.followMusic !== nextFollow)
       root.followMusic = nextFollow
+    if (root.topbar)
+      root.checkBackends()
   }
 
   function persist(key) {
@@ -145,22 +149,26 @@ Scope {
     return "Bars"
   }
   function command(mode, bars) {
-    const cfg = "$HOME/.cache/sharkshell/cava.conf"
+    const cfg = root.cacheDir + "/cava.conf"
     const sharkvis = "if [ -x \"" + root.localSharkvis + "\" ]; then exec \"" + root.localSharkvis + "\" --raw --raw-mode \"" + mode + "\" --bars " + bars + " --fps " + root.renderFps + "; elif command -v sharkvis >/dev/null 2>&1; then exec sharkvis --raw --raw-mode \"" + mode + "\" --bars " + bars + " --fps " + root.renderFps + "; fi"
     const cava = "if command -v cava >/dev/null 2>&1; then exec cava -p \"" + cfg + "\"; fi"
     return sharkvis + "; " + cava + "; exit 0"
   }
   function checkBackends() {
-    if (!backendCheck.running)
+    if (!root.backendsChecked && !backendCheck.running)
       backendCheck.running = true
   }
   function setTopbar(v) {
     root.topbar = !!v
     root.persist("topbar")
+    if (root.topbar)
+      root.checkBackends()
   }
   function toggleTopbar() {
     root.topbar = !root.topbar
     root.persist("topbar")
+    if (root.topbar)
+      root.checkBackends()
   }
   function setFollowMusic(v) {
     root.followMusic = !!v
@@ -177,6 +185,7 @@ Scope {
   }
 
   Component.onCompleted: {
+    cavaConfFile.setText(root.cavaConfText())
     if (SettingsStore.ready)
       root.loadFromSettings()
   }
@@ -186,16 +195,11 @@ Scope {
     path: root.cacheDir + "/cava.conf"
     printErrors: false
   }
-  Process {
-    running: true
-    command: ["mkdir", "-p", root.cacheDir]
-    onExited: cavaConfFile.setText(root.cavaConfText())
-  }
   property bool foundSharkvis: false
   property bool foundCava: false
   Process {
     id: backendCheck
-    running: true
+    running: false
     command: ["sh", "-c", "if [ -x \"" + root.localSharkvis + "\" ] || command -v sharkvis >/dev/null 2>&1; then echo sharkvis; fi; if command -v cava >/dev/null 2>&1; then echo cava; fi"]
     onStarted: {
       root.foundSharkvis = false
@@ -209,6 +213,7 @@ Scope {
       }
     }
     onExited: {
+      root.backendsChecked = true
       root.sharkvisAvailable = root.foundSharkvis
       root.cavaAvailable = root.foundCava
     }

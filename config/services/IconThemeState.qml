@@ -79,7 +79,7 @@ Scope {
 
   Process {
     id: scan
-    running: true
+    running: false
     command: ["sh", "-c",
       "for dir in \"${XDG_DATA_HOME:-$HOME/.local/share}/icons\" \"$HOME/.icons\" /usr/share/icons /run/current-system/sw/share/icons; do "
       + "[ -d \"$dir\" ] || continue; "

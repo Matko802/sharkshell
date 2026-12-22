@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-const THEME_VERSION: &str = "4";
+pub const THEME_VERSION: &str = "4";
 const MATERIAL_FONT: &[u8] = include_bytes!("../fonts/material-icons.ttf");
 
 const MATERIAL_THEME_ICONS: &[(&str, &str, u32)] = &[
@@ -898,20 +898,30 @@ fn write_text(path: &Path, text: &str) {
     let _ = fs::write(path, text);
 }
 
-pub fn ensure_theme(dest: &Path, fill: &str) -> Option<bool> {
-    let font = MaterialFont::new(MATERIAL_FONT)?;
-    let meta_path = dest.join(".sharkshell-material");
-    let meta = format!(
+fn meta_text(fill: &str) -> String {
+    format!(
         "version={}\nkind=material-font\nfill={}\nfont={}\n",
         THEME_VERSION,
         fill,
         MATERIAL_FONT.len()
-    );
-    if let Ok(existing) = fs::read_to_string(&meta_path) {
-        if existing.trim() == meta.trim() && dest.join("index.theme").is_file() {
-            return Some(false);
-        }
+    )
+}
+
+pub fn theme_ready(dest: &Path, fill: &str) -> bool {
+    let meta = meta_text(fill);
+    fs::read_to_string(dest.join(".sharkshell-material"))
+        .map(|existing| existing.trim() == meta.trim())
+        .unwrap_or(false)
+        && dest.join("index.theme").is_file()
+}
+
+pub fn ensure_theme(dest: &Path, fill: &str) -> Option<bool> {
+    let meta = meta_text(fill);
+    let meta_path = dest.join(".sharkshell-material");
+    if theme_ready(dest, fill) {
+        return Some(false);
     }
+    let font = MaterialFont::new(MATERIAL_FONT)?;
     if dest.exists() {
         let _ = fs::remove_dir_all(dest);
     }

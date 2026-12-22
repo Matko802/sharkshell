@@ -28,6 +28,4 @@ Scope {
         root.available = !!msg.available
     }
   }
-
-  Component.onCompleted: Daemon.send({ op: "rgb.detect" })
 }

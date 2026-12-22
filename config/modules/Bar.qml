@@ -224,29 +224,14 @@ Item {
 
   component MangoLayout: Text {
     id: layoutLabel
-    text: "?"
+    text: Env.compositor === "niri" ? "" : "?"
     color: Theme.fg
     font.pixelSize: 12
     visible: text !== "" && text !== "niri"
 
     Process {
-      running: true
-      command: ["sh", "-c", "command -v niri >/dev/null 2>&1 && niri msg -j workspaces >/dev/null 2>&1 && echo niri || echo mango"]
-      stdout: SplitParser {
-        onRead: data => {
-          if (data.trim() === "niri") {
-            layoutLabel.text = ""
-            mangoWatch.running = false
-          } else {
-            mangoWatch.running = true
-          }
-        }
-      }
-    }
-
-    Process {
       id: mangoWatch
-      running: false
+      running: Env.compositor === "mango"
       command: Daemon.guarded(["stdbuf", "-oL", "mmsg", "watch", "all-monitors"])
       stdout: SplitParser {
         onRead: data => {

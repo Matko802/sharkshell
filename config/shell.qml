@@ -278,20 +278,6 @@ ShellRoot {
   Polkit {}
   Lock {}
 
-  Timer {
-    interval: 4000
-    repeat: false
-    running: true
-    onTriggered: wallpaperPicker.prewarm()
-  }
-
-  Timer {
-    interval: 7000
-    repeat: false
-    running: true
-    onTriggered: avatarPicker.prewarm()
-  }
-
   component VolumeOSD: PanelWindow {
     id: osd
 

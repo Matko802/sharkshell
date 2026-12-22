@@ -59,6 +59,8 @@ Scope {
     root.query = ""
     root.selIdx = 0
     root.hoverIdx = -1
+    if (!root.dataRequested)
+      root.dataRequested = true
     root.open = true
   }
 
@@ -95,6 +97,8 @@ Scope {
   }
 
   function updateData() {
+    if (!root.dataRequested)
+      root.dataRequested = true
     const xhr = new XMLHttpRequest()
     xhr.open("GET", "https://raw.githubusercontent.com/github/gemoji/master/db/emoji.json")
     xhr.timeout = 30000
@@ -115,11 +119,12 @@ Scope {
     return u.startsWith("file://") ? decodeURIComponent(u.slice(7)) : u
   }
   property var rows: []
+  property bool dataRequested: false
 
   FileView {
     id: dataFile
-    path: root.dataPath
-    watchChanges: true
+    path: root.dataRequested ? root.dataPath : ""
+    watchChanges: root.dataRequested
     onLoaded: {
       try {
         root.rows = JSON.parse(text())

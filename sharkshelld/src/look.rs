@@ -1,11 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
@@ -218,10 +219,12 @@ fn sync_runtime_assets() {
     }
 
     if icons_changed {
-        refresh_icon_caches(&icons);
+        let icons = icons.clone();
+        thread::spawn(move || refresh_icon_caches(&icons));
     }
     if font_changed {
-        refresh_font_cache(&fonts);
+        let fonts = fonts.clone();
+        thread::spawn(move || refresh_font_cache(&fonts));
     }
 }
 
@@ -1194,35 +1197,23 @@ fn dconf_push(dark: bool, icon: &str) {
         "adw-gtk3"
     };
     let font = format!("{} 10", font_family());
-    let entries = [
-        (
-            "/org/gnome/desktop/interface/color-scheme",
-            format!("'prefer-{}'", scheme),
-        ),
-        (
-            "/org/gnome/desktop/interface/gtk-theme",
-            format!("'{}'", theme),
-        ),
-        (
-            "/org/gnome/desktop/interface/icon-theme",
-            format!("'{}'", icon),
-        ),
-        (
-            "/org/gnome/desktop/interface/font-name",
-            format!("'{}'", font),
-        ),
-        (
-            "/org/gnome/desktop/interface/monospace-font-name",
-            format!("'{}'", font),
-        ),
-    ];
-    for (key, value) in entries {
-        let _ = Command::new("dconf")
-            .args(["write", key, &value])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+    let text = format!(
+        "[/]\ncolor-scheme='prefer-{}'\ngtk-theme='{}'\nicon-theme='{}'\nfont-name='{}'\nmonospace-font-name='{}'\n",
+        scheme, theme, icon, font, font
+    );
+    let Ok(mut child) = Command::new("dconf")
+        .args(["load", "/org/gnome/desktop/interface/"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(text.as_bytes());
     }
+    let _ = child.wait();
 }
 
 fn update_ini_sections(current: &str, updates: &[(&str, &str, &str)]) -> String {
@@ -1307,6 +1298,47 @@ fn push_kde_theme(state: &LookState, icon: &str) {
     let _ = write_file(&path, &text);
 }
 
+fn theme_signature(state: &LookState) -> String {
+    let mut keys: Vec<&String> = state.roles.keys().collect();
+    keys.sort();
+    let mut sig = format!(
+        "{}|{}|{}|",
+        state.dark_mode,
+        state.icon_theme,
+        crate::icons::THEME_VERSION
+    );
+    for key in keys {
+        sig.push_str(key);
+        sig.push('=');
+        sig.push_str(&state.roles[key]);
+        sig.push(';');
+    }
+    sig.push_str(&format!(
+        "{}|{}|{}|{}",
+        state.scheme,
+        state.flavour,
+        state.variant,
+        fmt_num(state.corner_radius, 1)
+    ));
+    sig
+}
+
+fn app_theme_outputs_ready() -> bool {
+    let home = home();
+    let files = [
+        home.join(".config/gtk-3.0/gtk.css"),
+        home.join(".config/gtk-4.0/gtk.css"),
+        home.join(".config/gtk-3.0/settings.ini"),
+        home.join(".config/gtk-4.0/settings.ini"),
+        home.join(".config/qtengine/config.json"),
+        home.join(".local/share/flatpak/overrides/global"),
+        home.join(".config/kdeglobals"),
+        home.join(".local/share/color-schemes/SharkDynamic.colors"),
+        sharkshell_config().join("kde-dynamic.colors"),
+    ];
+    files.iter().all(|path| path.is_file())
+}
+
 fn push_app_theme(state: &LookState) {
     let home = home();
     let gen_dir = sharkshell_config();
@@ -1342,6 +1374,10 @@ fn push_app_theme(state: &LookState) {
         &flatpak_overrides_text(state.dark_mode, icon),
     );
     dconf_push(state.dark_mode, icon);
+    let _ = write_file(
+        &sharkshell_cache().join("app-theme.sig"),
+        &theme_signature(state),
+    );
 }
 
 fn reset_app_theme(icon_theme: &str) {
@@ -1450,11 +1486,15 @@ struct LookState {
     kitty_reload_at: Option<Instant>,
     niri_reload_at: Option<Instant>,
     next_watch: Instant,
+    settings_mtime: Option<SystemTime>,
 }
 
 impl LookState {
     fn load() -> Self {
         let cache = sharkshell_cache();
+        let settings_mtime = fs::metadata(settings::settings_path())
+            .and_then(|meta| meta.modified())
+            .ok();
         let doc = settings::load();
         let dark_mode = settings::get_bool(&doc, "appearance", "darkMode").unwrap_or(true);
         let icon_theme = icon_theme_name(
@@ -1537,6 +1577,7 @@ impl LookState {
             kitty_reload_at: None,
             niri_reload_at: None,
             next_watch: Instant::now() + Duration::from_millis(400),
+            settings_mtime,
         };
         let mode = if dark_mode { "dark" } else { "light" };
         let (active_text, active_wall) = if dark_mode {
@@ -1560,6 +1601,16 @@ impl LookState {
             }
         }
         state.rgb_palette = rgb_palette_for_state(&state);
+        let sig = theme_signature(&state);
+        let cached_sig = read_trim(&cache.join("app-theme.sig")).unwrap_or_default();
+        let icon_ready = state.icon_theme != GENERATED_ICON_THEME
+            || crate::icons::theme_ready(
+                &icons_data_dir().join(GENERATED_ICON_THEME),
+                &theme_role(&state.roles, "on_surface", "#ffffff"),
+            );
+        if cached_sig == sig && icon_ready && app_theme_outputs_ready() {
+            state.last_theme_sig = sig;
+        }
         state
     }
 
@@ -1858,19 +1909,32 @@ fn parse_openrgb_devices(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
-fn rgb_detect(state: &mut LookState) {
+fn detect_rgb_devices() -> Option<Vec<(usize, usize)>> {
     let output = Command::new("timeout")
         .args(["4", "openrgb", "--list-detailed"])
-        .output();
-    let ok = match &output {
-        Ok(output) => output.status.success(),
-        Err(_) => false,
-    };
-    let text = output
-        .map(|output| String::from_utf8_lossy(&output.stdout).to_string())
-        .unwrap_or_default();
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
     let devices = parse_openrgb_devices(&text);
-    if ok && !devices.is_empty() {
+    if devices.is_empty() {
+        None
+    } else {
+        Some(devices)
+    }
+}
+
+fn spawn_rgb_detect(tx: mpsc::Sender<Option<Vec<(usize, usize)>>>) {
+    thread::spawn(move || {
+        let result = detect_rgb_devices();
+        let _ = tx.send(result);
+    });
+}
+
+fn apply_rgb_detect(state: &mut LookState, result: Option<Vec<(usize, usize)>>) {
+    if let Some(devices) = result {
         let device = devices[0].0;
         let led_count = devices[0].1.max(1);
         let changed = !state.rgb_available
@@ -2122,6 +2186,13 @@ fn watch_inputs(
     cover_tx: &mpsc::Sender<CoverGenResult>,
     palette_tx: &mpsc::Sender<(String, CoverPalette)>,
 ) -> bool {
+    let stamp = fs::metadata(settings::settings_path())
+        .and_then(|meta| meta.modified())
+        .ok();
+    if stamp == state.settings_mtime {
+        return false;
+    }
+    state.settings_mtime = stamp;
     let Some(doc) = settings::try_load() else {
         return false;
     };
@@ -2242,25 +2313,7 @@ fn apply_outputs(ctx: &Ctx, state: &mut LookState) {
         kitty_changed = true;
     }
 
-    let theme_sig = {
-        let mut keys: Vec<&String> = state.roles.keys().collect();
-        keys.sort();
-        let mut sig = format!("{}|{}|", state.dark_mode, state.icon_theme);
-        for key in keys {
-            sig.push_str(key);
-            sig.push('=');
-            sig.push_str(&state.roles[key]);
-            sig.push(';');
-        }
-        sig.push_str(&format!(
-            "{}|{}|{}|{}",
-            state.scheme,
-            state.flavour,
-            state.variant,
-            fmt_num(state.corner_radius, 1)
-        ));
-        sig
-    };
+    let theme_sig = theme_signature(state);
     if theme_sig != state.last_theme_sig {
         state.last_theme_sig = theme_sig;
         push_app_theme(state);
@@ -2276,11 +2329,15 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
     let (gen_tx, gen_rx) = mpsc::channel::<GenResult>();
     let (cover_tx, cover_rx) = mpsc::channel::<CoverGenResult>();
     let (palette_tx, palette_rx) = mpsc::channel::<(String, CoverPalette)>();
+    let (rgb_tx, rgb_rx) = mpsc::channel::<Option<Vec<(usize, usize)>>>();
+    let mut rgb_detecting = false;
     sync_runtime_assets();
     let mut state = LookState::load();
-    apply_outputs(&ctx, &mut state);
-    rgb_detect(&mut state);
     state.publish_all(&ctx);
+    apply_outputs(&ctx, &mut state);
+    state.rgb_next_detect = Instant::now() + Duration::from_secs(5);
+    spawn_rgb_detect(rgb_tx.clone());
+    rgb_detecting = true;
 
     loop {
         let mut changed = false;
@@ -2534,8 +2591,11 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                         }
                     }
                     "rgb.detect" => {
-                        rgb_detect(&mut state);
-                        changed = true;
+                        if !rgb_detecting {
+                            state.rgb_next_detect = Instant::now() + Duration::from_secs(5);
+                            spawn_rgb_detect(rgb_tx.clone());
+                            rgb_detecting = true;
+                        }
                     }
                     _ => {}
                 }
@@ -2592,6 +2652,12 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                     }
                 }
             }
+        }
+
+        while let Ok(result) = rgb_rx.try_recv() {
+            rgb_detecting = false;
+            apply_rgb_detect(&mut state, result);
+            changed = true;
         }
 
         while let Ok((art, palette)) = palette_rx.try_recv() {
@@ -2673,9 +2739,14 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                 }
             }
         }
-        if state.rgb_enabled && !state.rgb_available && now >= state.rgb_next_detect {
-            rgb_detect(&mut state);
-            changed = true;
+        if state.rgb_enabled
+            && !state.rgb_available
+            && !rgb_detecting
+            && now >= state.rgb_next_detect
+        {
+            state.rgb_next_detect = now + Duration::from_secs(5);
+            spawn_rgb_detect(rgb_tx.clone());
+            rgb_detecting = true;
         }
         if let Some(at) = state.kitty_reload_at {
             if now >= at {
