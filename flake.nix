@@ -3,10 +3,14 @@
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
+    qtengine = {
+      url = "github:kossLAN/qtengine";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
-    { self, nixpkgs }:
+    { self, nixpkgs, qtengine }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
@@ -31,7 +35,7 @@
           sharkshell-config = sharkshellPkgs.qsConfig;
         };
 
-      nixosModules.default = import ./sharkshell.nix;
+      nixosModules.default = import ./sharkshell.nix { inherit qtengine; };
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {

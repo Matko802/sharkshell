@@ -16,9 +16,30 @@
         "type": "github"
       }
     },
+    "qtengine": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797516493,
+        "narHash": "sha256-rqjVYDx/pgLg0oSWrqCZqGiM297w1Mz68GMBt+sFtQ0=",
+        "owner": "kossLAN",
+        "repo": "qtengine",
+        "rev": "bea72c9c496605942a37fcf0d577eea21aebf45c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "kossLAN",
+        "repo": "qtengine",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "qtengine": "qtengine"
       }
     }
   },
