@@ -46,7 +46,6 @@ Rectangle {
   property bool swallowClicks: false
   property bool open: false
   property bool volumeExpanded: false
-  property bool surfaceBlur: true
   property bool editing: false
   property var tiles: [{ id: "wifi", span: 2, slot: 0 }, { id: "bluetooth", span: 1, slot: 2 }]
   property real restY: 0
@@ -85,7 +84,8 @@ Rectangle {
         occupied[slots[j]] = true
     }
     const out = []
-    const total = card.gridRows * card.tileColumns
+    const rows = card.gridRows + (card.editing ? 0 : 1)
+    const total = rows * card.tileColumns
     for (let slot = 0; slot < total; slot++) {
       if (!occupied[slot])
         out.push(slot)
@@ -496,9 +496,9 @@ Rectangle {
       return
     const id = card.dragTileId
     const target = card.dragTargetSlot
-    card.cancelTileDrag()
     if (target >= 0)
       card.moveTileTo(id, target)
+    card.cancelTileDrag()
   }
 
   function tileIndex(id) {
@@ -538,7 +538,7 @@ Rectangle {
       card.loadTiles()
   }
 
-  color: M3.overlay(M3.surfaceContainerLow, card.surfaceBlur ? Theme.surfaceAlpha : 1)
+  color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
   border.color: M3.borderActive
   border.width: Pixel.hairline(card.dpr)
   radius: M3.shapeExtraLarge
@@ -955,11 +955,16 @@ Rectangle {
         visible: card.tiles.length > 0 && (card.editing || card.tiles.some(t => t.id !== "wifi" || Network.wifiPresent || Network.ethDevices.length > 0))
         Layout.fillWidth: true
         Layout.preferredHeight: card.gridHeight
-        Layout.minimumHeight: card.gridHeight
-        Layout.maximumHeight: card.gridHeight
+
+        Behavior on Layout.preferredHeight {
+          NumberAnimation {
+            duration: 170
+            easing.type: Easing.OutCubic
+          }
+        }
 
         Repeater {
-          model: card.editing ? card.emptySlots : []
+          model: card.emptySlots
           delegate: Rectangle {
             required property int modelData
 
@@ -971,7 +976,45 @@ Rectangle {
             color: "transparent"
             border.width: 1
             border.color: M3.borderInactive
-            opacity: 0.55
+            opacity: card.editing ? 0.55 : 0
+            scale: card.editing ? 1 : 0.85
+            visible: opacity > 0.001
+
+            Behavior on x {
+              Anim {
+                type: Anim.FastSpatial
+              }
+            }
+
+            Behavior on y {
+              Anim {
+                type: Anim.FastSpatial
+              }
+            }
+
+            Behavior on width {
+              Anim {
+                type: Anim.FastSpatial
+              }
+            }
+
+            Behavior on height {
+              Anim {
+                type: Anim.FastSpatial
+              }
+            }
+
+            Behavior on opacity {
+              Anim {
+                type: Anim.FastEffects
+              }
+            }
+
+            Behavior on scale {
+              Anim {
+                type: Anim.FastSpatial
+              }
+            }
           }
         }
 
@@ -1035,71 +1078,93 @@ Rectangle {
         }
       }
 
-      GridLayout {
-        id: unusedGrid
-        visible: card.editing && card.unusedTileIds.length > 0
+      Item {
+        id: unusedWrap
+        readonly property bool shown: card.editing && card.unusedTileIds.length > 0
         Layout.fillWidth: true
-        columns: card.tileColumns
-        columnSpacing: card.tileGap
-        rowSpacing: card.tileGap
+        Layout.preferredHeight: shown ? unusedGrid.implicitHeight : 0
+        visible: shown || height > 0.5
+        clip: true
+        opacity: shown ? 1 : 0
 
-        Repeater {
-          model: card.unusedTileIds
-          delegate: Item {
-            id: unusedSlot
-            required property string modelData
-            Layout.preferredWidth: card.tileSlotSize
-            Layout.minimumWidth: card.tileSlotSize
-            Layout.maximumWidth: card.tileSlotSize
-            Layout.preferredHeight: card.tileSlotSize + 18
-            Layout.minimumHeight: card.tileSlotSize + 18
-            Layout.maximumHeight: card.tileSlotSize + 18
+        Behavior on Layout.preferredHeight {
+          NumberAnimation {
+            duration: 170
+            easing.type: Easing.OutCubic
+          }
+        }
 
-            Rectangle {
-              id: unusedButton
-              width: card.tileSlotSize
-              height: card.tileSlotSize
-              radius: Math.min(M3.shapeFull, width / 2)
-              color: card.qsTile
-              scale: unusedLayer.pressed ? 0.95 : 1
+        Behavior on opacity {
+          Anim {
+            type: Anim.FastEffects
+          }
+        }
 
-              Behavior on scale {
-                Anim {
-                  type: Anim.FastSpatial
+        GridLayout {
+          id: unusedGrid
+          width: parent.width
+          columns: card.tileColumns
+          columnSpacing: card.tileGap
+          rowSpacing: card.tileGap
+
+          Repeater {
+            model: card.unusedTileIds
+            delegate: Item {
+              id: unusedSlot
+              required property string modelData
+              Layout.preferredWidth: card.tileSlotSize
+              Layout.minimumWidth: card.tileSlotSize
+              Layout.maximumWidth: card.tileSlotSize
+              Layout.preferredHeight: card.tileSlotSize + 18
+              Layout.minimumHeight: card.tileSlotSize + 18
+              Layout.maximumHeight: card.tileSlotSize + 18
+
+              Rectangle {
+                id: unusedButton
+                width: card.tileSlotSize
+                height: card.tileSlotSize
+                radius: Math.min(M3.shapeFull, width / 2)
+                color: card.qsTile
+                scale: unusedLayer.pressed ? 0.95 : 1
+
+                Behavior on scale {
+                  Anim {
+                    type: Anim.FastSpatial
+                  }
+                }
+
+                TileIcon {
+                  anchors.centerIn: parent
+                  icon: card.tileIcon(unusedSlot.modelData)
+                  size: 22
+                  checked: false
+                  activeColor: card.qsAccent
+                  inactiveColor: card.qsOn
+                }
+
+                StateLayer {
+                  id: unusedLayer
+                  anchors.fill: parent
+                  color: card.qsOn
+                  onClicked: {
+                    card.activity()
+                    card.addTile(unusedSlot.modelData)
+                  }
                 }
               }
 
-              TileIcon {
-                anchors.centerIn: parent
-                icon: card.tileIcon(unusedSlot.modelData)
-                size: 22
-                checked: false
-                activeColor: card.qsAccent
-                inactiveColor: card.qsOn
+              Label {
+                anchors.top: unusedButton.bottom
+                anchors.topMargin: 4
+                width: parent.width
+                text: card.tileLabel(unusedSlot.modelData)
+                color: card.qsMuted
+                font.pixelSize: 10
+                font.weight: Font.Medium
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
+                maximumLineCount: 1
               }
-
-              StateLayer {
-                id: unusedLayer
-                anchors.fill: parent
-                color: card.qsOn
-                onClicked: {
-                  card.activity()
-                  card.addTile(unusedSlot.modelData)
-                }
-              }
-            }
-
-            Label {
-              anchors.top: unusedButton.bottom
-              anchors.topMargin: 4
-              width: parent.width
-              text: card.tileLabel(unusedSlot.modelData)
-              color: card.qsMuted
-              font.pixelSize: 10
-              font.weight: Font.Medium
-              horizontalAlignment: Text.AlignHCenter
-              elide: Text.ElideRight
-              maximumLineCount: 1
             }
           }
         }
@@ -1608,6 +1673,7 @@ Rectangle {
     property string icon
     property int iconSize: 20
     property int diameter: 30
+    property bool revealed: true
     property color bgColor: "transparent"
     property color fgColor: M3.surfaceOn
 
@@ -1617,7 +1683,14 @@ Rectangle {
     implicitHeight: diameter
     radius: Math.min(width / 2, M3.shapeFull)
     color: bgColor
-    scale: stateLayer.pressed ? 0.93 : 1
+    opacity: revealed ? 1 : 0
+    scale: (revealed ? 1 : 0.6) * (stateLayer.pressed ? 0.93 : 1)
+
+    Behavior on opacity {
+      Anim {
+        type: Anim.FastEffects
+      }
+    }
 
     Behavior on scale {
       Anim {
@@ -1660,6 +1733,7 @@ Rectangle {
     property bool wide: false
     property bool editing: false
     property bool dragging: false
+    property bool entered: false
     property real dragOffsetX: 0
     property real dragOffsetY: 0
     property real slotSize: 72
@@ -1673,13 +1747,41 @@ Rectangle {
     signal removeClicked()
     signal resizeClicked()
 
+    Component.onCompleted: entered = true
+
     implicitHeight: slotSize
     implicitWidth: wide ? slotSize * 2 + card.tileGap : slotSize
     radius: Math.min(M3.shapeFull, Math.min(width, height) / 2)
     color: checked ? accent : tileColor
-    opacity: dragging ? 0.92 : (interactive ? 1 : 0.5)
-    scale: dragging ? 1.04 : ((bodyLayer.pressed || (wide && circleLayer.pressed)) ? 0.97 : 1)
+    opacity: (dragging ? 0.92 : (interactive ? 1 : 0.5)) * (entered ? 1 : 0)
+    scale: (dragging ? 1.04 : ((bodyLayer.pressed || (wide && circleLayer.pressed)) ? 0.97 : 1)) * (entered ? 1 : 0.85)
     z: dragging ? 20 : 0
+
+    Behavior on x {
+      enabled: !tb.dragging
+      Anim {
+        type: Anim.FastSpatial
+      }
+    }
+
+    Behavior on y {
+      enabled: !tb.dragging
+      Anim {
+        type: Anim.FastSpatial
+      }
+    }
+
+    Behavior on width {
+      Anim {
+        type: Anim.FastSpatial
+      }
+    }
+
+    Behavior on opacity {
+      Anim {
+        type: Anim.FastEffects
+      }
+    }
 
     Behavior on color {
       ColorAnimation {
@@ -1824,8 +1926,8 @@ Rectangle {
     }
 
     RoundIconButton {
-      visible: tb.editing && !tb.dragging
-      enabled: visible
+      revealed: tb.editing && !tb.dragging
+      enabled: revealed
       diameter: 22
       iconSize: 13
       icon: "remove"
@@ -1839,8 +1941,8 @@ Rectangle {
     }
 
     RoundIconButton {
-      visible: tb.editing && !tb.dragging
-      enabled: visible
+      revealed: tb.editing && !tb.dragging
+      enabled: revealed
       diameter: 22
       iconSize: 13
       icon: tb.wide ? "collapse_content" : "expand_content"

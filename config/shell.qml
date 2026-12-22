@@ -94,7 +94,7 @@ ShellRoot {
         BackgroundEffect.blurRegion: Region {
           Region { item: blurTracker }
           Region {
-            item: TransparencyState.transparent && controlCard.shown && controlCard.blurStable ? controlCard.blurItem : null
+            item: TransparencyState.transparent && controlCard.shown ? controlCard.blurItem : null
             radius: controlCard.blurItem ? controlCard.blurItem.radius : 0
           }
           Region {
@@ -337,7 +337,6 @@ ShellRoot {
     property int maxCardHeight: Math.max(320, Math.min(640, (ccCard.targetScreen?.height ?? 900) - 80))
     readonly property real cardHeight: Pixel.snap(Math.min(card.contentHeight + 32, maxCardHeight), ccCard.dpr)
     readonly property Item blurItem: controlBlur
-    readonly property bool blurStable: card.shown && card.offsetScale < 0.001
 
     visible: ccCard.shown && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
 
@@ -359,7 +358,6 @@ ShellRoot {
         height: parent.height
         active: ccCard.shown
         swallowClicks: true
-        surfaceBlur: ccCard.blurStable
         restY: 10
         open: ControlState.open && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
       }
@@ -372,7 +370,7 @@ ShellRoot {
         height: Math.max(0, card.height - 2)
         radius: Math.max(0, card.radius - 1)
         color: "transparent"
-        visible: ccCard.shown && ccCard.blurStable
+        visible: ccCard.shown
       }
     }
   }
