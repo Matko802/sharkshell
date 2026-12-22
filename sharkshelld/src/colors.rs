@@ -12,7 +12,6 @@ mod artwork;
 use image::{DynamicImage, RgbaImage};
 use material_colors::blend;
 use material_colors::color::Rgb;
-use material_colors::contrast;
 use material_colors::dynamic_color::{DynamicScheme, Variant};
 use material_colors::hct::Hct;
 use material_colors::utils::math::{
@@ -37,6 +36,25 @@ const KCOLOURS: [(&str, &str); 5] = [
     ("knegative", "da4453"),
     ("kneutral", "f67400"),
     ("kpositive", "27ae60"),
+];
+
+const TERM_ROLES: [&str; 16] = [
+    "outlineVariant",
+    "error",
+    "success",
+    "tertiaryDim",
+    "primaryDim",
+    "secondaryDim",
+    "secondary",
+    "onSurfaceVariant",
+    "outline",
+    "onErrorContainer",
+    "onSuccessContainer",
+    "tertiary",
+    "primary",
+    "onSecondaryContainer",
+    "errorDim",
+    "onSurface",
 ];
 
 const COLOUR_NAMES: [&str; 14] = [
@@ -108,7 +126,7 @@ fn open_rgba(path: &Path) -> Result<RgbaImage, Box<dyn Error>> {
     artwork::decode_rgba(&fs::read(path)?, true)
 }
 
-pub const SCHEME_CACHE_VERSION: &str = "v5";
+pub const SCHEME_CACHE_VERSION: &str = "v6";
 
 fn median_tone(image: &RgbaImage) -> f64 {
     let sampled = artwork::resample_artwork(image);
@@ -374,90 +392,6 @@ fn hex_colour(color: Rgb) -> String {
     format!("{:02x}{:02x}{:02x}", color.red, color.green, color.blue)
 }
 
-fn theme_hue(base: f64, target: f64, amount: f64) -> f64 {
-    let diff = difference_degrees(base, target);
-    let rotation = (diff * amount).min(18.0);
-    sanitize_degrees_double(base + rotation * rotate_direction(base, target))
-}
-
-fn contrast_tone(background_tone: f64, preferred: f64, ratio: f64, is_light: bool) -> f64 {
-    if is_light {
-        let ceiling = contrast::darker(background_tone, ratio).unwrap_or(0.0);
-        preferred.min(ceiling)
-    } else {
-        let floor = contrast::lighter(background_tone, ratio).unwrap_or(100.0);
-        preferred.max(floor)
-    }
-}
-
-fn terminal_colours(
-    scheme: &DynamicScheme,
-    is_light: bool,
-    variant: &str,
-) -> [Hct; 16] {
-    let background_tone = Hct::new(scheme.background()).get_tone();
-    let normal_tone = contrast_tone(
-        background_tone,
-        if is_light { 42.0 } else { 68.0 },
-        4.5,
-        is_light,
-    );
-    let bright_tone = contrast_tone(
-        background_tone,
-        if is_light { 30.0 } else { 84.0 },
-        6.0,
-        is_light,
-    );
-    let chroma = if variant == "monochrome" {
-        0.0
-    } else if variant == "neutral" {
-        18.0
-    } else {
-        52.0
-    };
-    let primary_hue = scheme.primary_palette.hue();
-    let hues = [
-        theme_hue(scheme.error_palette.hue(), primary_hue, 0.05),
-        theme_hue(140.0, primary_hue, 0.12),
-        theme_hue(85.0, primary_hue, 0.12),
-        theme_hue(255.0, primary_hue, 0.12),
-        theme_hue(315.0, primary_hue, 0.12),
-        theme_hue(195.0, primary_hue, 0.12),
-    ];
-    let mut out = [Hct::default(); 16];
-    let neutral_hue = scheme.neutral_palette.hue();
-    let neutral_chroma = if variant == "monochrome" { 0.0 } else { 6.0 };
-    let neutral_zero = if is_light {
-        contrast_tone(background_tone, 26.0, 7.0, true)
-    } else {
-        24.0
-    };
-    let neutral_eight = if is_light {
-        contrast_tone(background_tone, 44.0, 4.5, true)
-    } else {
-        50.0
-    };
-    let neutral_seven = if is_light {
-        contrast_tone(background_tone, 38.0, 4.5, true)
-    } else {
-        78.0
-    };
-    let neutral_fifteen = if is_light {
-        contrast_tone(background_tone, 20.0, 7.0, true)
-    } else {
-        96.0
-    };
-    out[0] = Hct::from(neutral_hue, neutral_chroma, neutral_zero);
-    out[7] = Hct::from(neutral_hue, neutral_chroma, neutral_seven);
-    out[8] = Hct::from(neutral_hue, neutral_chroma, neutral_eight);
-    out[15] = Hct::from(neutral_hue, neutral_chroma, neutral_fifteen);
-    for (index, hue) in hues.iter().enumerate() {
-        out[index + 1] = Hct::from(*hue, chroma, normal_tone);
-        out[index + 9] = Hct::from(*hue, chroma, bright_tone);
-    }
-    out
-}
-
 fn gen_scheme(
     mode: &str,
     variant: &str,
@@ -471,10 +405,6 @@ fn gen_scheme(
         .map(|(name, color)| (name, Hct::new(color)))
         .collect();
     let key_color = colors["primary_paletteKeyColor"];
-    let terminal = terminal_colours(&scheme, is_light, variant);
-    for (i, value) in terminal.iter().enumerate() {
-        colors.insert(format!("term{i}"), *value);
-    }
     let base_catppuccin = if is_light {
         &LIGHT_CATPPUCCIN
     } else {
@@ -579,6 +509,11 @@ fn gen_scheme(
         out.insert("onSuccess".into(), "213528".into());
         out.insert("successContainer".into(), "374B3E".into());
         out.insert("onSuccessContainer".into(), "D1E9D6".into());
+    }
+    for (i, role) in TERM_ROLES.iter().enumerate() {
+        if let Some(value) = out.get(*role).cloned() {
+            out.insert(format!("term{i}"), value);
+        }
     }
     out
 }
