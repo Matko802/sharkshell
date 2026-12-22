@@ -112,13 +112,14 @@ fn ensure_symlink(link: &Path, target: &Path, replace_regular_file: bool) -> boo
     std::os::unix::fs::symlink(target, link).is_ok()
 }
 
-fn remove_if_symlink(path: &Path) {
+fn remove_if_symlink(path: &Path) -> bool {
     if fs::symlink_metadata(path)
         .map(|meta| meta.file_type().is_symlink())
         .unwrap_or(false)
     {
-        let _ = fs::remove_file(path);
+        return fs::remove_file(path).is_ok();
     }
+    false
 }
 
 fn refresh_icon_cache(directory: &Path, ignore_index: bool) {
@@ -160,7 +161,6 @@ fn refresh_icon_caches(icons_dir: &Path) {
 
 fn refresh_font_cache(fonts_dir: &Path) {
     let _ = Command::new("fc-cache")
-        .arg("-f")
         .arg(fonts_dir)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -194,6 +194,7 @@ fn sync_runtime_assets() {
     ) {
         ensure_symlink(&themes.join("adw-gtk3-dark"), &target, false);
     }
+    let mut icons_changed = false;
     if let Some(target) = resolve_source(
         "SHARKSHELL_ADWAITA_ICON_THEME",
         &[
@@ -201,32 +202,41 @@ fn sync_runtime_assets() {
             PathBuf::from("/usr/share/icons/Adwaita"),
         ],
     ) {
-        ensure_symlink(&icons.join("Adwaita"), &target, false);
+        icons_changed |= ensure_symlink(&icons.join("Adwaita"), &target, false);
     }
     for name in ["Papirus", "Papirus-Dark"] {
-        remove_if_symlink(&icons.join(name));
+        icons_changed |= remove_if_symlink(&icons.join(name));
     }
 
     let mut font_sources = vec![PathBuf::from(
         "/run/current-system/sw/share/fonts/material-icons.ttf",
     )];
     font_sources.push(home().join(".config/quickshell/fonts/material-icons.ttf"));
+    let mut font_changed = false;
     if let Some(target) = resolve_source("SHARKSHELL_MATERIAL_ICON_FONT", &font_sources) {
-        ensure_symlink(&fonts.join("material-icons.ttf"), &target, true);
+        font_changed = ensure_symlink(&fonts.join("material-icons.ttf"), &target, true);
     }
 
-    refresh_icon_caches(&icons);
-    refresh_font_cache(&fonts);
+    if icons_changed {
+        refresh_icon_caches(&icons);
+    }
+    if font_changed {
+        refresh_font_cache(&fonts);
+    }
 }
 
 fn ensure_material_icon_theme(state: &LookState) -> bool {
     let dest = icons_data_dir().join(GENERATED_ICON_THEME);
     let fill = theme_role(&state.roles, "on_surface", "#ffffff");
-    let ok = crate::icons::ensure_theme(&dest, &fill);
-    if ok {
-        refresh_icon_cache(&dest, false);
+    match crate::icons::ensure_theme(&dest, &fill) {
+        Some(changed) => {
+            if changed {
+                refresh_icon_cache(&dest, false);
+            }
+            true
+        }
+        None => false,
     }
-    ok
 }
 
 fn read_trim(path: &Path) -> Option<String> {

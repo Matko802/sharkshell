@@ -71,17 +71,12 @@ Singleton {
     }
   }
 
-  Timer {
-    interval: 300
-    repeat: false
-    running: root.daemonAvailable
-    onTriggered: socket.connected = true
-  }
+  Component.onCompleted: socket.connected = true
 
   Timer {
-    interval: 1000
+    interval: 100
     repeat: true
-    running: root.daemonAvailable && !socket.connected
+    running: !socket.connected
     onTriggered: socket.connected = true
   }
 }

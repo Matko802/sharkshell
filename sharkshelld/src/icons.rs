@@ -898,10 +898,8 @@ fn write_text(path: &Path, text: &str) {
     let _ = fs::write(path, text);
 }
 
-pub fn ensure_theme(dest: &Path, fill: &str) -> bool {
-    let Some(font) = MaterialFont::new(MATERIAL_FONT) else {
-        return false;
-    };
+pub fn ensure_theme(dest: &Path, fill: &str) -> Option<bool> {
+    let font = MaterialFont::new(MATERIAL_FONT)?;
     let meta_path = dest.join(".sharkshell-material");
     let meta = format!(
         "version={}\nkind=material-font\nfill={}\nfont={}\n",
@@ -911,14 +909,14 @@ pub fn ensure_theme(dest: &Path, fill: &str) -> bool {
     );
     if let Ok(existing) = fs::read_to_string(&meta_path) {
         if existing.trim() == meta.trim() && dest.join("index.theme").is_file() {
-            return true;
+            return Some(false);
         }
     }
     if dest.exists() {
         let _ = fs::remove_dir_all(dest);
     }
     if fs::create_dir_all(dest).is_err() {
-        return false;
+        return None;
     }
     let mut cache: HashMap<u32, Option<String>> = HashMap::new();
     let mut dirs: Vec<&str> = Vec::new();
@@ -962,5 +960,5 @@ pub fn ensure_theme(dest: &Path, fill: &str) -> bool {
     }
     write_text(&dest.join("index.theme"), &index);
     write_text(&meta_path, &meta);
-    true
+    Some(true)
 }
