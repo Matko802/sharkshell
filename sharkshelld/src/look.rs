@@ -629,6 +629,7 @@ struct ThemeColors {
     background: String,
     foreground: String,
     cursor: String,
+    cursor_text: String,
     sel_bg: String,
     sel_fg: String,
     ansi: [String; 16],
@@ -644,6 +645,7 @@ impl ThemeColors {
             background: "#000000".into(),
             foreground: "#e0e0e0".into(),
             cursor: "#bbbbbb".into(),
+            cursor_text: "#000000".into(),
             sel_bg: "#b5d5ff".into(),
             sel_fg: "#000000".into(),
             ansi: [
@@ -671,8 +673,9 @@ impl ThemeColors {
             background: theme_role(&state.roles, "background", "#000000"),
             foreground: theme_role(&state.roles, "on_surface", "#ffffff"),
             cursor: theme_role(&state.roles, "primary", "#bbbbbb"),
-            sel_bg: theme_role(&state.roles, "secondary", "#b5d5ff"),
-            sel_fg: theme_role(&state.roles, "surface", "#000000"),
+            cursor_text: theme_role(&state.roles, "on_primary", "#000000"),
+            sel_bg: theme_role(&state.roles, "primary_container", "#b5d5ff"),
+            sel_fg: theme_role(&state.roles, "on_primary_container", "#000000"),
             ansi,
             tab_active_fg: theme_role(&state.roles, "inverse_on_surface", "#444444"),
             tab_active_bg: theme_role(&state.roles, "primary", "#b5d5ff"),
@@ -687,6 +690,8 @@ fn kitty_text(colors: &ThemeColors) -> String {
     lines.push(format!("background {}", colors.background));
     lines.push(format!("foreground {}", colors.foreground));
     lines.push(format!("cursor {}", colors.cursor));
+    lines.push(format!("cursor_text_color {}", colors.cursor_text));
+    lines.push(format!("url_color {}", colors.cursor));
     lines.push(format!("selection_background {}", colors.sel_bg));
     lines.push(format!("selection_foreground {}", colors.sel_fg));
     for i in 0..16 {
@@ -2333,6 +2338,9 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
     let mut rgb_detecting = false;
     sync_runtime_assets();
     let mut state = LookState::load();
+    if state.roles.is_empty() && !state.wallpaper.is_empty() {
+        regenerate(&mut state, &gen_tx);
+    }
     state.publish_all(&ctx);
     apply_outputs(&ctx, &mut state);
     state.rgb_next_detect = Instant::now() + Duration::from_secs(5);
