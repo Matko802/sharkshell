@@ -1455,6 +1455,7 @@ struct LookState {
     scheme_wall_dark: String,
     scheme_wall_light: String,
     generating: bool,
+    wallpaper_pending: bool,
     gen_wall: String,
     gen_mode: String,
     prewarm_inflight: bool,
@@ -1546,6 +1547,7 @@ impl LookState {
             scheme_wall_dark,
             scheme_wall_light,
             generating: false,
+            wallpaper_pending: false,
             gen_wall: String::new(),
             gen_mode: String::new(),
             prewarm_inflight: false,
@@ -2012,9 +2014,14 @@ fn prewarm(state: &mut LookState, tx: &mpsc::Sender<GenResult>) {
 }
 
 fn regenerate(state: &mut LookState, tx: &mpsc::Sender<GenResult>) {
-    if state.generating || state.wallpaper.is_empty() {
+    if state.wallpaper.is_empty() {
         return;
     }
+    if state.generating {
+        state.wallpaper_pending = true;
+        return;
+    }
+    state.wallpaper_pending = false;
     state.generating = true;
     state.gen_wall = state.wallpaper.clone();
     state.gen_mode = if state.dark_mode { "dark" } else { "light" }.to_string();
@@ -2727,36 +2734,61 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
         while let Ok(result) = gen_rx.try_recv() {
             if result.apply {
                 state.generating = false;
+                let active_mode = if state.dark_mode { "dark" } else { "light" };
+                let has_result = result.result.is_some();
+                let mut applied_active = false;
                 if let Some(obj) = result.result {
-                    if result.wall == state.wallpaper
-                        && result.mode
-                            == if state.dark_mode { "dark" } else { "light" }
-                    {
-                        if apply_scheme_for_wall(&mut state, &obj, &result.wall) {
-                            state.retry_wall.clear();
+                    if result.wall == state.wallpaper && !result.wall.is_empty() {
+                        if result.mode == active_mode {
+                            if apply_scheme_for_wall(&mut state, &obj, &result.wall) {
+                                state.retry_wall.clear();
+                                save_theme_cache(
+                                    &mut state,
+                                    &obj,
+                                    &result.mode,
+                                    &result.wall,
+                                );
+                                state.last_theme_sig.clear();
+                                if cover_active(&state) {
+                                    let _ = apply_cover_scheme(&mut state);
+                                }
+                                refresh_rgb_palette(&mut state);
+                                applied_active = true;
+                            }
+                        } else {
                             save_theme_cache(
                                 &mut state,
                                 &obj,
                                 &result.mode,
                                 &result.wall,
                             );
-                            state.last_theme_sig.clear();
-                            if cover_active(&state) {
-                                let _ = apply_cover_scheme(&mut state);
-                            }
-                            refresh_rgb_palette(&mut state);
                         }
-                    } else if !state.wallpaper.is_empty()
-                        && state.scheme_wall != state.wallpaper
-                    {
-                        regenerate(&mut state, &gen_tx);
                     }
-                } else if result.wall == state.wallpaper {
+                } else if result.wall == state.wallpaper
+                    && !state.wallpaper.is_empty()
+                {
                     if state.retry_wall != result.wall {
                         state.retry_wall = result.wall.clone();
                         state.retry_at =
                             Some(Instant::now() + Duration::from_millis(2500));
                     }
+                }
+                if applied_active {
+                    state.wallpaper_pending = false;
+                } else if state.wallpaper_pending {
+                    state.wallpaper_pending = false;
+                    if !state.wallpaper.is_empty() {
+                        if cover_active(&state) {
+                            regenerate(&mut state, &gen_tx);
+                        } else {
+                            restore_wallpaper_theme(&mut state, &gen_tx);
+                        }
+                    }
+                } else if !state.wallpaper.is_empty()
+                    && !cover_active(&state)
+                    && !(!has_result && result.wall == state.wallpaper)
+                {
+                    restore_wallpaper_theme(&mut state, &gen_tx);
                 }
                 changed = true;
             } else {

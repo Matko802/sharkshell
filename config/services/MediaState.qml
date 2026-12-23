@@ -25,9 +25,9 @@ Scope {
     return p && p.trackArtUrl ? String(p.trackArtUrl) : ""
   }
 
-  function syncArt() {
+  function syncArt(force) {
     const art = root.playing ? root.artUrl : ""
-    if (art === root._sentArt)
+    if (!force && art === root._sentArt)
       return
     root._sentArt = art
     Daemon.send({ op: "look.art", art: art })
@@ -38,8 +38,14 @@ Scope {
 
   property var _prevStates: ({})
 
-  onPlayersChanged: root.clamp()
-  onIndexChanged: root.clamp()
+  onPlayersChanged: {
+    root.clamp()
+    root.syncArt()
+  }
+  onIndexChanged: {
+    root.clamp()
+    root.syncArt()
+  }
 
   function playerKey(p, i) {
     if (!p)
@@ -79,6 +85,12 @@ Scope {
 
   function follow() {
     const vals = root.players
+    if (vals.length === 0) {
+      root._prevStates = ({})
+      if (root.selectedKey !== "") root.selectedKey = ""
+      root.syncArt()
+      return
+    }
     const prev = root._prevStates || ({})
     const next = ({})
     let latest = -1
@@ -150,15 +162,14 @@ Scope {
     function onConnectedChanged() {
       if (!Daemon.connected)
         return
-      root._sentArt = ""
-      root.syncArt()
+      root.syncArt(true)
     }
   }
 
   Timer {
     interval: 100
     repeat: true
-    running: root.players.length > 0
+    running: root.players.length > 0 || root._sentArt !== ""
     triggeredOnStart: true
     onTriggered: root.follow()
   }
@@ -170,5 +181,5 @@ Scope {
     onTriggered: root._positionTick = (root._positionTick + 1) % 1000000
   }
 
-  Component.onCompleted: root.syncArt()
+  Component.onCompleted: root.syncArt(true)
 }
