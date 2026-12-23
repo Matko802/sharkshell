@@ -1717,6 +1717,8 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                         state.desktop_sig = sig;
                         reload_config(&mut state, true);
                         recompute_results(&mut state);
+                        state.last_apps_publish.clear();
+                        state.last_launcher_publish.clear();
                         need_apps = true;
                         need_launcher = true;
                     }

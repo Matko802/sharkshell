@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Window
 import QtQuick.Layouts
-import QtQuick.Controls.Fusion
 import Qt5Compat.GraphicalEffects
 import Quickshell
 import Quickshell.Io
@@ -47,6 +46,7 @@ Scope {
         property bool menuOpen: false
         readonly property bool contentShown: surf.uiVisible && !surf.graceActive
         readonly property bool liquidCover: VisualizerState.followMusic && DynamicTheme.coverPath !== "" && WallpaperState.lockPath === ""
+        readonly property bool liquidReady: lockLiquidLoader.item ? lockLiquidLoader.item.ready : false
 
         function wake() {
           if (surf.graceActive)
@@ -99,20 +99,26 @@ Scope {
             filePath: WallpaperState.effectiveLockPath
             positionX: WallpaperState.lockPositionX
             positionY: WallpaperState.lockPositionY
-            visible: !(surf.liquidCover && lockLiquid.ready)
-            paused: surf.liquidCover && lockLiquid.ready
+            visible: !(surf.liquidCover && surf.liquidReady)
+            paused: surf.liquidCover && surf.liquidReady
           }
 
-          LiquidBackground {
-            id: lockLiquid
+          Loader {
+            id: lockLiquidLoader
 
             anchors.fill: parent
+            active: surf.liquidCover
             visible: surf.liquidCover
-            filePath: surf.liquidCover ? DynamicTheme.coverPath : ""
-            sourceRatio: DynamicTheme.coverRatio
-            backgroundColor: M3.surface
-            paused: surf.contentShown
-            playing: MediaState.playing
+            sourceComponent: Component {
+              LiquidBackground {
+                anchors.fill: parent
+                filePath: surf.liquidCover ? DynamicTheme.coverPath : ""
+                sourceRatio: DynamicTheme.coverRatio
+                backgroundColor: M3.surface
+                paused: surf.contentShown
+                playing: MediaState.playing
+              }
+            }
           }
         }
 
@@ -181,6 +187,8 @@ Scope {
               Image {
                 anchors.fill: parent
                 source: AvatarState.path !== "" ? Util.fileUrl(AvatarState.path) : ""
+                sourceSize.width: 96
+                sourceSize.height: 96
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
                 cache: true
@@ -237,48 +245,49 @@ Scope {
             Behavior on Layout.preferredHeight { NumberAnimation { duration: 400; easing.type: Easing.OutCubic } }
             Behavior on opacity { NumberAnimation { duration: 250; easing.type: Easing.OutCubic } }
 
-            TextField {
-              id: passwordBox
+            Rectangle {
               Layout.alignment: Qt.AlignHCenter
+              Layout.preferredWidth: 260
+              Layout.preferredHeight: passwordBox.implicitHeight + 20
+              color: M3.surfaceContainerHighest
+              border.color: lockContext.showFailure ? M3.error : (passwordBox.activeFocus ? M3.primary : M3.outline)
+              radius: M3.shapeSmall
+              border.width: (passwordBox.activeFocus ? 2 : 1) / (Window.window ? Window.window.devicePixelRatio : 1)
 
-              implicitWidth: 260
-              padding: 10
+              TextInput {
+                id: passwordBox
+                anchors.fill: parent
+                anchors.margins: 10
+                verticalAlignment: TextInput.AlignVCenter
+                color: M3.surfaceOn
+                font.pixelSize: 14
+                font.family: Theme.fontFamily
+                selectedTextColor: M3.primaryOn
+                selectionColor: M3.alpha(M3.primary, 0.4)
+                clip: true
+                focus: true
+                enabled: !lockContext.unlockInProgress
+                echoMode: TextInput.Password
+                inputMethodHints: Qt.ImhSensitiveData
 
-              color: M3.surfaceOn
-              font.pixelSize: 14
-              font.family: Theme.fontFamily
-              selectedTextColor: M3.primaryOn
-              selectionColor: M3.alpha(M3.primary, 0.4)
+                onTextChanged: {
+                  lockContext.currentText = passwordBox.text
+                  surf.wake()
+                }
 
-              background: Rectangle {
-                color: M3.surfaceContainerHighest
-                border.color: lockContext.showFailure ? M3.error : (passwordBox.activeFocus ? M3.primary : M3.outline)
-                radius: M3.shapeSmall
-                border.width: (passwordBox.activeFocus ? 2 : 1) / (Window.window ? Window.window.devicePixelRatio : 1)
-              }
+                Keys.onPressed: surf.wake()
 
-              focus: true
-              enabled: !lockContext.unlockInProgress
-              echoMode: TextInput.Password
-              inputMethodHints: Qt.ImhSensitiveData
+                onAccepted: {
+                  if (passwordBox.text !== "")
+                    lockContext.tryUnlock()
+                }
 
-              onTextChanged: {
-                lockContext.currentText = passwordBox.text
-                surf.wake()
-              }
+                Connections {
+                  target: lockContext
 
-              Keys.onPressed: surf.wake()
-
-              onAccepted: {
-                if (passwordBox.text !== "")
-                  lockContext.tryUnlock()
-              }
-
-              Connections {
-                target: lockContext
-
-                function onCurrentTextChanged() {
-                  passwordBox.text = lockContext.currentText;
+                  function onCurrentTextChanged() {
+                    passwordBox.text = lockContext.currentText;
+                  }
                 }
               }
             }

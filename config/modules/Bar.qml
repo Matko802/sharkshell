@@ -58,7 +58,7 @@ Item {
         property int notifCount: NotificationServer.meaningfulCount
         Timer {
           interval: 1000
-          running: (root.QsWindow?.window?.visible ?? true) && !IdleManager.gaming
+          running: true
           repeat: true
           triggeredOnStart: true
           onTriggered: {

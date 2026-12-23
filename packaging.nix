@@ -55,6 +55,7 @@ let
         --argv0 sharkshell \
         --set SHARKSHELL_DAEMON 1 \
         --set LIBVA_MESSAGING_LEVEL 1 \
+        --set MALLOC_ARENA_MAX 2 \
         --prefix PATH : "${lib.makeBinPath [ pkgs.imagemagick pkgs.ffmpeg-headless pkgs.networkmanager pkgs.cliphist pkgs.coreutils pkgs.grim pkgs.xdg-utils pkgs.xclip pkgs.iproute2 pkgs.openrgb-with-all-plugins sharkshelld ]}" \
         --prefix XDG_DATA_DIRS : "$out/share" \
         --prefix QT_PLUGIN_PATH : "${pkgs.qt6.qtbase}/${pkgs.qt6.qtbase.qtPluginPrefix}" \

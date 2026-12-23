@@ -181,8 +181,10 @@ Item {
       height: 1
       visible: true
       asynchronous: false
-      cache: true
+      cache: false
       smooth: true
+      sourceSize.width: 512
+      sourceSize.height: 512
       source: root.activePath !== "" ? Util.fileUrl(root.activePath) : ""
       onStatusChanged: {
         if (status === Image.Ready)
@@ -199,8 +201,10 @@ Item {
       height: 1
       visible: true
       asynchronous: false
-      cache: true
+      cache: false
       smooth: true
+      sourceSize.width: 512
+      sourceSize.height: 512
       source: {
         const path = root.previousPath !== "" ? root.previousPath : root.activePath
         return path !== "" ? Util.fileUrl(path) : ""

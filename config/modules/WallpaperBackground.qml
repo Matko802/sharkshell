@@ -135,13 +135,22 @@ Item {
     property real contentWidth: 0
     property real contentHeight: 0
     property bool activePlayback: false
+    property string mediaSource: ""
 
     readonly property bool isFront: bg.frontIsA ? slot === slotA : slot === slotB
 
     signal loaded()
     signal errored()
 
+    function videoPlayer() {
+      return videoLoader.item ? videoLoader.item.player : null
+    }
+
     function setMedia(path, mediaKind) {
+      const current = slot.videoPlayer()
+      if (current)
+        current.stop()
+      mediaSource = ""
       filePath = path
       kind = mediaKind
       ready = false
@@ -149,14 +158,12 @@ Item {
       naturalWidth = 0
       naturalHeight = 0
       activePlayback = false
-      player.stop()
-      player.source = ""
       image.source = ""
       animated.source = ""
       const url = Util.fileUrl(path)
       if (kind === "video") {
-        player.source = url
-        slot.syncPlayback()
+        mediaSource = url
+        slot.syncPlayback(true)
       } else if (kind === "animated") {
         animated.source = url
       } else {
@@ -172,9 +179,9 @@ Item {
       const url = Util.fileUrl(filePath)
       if (kind === "video") {
         activePlayback = false
-        player.source = ""
-        player.source = url
-        slot.syncPlayback()
+        mediaSource = ""
+        mediaSource = url
+        slot.syncPlayback(true)
       } else if (kind === "animated") {
         animated.source = ""
         animated.source = url
@@ -184,17 +191,20 @@ Item {
       }
     }
 
-    function syncPlayback() {
+    function syncPlayback(force) {
       if (slot.kind !== "video")
         return
       const shouldPlay = !bg.paused && (slot.isFront || slot === bg.pendingSlot || slot.opacity > 0)
-      if (shouldPlay === slot.activePlayback)
+      if (!force && shouldPlay === slot.activePlayback)
         return
       slot.activePlayback = shouldPlay
+      const current = slot.videoPlayer()
+      if (!current)
+        return
       if (shouldPlay)
-        player.play()
+        current.play()
       else
-        player.pause()
+        current.pause()
     }
 
     onOpacityChanged: slot.syncPlayback()
@@ -255,40 +265,57 @@ Item {
       }
     }
 
-    MediaPlayer {
-      id: player
+    Loader {
+      id: videoLoader
 
-      loops: MediaPlayer.Infinite
-      videoOutput: videoOut
-      audioOutput: AudioOutput {
-        muted: true
-        volume: 0
-      }
-      onErrorOccurred: {
-        if (error === MediaPlayer.NoError || slot.kind !== "video")
-          return
-        slot.failed = true
-        slot.errored()
-      }
-    }
+      anchors.fill: parent
+      active: slot.kind === "video"
+      onLoaded: slot.syncPlayback(true)
+      sourceComponent: Component {
+        Item {
+          id: videoRoot
 
-    VideoOutput {
-      id: videoOut
+          anchors.fill: parent
+          property alias player: player
 
-      x: slot.contentWidth > 0 ? slot.contentX : 0
-      y: slot.contentHeight > 0 ? slot.contentY : 0
-      width: slot.contentWidth > 0 ? slot.contentWidth : bg.width
-      height: slot.contentHeight > 0 ? slot.contentHeight : bg.height
-      visible: slot.kind === "video"
-      fillMode: VideoOutput.Stretch
-      onSourceRectChanged: {
-        if (slot.kind !== "video" || sourceRect.width <= 0 || sourceRect.height <= 0)
-          return
-        slot.naturalWidth = sourceRect.width
-        slot.naturalHeight = sourceRect.height
-        if (!slot.ready && !slot.failed) {
-          slot.ready = true
-          slot.loaded()
+          MediaPlayer {
+            id: player
+
+            source: slot.mediaSource
+            loops: MediaPlayer.Infinite
+            videoOutput: videoOut
+            audioOutput: AudioOutput {
+              muted: true
+              volume: 0
+            }
+            onErrorOccurred: {
+              if (error === MediaPlayer.NoError || slot.kind !== "video")
+                return
+              slot.failed = true
+              slot.errored()
+            }
+          }
+
+          VideoOutput {
+            id: videoOut
+
+            x: slot.contentWidth > 0 ? slot.contentX : 0
+            y: slot.contentHeight > 0 ? slot.contentY : 0
+            width: slot.contentWidth > 0 ? slot.contentWidth : bg.width
+            height: slot.contentHeight > 0 ? slot.contentHeight : bg.height
+            visible: slot.kind === "video"
+            fillMode: VideoOutput.Stretch
+            onSourceRectChanged: {
+              if (slot.kind !== "video" || sourceRect.width <= 0 || sourceRect.height <= 0)
+                return
+              slot.naturalWidth = sourceRect.width
+              slot.naturalHeight = sourceRect.height
+              if (!slot.ready && !slot.failed) {
+                slot.ready = true
+                slot.loaded()
+              }
+            }
+          }
         }
       }
     }

@@ -197,15 +197,6 @@ ShellRoot {
   Variants {
     model: Quickshell.screens
     delegate: Component {
-      DesktopSurface {
-        required property var modelData
-        screen: modelData
-      }
-    }
-  }
-  Variants {
-    model: Quickshell.screens
-    delegate: Component {
       PanelWindow {
         required property var modelData
         screen: modelData
@@ -405,15 +396,29 @@ ShellRoot {
     anchors.fill: parent
 
     property var targetScreen
+    property bool keepLoaded: false
     readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
     readonly property real cardWidth: Pixel.snap(356, ccCard.dpr)
-    readonly property bool shown: card.shown
+    readonly property bool shown: cardLoader.item ? cardLoader.item.shown : false
     property int maxCardHeight: Math.max(320, Math.min(640, (ccCard.targetScreen?.height ?? 900) - 80))
-    readonly property real cardHeight: Pixel.snap(Math.min(card.contentHeight + 32, maxCardHeight), ccCard.dpr)
+    readonly property real cardHeight: Pixel.snap(Math.min((cardLoader.item ? cardLoader.item.contentHeight : 0) + 32, maxCardHeight), ccCard.dpr)
     readonly property Item blurItem: controlBlur
-    readonly property Item cardItem: card
+    readonly property Item cardItem: cardLoader.item ? cardLoader.item : null
 
     visible: ccCard.shown && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
+
+    Component.onCompleted: {
+      if (ControlState.open && (!ControlState.screen || ControlState.screen === ccCard.targetScreen))
+        ccCard.keepLoaded = true
+    }
+
+    Connections {
+      target: ControlState
+      function onOpenChanged() {
+        if (ControlState.open && (!ControlState.screen || ControlState.screen === ccCard.targetScreen))
+          ccCard.keepLoaded = true
+      }
+    }
 
     Item {
       anchors.top: parent.top
@@ -422,23 +427,34 @@ ShellRoot {
       width: ccCard.cardWidth
       height: ccCard.cardHeight
 
-      QsCard {
-        id: card
-        width: parent.width
-        height: parent.height
-        active: ccCard.shown
-        swallowClicks: true
-        restY: 10
-        open: ControlState.open && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
+      Loader {
+        id: cardLoader
+        anchors.fill: parent
+        active: ccCard.keepLoaded
+        sourceComponent: Component {
+          QsCard {
+            id: card
+            width: ccCard.cardWidth
+            height: ccCard.cardHeight
+            active: ccCard.shown
+            swallowClicks: true
+            restY: 10
+            open: ControlState.open && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
+            onOffsetScaleChanged: {
+              if (offsetScale >= 0.999 && !ControlState.open)
+                Qt.callLater(function() { ccCard.keepLoaded = false })
+            }
+          }
+        }
       }
 
       Rectangle {
         id: controlBlur
-        x: card.x + 1
-        y: card.y + 1
-        width: Math.max(0, card.width - 2)
-        height: Math.max(0, card.height - 2)
-        radius: Math.max(0, card.radius - 1)
+        x: 1
+        y: 1
+        width: Math.max(0, ccCard.cardWidth - 2)
+        height: Math.max(0, ccCard.cardHeight - 2)
+        radius: Math.max(0, (cardLoader.item ? cardLoader.item.radius : M3.shapeExtraLarge) - 1)
         color: "transparent"
         visible: ccCard.shown
       }
@@ -554,6 +570,7 @@ ShellRoot {
       return false
     }
     readonly property bool liquidCover: VisualizerState.followMusic && DynamicTheme.coverPath !== ""
+    readonly property bool liquidReady: liquidLoader.item ? liquidLoader.item.ready : false
 
     anchors.top: true
     anchors.bottom: true
@@ -585,38 +602,32 @@ ShellRoot {
         filePath: WallpaperState.path
         positionX: WallpaperState.positionX
         positionY: WallpaperState.positionY
-        visible: !(window.liquidCover && liquid.ready)
-        paused: window.wallpaperPaused || (window.liquidCover && liquid.ready)
+        visible: !(window.liquidCover && window.liquidReady)
+        paused: window.wallpaperPaused || (window.liquidCover && window.liquidReady)
       }
 
-      LiquidBackground {
-        id: liquid
+      Loader {
+        id: liquidLoader
 
         anchors.fill: parent
+        active: window.liquidCover
         visible: window.liquidCover
-        filePath: window.liquidCover ? DynamicTheme.coverPath : ""
-        sourceRatio: DynamicTheme.coverRatio
-        backgroundColor: M3.surface
-        paused: window.wallpaperPaused
-        playing: MediaState.playing
+        sourceComponent: Component {
+          LiquidBackground {
+            anchors.fill: parent
+            filePath: window.liquidCover ? DynamicTheme.coverPath : ""
+            sourceRatio: DynamicTheme.coverRatio
+            backgroundColor: M3.surface
+            paused: window.wallpaperPaused
+            playing: MediaState.playing
+          }
+        }
       }
     }
-  }
 
-  component DesktopSurface: PanelWindow {
-    id: window
-
-    anchors.top: true
-    anchors.bottom: true
-    anchors.left: true
-    anchors.right: true
-    exclusionMode: ExclusionMode.Ignore
-    color: "transparent"
-    WlrLayershell.namespace: "quickshell-desktop"
-    WlrLayershell.layer: WlrLayer.Bottom
-    WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-
-    Desktop {}
+    Desktop {
+      anchors.fill: parent
+    }
   }
 
   component Polkit: Scope {
