@@ -641,6 +641,50 @@ fn set_mime_default_files(id: &str, mimes: &[&str]) -> bool {
     changed
 }
 
+fn unset_mime_default_files(mimes: &[&str]) -> bool {
+    if mimes.is_empty() {
+        return false;
+    }
+    let path = mimeapps_path();
+    let current = fs::read_to_string(&path).unwrap_or_default();
+    if current.is_empty() {
+        return false;
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut in_defaults = false;
+    let mut removed = false;
+    for line in current.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_defaults = trimmed == "[Default Applications]";
+            out.push(line.to_string());
+            continue;
+        }
+        if in_defaults
+            && !trimmed.is_empty()
+            && !trimmed.starts_with('#')
+            && !trimmed.starts_with(';')
+        {
+            if let Some((raw_key, _)) = line.split_once('=') {
+                let key = raw_key.trim();
+                if mimes.iter().any(|mime| *mime == key) {
+                    removed = true;
+                    continue;
+                }
+            }
+        }
+        out.push(line.to_string());
+    }
+    if !removed {
+        return false;
+    }
+    let mut text = out.join("\n");
+    if current.ends_with('\n') {
+        text.push('\n');
+    }
+    write_file(&path, &text)
+}
+
 fn write_kde_browser(id: &str) {
     let path = kdeglobals_path();
     let current = fs::read_to_string(&path).unwrap_or_default();
@@ -688,6 +732,42 @@ fn write_kde_browser(id: &str) {
         out.push(format!("BrowserApplication={}", id));
     }
     let text = out.join("\n") + "\n";
+    write_file(&path, &text);
+}
+
+fn clear_kde_browser() {
+    let path = kdeglobals_path();
+    let current = fs::read_to_string(&path).unwrap_or_default();
+    if current.is_empty() {
+        return;
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut section: Option<String> = None;
+    let mut removed = false;
+    for line in current.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            let name = trimmed
+                .trim_matches('[')
+                .trim_matches(']')
+                .trim()
+                .to_string();
+            section = Some(name);
+        } else if section.as_deref() == Some("General")
+            && trimmed.starts_with("BrowserApplication=")
+        {
+            removed = true;
+            continue;
+        }
+        out.push(line.to_string());
+    }
+    if !removed {
+        return;
+    }
+    let mut text = out.join("\n");
+    if current.ends_with('\n') {
+        text.push('\n');
+    }
     write_file(&path, &text);
 }
 
@@ -893,7 +973,7 @@ fn compute_heal_actions(
         if hits.len() == 1 {
             actions.push(("browser".to_string(), hits[0].clone()));
         }
-    } else if !b.is_empty() && b != raw_b {
+    } else if !raw_b.is_empty() && !b.is_empty() && b != raw_b {
         actions.push(("browser".to_string(), b));
     }
 
@@ -959,7 +1039,7 @@ fn compute_heal_actions(
         if hits.len() == 1 {
             actions.push(("mail".to_string(), hits[0].clone()));
         }
-    } else if !m.is_empty() && m != raw_m {
+    } else if !raw_m.is_empty() && !m.is_empty() && m != raw_m {
         actions.push(("mail".to_string(), m));
     }
 
@@ -996,6 +1076,30 @@ fn apply_direct_action(state: &mut AppsState, cat: &str, id: &str) {
             reload_mime(state);
         }
         "terminal" => set_terminal(state, id),
+        _ => {}
+    }
+}
+
+fn reset_direct_action(state: &mut AppsState, cat: &str) {
+    match cat {
+        "browser" => {
+            unset_mime_default_files(BROWSER_MIMES);
+            clear_kde_browser();
+            reload_mime(state);
+        }
+        "files" => {
+            unset_mime_default_files(&["inode/directory"]);
+            reload_mime(state);
+        }
+        "mail" => {
+            unset_mime_default_files(&["x-scheme-handler/mailto"]);
+            reload_mime(state);
+        }
+        "terminal" => {
+            state.term_choice.clear();
+            write_term_choice("");
+            state.terminal_cmd.clear();
+        }
         _ => {}
     }
 }
@@ -1710,6 +1814,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                     .to_string();
                 let mut need_apps = false;
                 let mut need_launcher = false;
+                let mut force_publish = false;
                 match op.as_str() {
                     "apps.refresh" | "launcher.refresh" => {
                         let (files, sig) = scan_desktop_files();
@@ -1717,8 +1822,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                         state.desktop_sig = sig;
                         reload_config(&mut state, true);
                         recompute_results(&mut state);
-                        state.last_apps_publish.clear();
-                        state.last_launcher_publish.clear();
+                        force_publish = true;
                         need_apps = true;
                         need_launcher = true;
                     }
@@ -1739,6 +1843,20 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                         }
                         reload_config(&mut state, true);
                         recompute_results(&mut state);
+                        force_publish = true;
+                        need_apps = true;
+                        need_launcher = true;
+                    }
+                    "apps.reset" => {
+                        let cat = message
+                            .get("cat")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        reset_direct_action(&mut state, &cat);
+                        reload_config(&mut state, true);
+                        recompute_results(&mut state);
+                        force_publish = true;
                         need_apps = true;
                         need_launcher = true;
                     }
@@ -1761,6 +1879,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                         }
                         reload_config(&mut state, true);
                         recompute_results(&mut state);
+                        force_publish = true;
                         need_apps = true;
                         need_launcher = true;
                     }
@@ -1787,6 +1906,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             set_mime_default_files(&full, &refs);
                             reload_config(&mut state, true);
                             recompute_results(&mut state);
+                            force_publish = true;
                             need_apps = true;
                             need_launcher = true;
                         }
@@ -1859,6 +1979,10 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                         run_command(&command);
                     }
                     _ => {}
+                }
+                if force_publish {
+                    state.last_apps_publish.clear();
+                    state.last_launcher_publish.clear();
                 }
                 if need_apps {
                     publish_apps(&mut state, &ctx);

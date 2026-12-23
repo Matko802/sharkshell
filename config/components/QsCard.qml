@@ -45,6 +45,7 @@ Rectangle {
   property bool active: true
   property bool swallowClicks: false
   property bool open: false
+  property bool ready: false
   property bool volumeExpanded: false
   property bool editing: false
   property var tiles: [{ id: "wifi", span: 2, slot: 0 }, { id: "bluetooth", span: 1, slot: 2 }]
@@ -522,7 +523,11 @@ Rectangle {
 
   Connections {
     target: SettingsStore
-    function onReloaded() { card.loadTiles() }
+    function onReloaded() {
+      card.loadTiles()
+      if (!card.ready)
+        readyTimer.restart()
+    }
   }
 
   Connections {
@@ -533,9 +538,18 @@ Rectangle {
     }
   }
 
+  Timer {
+    id: readyTimer
+    interval: 16
+    repeat: false
+    onTriggered: card.ready = true
+  }
+
   Component.onCompleted: {
-    if (SettingsStore.ready)
+    if (SettingsStore.ready) {
       card.loadTiles()
+      readyTimer.start()
+    }
   }
 
   color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
@@ -727,6 +741,7 @@ Rectangle {
         opacity: shown ? 1 : 0
 
         Behavior on Layout.preferredHeight {
+          enabled: card.ready
           NumberAnimation {
             duration: 170
             easing.type: Easing.OutCubic
@@ -957,6 +972,7 @@ Rectangle {
         Layout.preferredHeight: card.gridHeight
 
         Behavior on Layout.preferredHeight {
+          enabled: card.ready
           NumberAnimation {
             duration: 170
             easing.type: Easing.OutCubic
@@ -981,36 +997,42 @@ Rectangle {
             visible: opacity > 0.001
 
             Behavior on x {
+              enabled: card.ready
               Anim {
                 type: Anim.FastSpatial
               }
             }
 
             Behavior on y {
+              enabled: card.ready
               Anim {
                 type: Anim.FastSpatial
               }
             }
 
             Behavior on width {
+              enabled: card.ready
               Anim {
                 type: Anim.FastSpatial
               }
             }
 
             Behavior on height {
+              enabled: card.ready
               Anim {
                 type: Anim.FastSpatial
               }
             }
 
             Behavior on opacity {
+              enabled: card.ready
               Anim {
                 type: Anim.FastEffects
               }
             }
 
             Behavior on scale {
+              enabled: card.ready
               Anim {
                 type: Anim.FastSpatial
               }
@@ -1103,6 +1125,7 @@ Rectangle {
         opacity: shown ? 1 : 0
 
         Behavior on Layout.preferredHeight {
+          enabled: card.ready
           NumberAnimation {
             duration: 170
             easing.type: Easing.OutCubic
@@ -1194,6 +1217,7 @@ Rectangle {
         opacity: shown ? 1 : 0
 
         Behavior on Layout.preferredHeight {
+          enabled: card.ready
           NumberAnimation {
             duration: 170
             easing.type: Easing.OutCubic
@@ -1774,32 +1798,35 @@ Rectangle {
     z: dragging ? 20 : 0
 
     Behavior on x {
-      enabled: !tb.dragging
+      enabled: card.ready && !tb.dragging
       Anim {
         type: Anim.FastSpatial
       }
     }
 
     Behavior on y {
-      enabled: !tb.dragging
+      enabled: card.ready && !tb.dragging
       Anim {
         type: Anim.FastSpatial
       }
     }
 
     Behavior on width {
+      enabled: card.ready
       Anim {
         type: Anim.FastSpatial
       }
     }
 
     Behavior on opacity {
+      enabled: card.ready
       Anim {
         type: Anim.FastEffects
       }
     }
 
     Behavior on color {
+      enabled: card.ready
       ColorAnimation {
         duration: M3.motionExpressiveDefaultEffects
         easing.type: Easing.BezierSpline
@@ -1808,6 +1835,7 @@ Rectangle {
     }
 
     Behavior on scale {
+      enabled: card.ready
       Anim {
         type: Anim.FastSpatial
       }

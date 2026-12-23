@@ -83,13 +83,28 @@ Item {
 
   property int expandedApp: -1
   property bool iconThemeExpanded: false
+  property string appSearch: ""
   readonly property var appsItems: DefaultApps.rows
   function toggleApp(i) {
+    root.appSearch = ""
     root.expandedApp = root.expandedApp === i ? -1 : i
   }
   function chooseApp(cat, id) {
     DefaultApps.setApp(cat, id)
+    root.appSearch = ""
     root.expandedApp = -1
+  }
+  function resetApp(cat) {
+    DefaultApps.resetApp(cat)
+    root.appSearch = ""
+    root.expandedApp = -1
+  }
+  function appOptions(cat) {
+    const all = DefaultApps.allOptsFor(cat)
+    const q = root.appSearch.trim().toLowerCase()
+    if (q === "")
+      return all
+    return all.filter(e => String(e.name || "").toLowerCase().indexOf(q) >= 0 || String(e.id || "").toLowerCase().indexOf(q) >= 0)
   }
 
   property string shellVersion: "@SHARKSHELL_VERSION@"
@@ -173,6 +188,7 @@ Item {
     root.hoverIdx = -1
     root.expandedApp = -1
     root.iconThemeExpanded = false
+    root.appSearch = ""
     root.skipHeader(1)
     pageFlick.contentY = 0
     if (activeTab === 6 && !infoProc.running)
@@ -1077,7 +1093,7 @@ Item {
                   width: pageFlick.width
                   viewHeight: pageFlick.height
 
-                  SectionTitle { text: "Default Apllications" }
+                  SectionTitle { text: "Default Applications" }
 
                   Group {
                     Repeater {
@@ -1180,15 +1196,128 @@ Item {
                           Layout.rightMargin: 14
                           Layout.bottomMargin: 10
                           visible: root.expandedApp === rowIdx
-                          spacing: 2
+                          spacing: 4
+                          onVisibleChanged: {
+                            if (visible) {
+                              root.appSearch = ""
+                              appSearchInput.text = ""
+                            }
+                          }
 
-                          Repeater {
-                            model: DefaultApps.optsFor(rowCat)
+                          OptionRow {
+                            Layout.topMargin: 4
+                            label: DefaultApps.resetLabel(rowCat)
+                            selected: DefaultApps.isDefault(rowCat)
+                            onActivated: root.resetApp(rowCat)
+                          }
+
+                          Rectangle {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            Layout.preferredHeight: 34
+                            radius: M3.shapeFull
+                            color: M3.surfaceContainerHigh
+                            border.color: appSearchInput.activeFocus ? M3.primary : M3.outlineVariant
+                            border.width: 1 / root.dpr
+
+                            QIcon {
+                              id: appSearchIcon
+                              anchors.left: parent.left
+                              anchors.leftMargin: 12
+                              anchors.verticalCenter: parent.verticalCenter
+                              name: "search"
+                              size: 15
+                              color: M3.surfaceVariantOn
+                            }
+
+                            NativeText {
+                              anchors.left: appSearchIcon.right
+                              anchors.leftMargin: 8
+                              anchors.right: parent.right
+                              anchors.rightMargin: 12
+                              anchors.verticalCenter: parent.verticalCenter
+                              text: "Search applications"
+                              visible: appSearchInput.text === ""
+                              color: M3.surfaceVariantOn
+                              font.family: root.fontFamily
+                              font.pixelSize: 11
+                            }
+
+                            TextInput {
+                              id: appSearchInput
+                              anchors.left: appSearchIcon.right
+                              anchors.leftMargin: 8
+                              anchors.right: parent.right
+                              anchors.rightMargin: 12
+                              anchors.verticalCenter: parent.verticalCenter
+                              color: M3.surfaceOn
+                              selectionColor: M3.primary
+                              selectedTextColor: M3.primaryOn
+                              font.family: root.fontFamily
+                              font.pixelSize: 11
+                              clip: true
+                              onTextChanged: root.appSearch = text
+                              Keys.onEscapePressed: event => {
+                                if (text !== "") {
+                                  text = ""
+                                  root.appSearch = ""
+                                } else {
+                                  kbFocus.forceActiveFocus()
+                                }
+                                event.accepted = true
+                              }
+                              Keys.onReturnPressed: event => {
+                                const opts = root.appOptions(rowCat)
+                                if (opts.length > 0)
+                                  root.chooseApp(rowCat, opts[0].id)
+                                event.accepted = true
+                              }
+                              Keys.onEnterPressed: event => {
+                                const opts = root.appOptions(rowCat)
+                                if (opts.length > 0)
+                                  root.chooseApp(rowCat, opts[0].id)
+                                event.accepted = true
+                              }
+                            }
+                          }
+
+                          ListView {
+                            id: appList
+                            Layout.fillWidth: true
+                            Layout.topMargin: 2
+                            Layout.preferredHeight: Math.min(contentHeight, 232)
+                            height: Layout.preferredHeight
+                            clip: true
+                            spacing: 2
+                            boundsBehavior: Flickable.StopAtBounds
+                            model: root.appOptions(rowCat)
+
                             delegate: OptionRow {
                               required property var modelData
+                              width: appList.width
+                              height: 36
                               label: modelData.name
                               selected: DefaultApps.currentIdOf(rowCat) === modelData.id
                               onActivated: root.chooseApp(rowCat, modelData.id)
+                            }
+
+                            ScrollBar.vertical: ScrollBar {
+                              id: appListScroll
+                              width: 10
+                              policy: appList.contentHeight > appList.height + 1 ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+                              contentItem: Item {
+                                implicitWidth: 10
+                                Rectangle {
+                                  width: 4
+                                  height: parent.height
+                                  anchors.right: parent.right
+                                  anchors.rightMargin: 5
+                                  radius: M3.shapeFull
+                                  color: M3.surfaceVariantOn
+                                  opacity: appListScroll.pressed ? 1 : (appListScroll.active ? 0.8 : 0)
+                                  Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                                }
+                              }
                             }
                           }
 
@@ -1196,8 +1325,8 @@ Item {
                             Layout.fillWidth: true
                             Layout.topMargin: 4
                             Layout.bottomMargin: 4
-                            visible: DefaultApps.optsFor(rowCat).length === 0
-                            text: "None installed"
+                            visible: root.appOptions(rowCat).length === 0
+                            text: "No applications found"
                             color: M3.surfaceVariantOn
                             font.family: root.fontFamily
                             font.pixelSize: 10

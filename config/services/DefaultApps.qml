@@ -17,6 +17,7 @@ Scope {
   property string termChoice: ""
   property var terminalCmd: []
   property bool hasTerminalChoice: false
+  property var mimeDefaults: ({})
 
   function findEntry(id) {
     var s = String(id || "")
@@ -99,6 +100,29 @@ Scope {
     else if (cat === "terminal") root.setTerminal(id)
   }
 
+  function resetLabel(cat) {
+    if (cat === "terminal") return "Automatic"
+    if (cat === "mail") return "Not set"
+    return "System default"
+  }
+
+  function isDefault(cat) {
+    if (cat === "terminal")
+      return root.termChoice === ""
+    const key = cat === "browser" ? "x-scheme-handler/http" : (cat === "files" ? "inode/directory" : (cat === "mail" ? "x-scheme-handler/mailto" : ""))
+    if (key === "")
+      return true
+    return !root.mimeDefaults || !root.mimeDefaults[key]
+  }
+
+  function resetApp(cat) {
+    if (cat === "browser") root.browserId = ""
+    else if (cat === "files") root.filesId = ""
+    else if (cat === "mail") root.mailId = ""
+    else if (cat === "terminal") root.termChoice = ""
+    Daemon.send({ op: "apps.reset", cat: cat })
+  }
+
   function currentIdOf(cat) {
     if (cat === "browser") return root.browserId
     if (cat === "files") return root.filesId
@@ -113,6 +137,27 @@ Scope {
     if (cat === "mail") return root.mailClients
     if (cat === "terminal") return root.terminals
     return []
+  }
+
+  function allOptsFor(cat) {
+    const rec = root.optsFor(cat)
+    const out = []
+    const seen = {}
+    for (let i = 0; i < rec.length; i++) {
+      const e = rec[i]
+      if (!e || !e.id || seen[e.id])
+        continue
+      seen[e.id] = true
+      out.push({ id: e.id, name: e.name || e.id, recommended: true })
+    }
+    for (let i = 0; i < root.entries.length; i++) {
+      const e = root.entries[i]
+      if (!e || !e.id || seen[e.id])
+        continue
+      seen[e.id] = true
+      out.push({ id: e.id, name: e.name || e.id, recommended: false })
+    }
+    return out
   }
 
   Connections {
@@ -131,6 +176,7 @@ Scope {
       root.termChoice = msg.termChoice || ""
       root.terminalCmd = Array.isArray(msg.terminalCmd) ? msg.terminalCmd : []
       root.hasTerminalChoice = !!msg.hasTerminalChoice && root.terminalCmd.length > 0
+      root.mimeDefaults = msg.mimeDefaults && typeof msg.mimeDefaults === "object" ? msg.mimeDefaults : ({})
     }
   }
 

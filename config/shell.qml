@@ -397,6 +397,8 @@ ShellRoot {
 
     property var targetScreen
     property bool keepLoaded: false
+    property bool cardOpen: false
+    readonly property bool targetOpen: ControlState.open && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
     readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
     readonly property real cardWidth: Pixel.snap(356, ccCard.dpr)
     readonly property bool shown: cardLoader.item ? cardLoader.item.shown : false
@@ -407,17 +409,43 @@ ShellRoot {
 
     visible: ccCard.shown && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
 
-    Component.onCompleted: {
-      if (ControlState.open && (!ControlState.screen || ControlState.screen === ccCard.targetScreen))
-        ccCard.keepLoaded = true
+    function startOpen() {
+      if (!ccCard.targetOpen || !ccCard.keepLoaded || !cardLoader.item)
+        return
+      if (!cardLoader.item.ready || cardLoader.item.contentHeight <= 0) {
+        Qt.callLater(ccCard.startOpen)
+        return
+      }
+      if (ccCard.targetOpen)
+        ccCard.cardOpen = true
     }
 
-    Connections {
-      target: ControlState
-      function onOpenChanged() {
-        if (ControlState.open && (!ControlState.screen || ControlState.screen === ccCard.targetScreen))
-          ccCard.keepLoaded = true
+    function scheduleUnload() {
+      if (ccCard.targetOpen || ccCard.cardOpen)
+        return
+      if (!cardLoader.item || cardLoader.item.offsetScale >= 0.999) {
+        Qt.callLater(function() {
+          if (!ccCard.targetOpen && !ccCard.cardOpen && (!cardLoader.item || cardLoader.item.offsetScale >= 0.999))
+            ccCard.keepLoaded = false
+        })
       }
+    }
+
+    function syncOpen() {
+      if (ccCard.targetOpen) {
+        ccCard.keepLoaded = true
+        if (!ccCard.cardOpen)
+          Qt.callLater(ccCard.startOpen)
+      } else {
+        ccCard.cardOpen = false
+        ccCard.scheduleUnload()
+      }
+    }
+
+    onTargetOpenChanged: ccCard.syncOpen()
+    Component.onCompleted: {
+      if (ccCard.targetOpen)
+        ccCard.syncOpen()
     }
 
     Item {
@@ -439,10 +467,14 @@ ShellRoot {
             active: ccCard.shown
             swallowClicks: true
             restY: 10
-            open: ControlState.open && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
+            open: ccCard.cardOpen
             onOffsetScaleChanged: {
-              if (offsetScale >= 0.999 && !ControlState.open)
-                Qt.callLater(function() { ccCard.keepLoaded = false })
+              if (offsetScale >= 0.999 && !ccCard.cardOpen && !ccCard.targetOpen) {
+                Qt.callLater(function() {
+                  if (!ccCard.cardOpen && !ccCard.targetOpen && cardLoader.item && cardLoader.item.offsetScale >= 0.999)
+                    ccCard.keepLoaded = false
+                })
+              }
             }
           }
         }
