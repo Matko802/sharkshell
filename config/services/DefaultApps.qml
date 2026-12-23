@@ -133,4 +133,6 @@ Scope {
       root.hasTerminalChoice = !!msg.hasTerminalChoice && root.terminalCmd.length > 0
     }
   }
+
+  Component.onCompleted: Daemon.send({ op: "apps.refresh" })
 }
