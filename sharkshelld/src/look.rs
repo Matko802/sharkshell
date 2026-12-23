@@ -1864,6 +1864,7 @@ fn rgb_apply_now(state: &mut LookState) {
     state.rgb_last_signature = signature;
     let _ = Command::new("openrgb")
         .args([
+            "--noautoconnect",
             "--device",
             &state.rgb_device.to_string(),
             "--mode",
@@ -1918,7 +1919,7 @@ fn parse_openrgb_devices(text: &str) -> Vec<(usize, usize)> {
 
 fn detect_rgb_devices() -> Option<Vec<(usize, usize)>> {
     let output = Command::new("timeout")
-        .args(["4", "openrgb", "--list-detailed"])
+        .args(["4", "openrgb", "--noautoconnect", "--list-detailed"])
         .output()
         .ok()?;
     if !output.status.success() {
@@ -2454,7 +2455,6 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
     let (cover_tx, cover_rx) = mpsc::channel::<CoverGenResult>();
     let (palette_tx, palette_rx) = mpsc::channel::<(String, CoverPalette)>();
     let (rgb_tx, rgb_rx) = mpsc::channel::<Option<Vec<(usize, usize)>>>();
-    let mut rgb_detecting = false;
     sync_runtime_assets();
     let mut state = LookState::load();
     if state.roles.is_empty() && !state.wallpaper.is_empty() {
@@ -2464,7 +2464,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
     apply_outputs(&ctx, &mut state);
     state.rgb_next_detect = Instant::now() + Duration::from_secs(5);
     spawn_rgb_detect(rgb_tx.clone());
-    rgb_detecting = true;
+    let mut rgb_detecting = true;
 
     loop {
         let mut changed = false;
@@ -2646,7 +2646,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             .or_else(|| message.get("amount"))
                             .and_then(Value::as_f64)
                             .unwrap_or(state.amount);
-                        let value = ((value.clamp(0.0, AMOUNT_MAX) * 100.0).round() / 100.0);
+                        let value = (value.clamp(0.0, AMOUNT_MAX) * 100.0).round() / 100.0;
                         state.amount = value;
                         settings::set_f64("appearance", "transparencyAmount", value);
                         changed = true;

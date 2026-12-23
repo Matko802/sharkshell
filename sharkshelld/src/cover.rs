@@ -461,10 +461,6 @@ pub fn extract_with_palette<F: FnOnce(&CoverPalette)>(url: &str, on_palette: F) 
     })
 }
 
-pub fn extract(url: &str) -> Option<CoverExtract> {
-    extract_with_palette(url, |_| {})
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
