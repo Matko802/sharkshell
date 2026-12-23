@@ -1482,6 +1482,7 @@ struct LookState {
     rgb_led_count: usize,
     rgb_last_signature: String,
     rgb_palette: Vec<String>,
+    rgb_apply_tx: mpsc::Sender<(usize, String)>,
     rgb_next_detect: Instant,
     last_theme_sig: String,
     last_theme_publish: String,
@@ -1532,6 +1533,43 @@ impl LookState {
         let wallpaper = settings::get_str(&doc, "appearance", "wallpaper")
             .unwrap_or("")
             .to_string();
+        let (rgb_apply_tx, rgb_apply_rx) = mpsc::channel::<(usize, String)>();
+        thread::spawn(move || {
+            while let Ok((mut device, mut color)) = rgb_apply_rx.recv() {
+                while let Ok((next_device, next_color)) = rgb_apply_rx.try_recv() {
+                    device = next_device;
+                    color = next_color;
+                }
+                let device_text = device.to_string();
+                let status = Command::new("openrgb")
+                    .args([
+                        "--device",
+                        &device_text,
+                        "--mode",
+                        "Static",
+                        "--color",
+                        &color,
+                    ])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                if !matches!(status, Ok(status) if status.success()) {
+                    let _ = Command::new("openrgb")
+                        .args([
+                            "--noautoconnect",
+                            "--device",
+                            &device_text,
+                            "--mode",
+                            "Static",
+                            "--color",
+                            &color,
+                        ])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
+            }
+        });
         let mut state = Self {
             dark_mode,
             icon_theme,
@@ -1574,6 +1612,7 @@ impl LookState {
             rgb_led_count: 1,
             rgb_last_signature: String::new(),
             rgb_palette: Vec::new(),
+            rgb_apply_tx,
             rgb_next_detect: Instant::now(),
             last_theme_sig: String::new(),
             last_theme_publish: String::new(),
@@ -1862,19 +1901,7 @@ fn rgb_apply_now(state: &mut LookState) {
         return;
     }
     state.rgb_last_signature = signature;
-    let _ = Command::new("openrgb")
-        .args([
-            "--noautoconnect",
-            "--device",
-            &state.rgb_device.to_string(),
-            "--mode",
-            "Static",
-            "--color",
-            &joined,
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let _ = state.rgb_apply_tx.send((state.rgb_device, joined));
 }
 
 fn refresh_rgb_palette(state: &mut LookState) {
@@ -1917,11 +1944,8 @@ fn parse_openrgb_devices(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
-fn detect_rgb_devices() -> Option<Vec<(usize, usize)>> {
-    let output = Command::new("timeout")
-        .args(["4", "openrgb", "--noautoconnect", "--list-detailed"])
-        .output()
-        .ok()?;
+fn run_openrgb_detect(args: &[&str]) -> Option<Vec<(usize, usize)>> {
+    let output = Command::new("timeout").args(args).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -1932,6 +1956,11 @@ fn detect_rgb_devices() -> Option<Vec<(usize, usize)>> {
     } else {
         Some(devices)
     }
+}
+
+fn detect_rgb_devices() -> Option<Vec<(usize, usize)>> {
+    run_openrgb_detect(&["4", "openrgb", "--list-detailed"])
+        .or_else(|| run_openrgb_detect(&["15", "openrgb", "--noautoconnect", "--list-detailed"]))
 }
 
 fn spawn_rgb_detect(tx: mpsc::Sender<Option<Vec<(usize, usize)>>>) {
