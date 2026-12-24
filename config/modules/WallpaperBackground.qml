@@ -94,14 +94,14 @@ Item {
     other.opacity = 0
     slot.syncPlayback()
     other.syncPlayback()
-    other.releaseTimer.restart()
+    other.scheduleRelease()
   }
 
   function releaseSlot(slot) {
     if (!slot || slot === bg.pendingSlot || slot.isFront)
       return
     if (slot.opacity > 0.001) {
-      slot.releaseTimer.restart()
+      slot.scheduleRelease()
       return
     }
     slot.release()
@@ -219,6 +219,10 @@ Item {
         current.play()
       else
         current.pause()
+    }
+
+    function scheduleRelease() {
+      releaseTimer.restart()
     }
 
     function release() {

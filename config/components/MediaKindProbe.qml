@@ -12,14 +12,20 @@ Item {
   property int probeToken: 0
   property bool ready: false
 
-  readonly property bool webp: Util.extensionOf(root.path) === "webp"
-  readonly property string kind: {
+  function isWebp(path) {
+    return Util.extensionOf(path === undefined ? root.path : path) === "webp"
+  }
+
+  function currentKind() {
     if (!root.enabled || root.path === "")
       return ""
-    if (!root.webp)
+    if (!root.isWebp())
       return Util.mediaKind(root.path)
     return root.probeReady ? (root.animated ? "animated" : "image") : ""
   }
+
+  readonly property bool webp: root.isWebp()
+  readonly property string kind: root.currentKind()
 
   signal resolved(string path, string kind)
 
@@ -36,9 +42,9 @@ Item {
 
   function emitResolved() {
     const path = root.path
-    const kind = root.kind
+    const kind = root.currentKind()
     Qt.callLater(function() {
-      if (root.path === path && root.kind === kind)
+      if (root.path === path && root.currentKind() === kind)
         root.resolved(path, kind)
     })
   }
@@ -51,7 +57,7 @@ Item {
       probe.running = false
       return
     }
-    if (!root.webp) {
+    if (!root.isWebp()) {
       probe.running = false
       root.emitResolved()
       return
@@ -60,7 +66,7 @@ Item {
   }
 
   function startProbe() {
-    if (probe.running || !root.enabled || !root.webp)
+    if (probe.running || !root.enabled || !root.isWebp())
       return
     probe.token = root.probeToken
     probe.candidate = root.path
@@ -76,11 +82,11 @@ Item {
 
     onExited: function(exitCode) {
       if (probe.token !== root.probeToken || probe.candidate !== root.path) {
-        if (root.enabled && root.webp)
+        if (root.enabled && root.isWebp())
           Qt.callLater(root.startProbe)
         return
       }
-      if (!root.enabled || !root.webp)
+      if (!root.enabled || !root.isWebp())
         return
       root.animated = exitCode === 0
       root.probeReady = true
