@@ -1078,7 +1078,7 @@ Item {
                               clip: true
                               Process {
                                 id: visProc
-                                running: root.shown && root.activeTab === 2 && VisualizerState.visualizerAvailable && !LockState.locked
+                                running: root.shown && root.activeTab === 2 && VisualizerState.visualizerAvailable && Audio.hasStreams && !LockState.locked
                                 command: Daemon.guarded(["sh", "-c", VisualizerState.command(VisualizerState.mode, VisualizerState.bars)])
                                 stdout: SplitParser {
                                   onRead: data => {

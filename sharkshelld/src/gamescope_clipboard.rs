@@ -357,6 +357,40 @@ fn start(pid_file: &Path, executable: &Path) -> i32 {
     code
 }
 
+pub fn watch_gamescope() {
+    let executable = env::current_exe()
+        .ok()
+        .map(|path| path.with_file_name("gamescope-clipboard"))
+        .filter(|path| path.exists())
+        .unwrap_or_else(|| PathBuf::from("gamescope-clipboard"));
+    let mut child: Option<std::process::Child> = None;
+    loop {
+        if let Some(running) = child.as_mut() {
+            if matches!(running.try_wait(), Ok(Some(_)) | Err(_)) {
+                child = None;
+            }
+        }
+        if newest_gamescope_pid().is_some() {
+            if child.is_none() {
+                let mut command = Command::new(&executable);
+                command.args(["--start"]).stdin(Stdio::null());
+                unsafe {
+                    command.pre_exec(|| {
+                        if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+                child = command.spawn().ok();
+            }
+        } else if let Some(mut running) = child.take() {
+            terminate_child(&mut running);
+        }
+        thread::sleep(Duration::from_secs(2));
+    }
+}
+
 fn main() {
     let args: Vec<OsString> = env::args_os().collect();
     let state = state_dir();

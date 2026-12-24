@@ -3,12 +3,13 @@ use std::env;
 use std::ffi::CString;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -20,6 +21,8 @@ mod apps;
 mod artwork;
 mod colors;
 mod cover;
+#[allow(dead_code)]
+mod gamescope_clipboard;
 mod icons;
 mod idle;
 mod look;
@@ -402,20 +405,27 @@ fn main() {
     serve(None)
 }
 
-fn hold_power_key_inhibitor() -> Option<Child> {
-    Command::new("systemd-inhibit")
-        .args([
-            "--what=handle-power-key",
-            "--mode=block",
-            "--who=sharkshell",
-            "--why=Power key handling is owned by sharkshell",
-            "cat",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()
+fn hold_power_key_inhibitor() -> Option<OwnedFd> {
+    zbus::block_on(async {
+        let connection = zbus::Connection::system().await.ok()?;
+        let reply = connection
+            .call_method(
+                Some("org.freedesktop.login1"),
+                "/org/freedesktop/login1",
+                Some("org.freedesktop.login1.Manager"),
+                "Inhibit",
+                &(
+                    "handle-power-key",
+                    "sharkshell",
+                    "Power key handling is owned by sharkshell",
+                    "block",
+                ),
+            )
+            .await
+            .ok()?;
+        let fd: zbus::OwnedFd = reply.body().deserialize().ok()?;
+        Some(OwnedFd::from(fd))
+    })
 }
 
 fn serve(child: Option<Child>) -> ! {
@@ -488,6 +498,7 @@ fn serve(child: Option<Child>) -> ! {
         let ctx = ctx.clone();
         thread::spawn(move || apps::run(ctx, apps_rx));
     }
+    thread::spawn(gamescope_clipboard::watch_gamescope);
 
     if let Some(mut child) = child {
         thread::spawn(move || {

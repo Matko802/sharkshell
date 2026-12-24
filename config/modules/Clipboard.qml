@@ -177,11 +177,6 @@ Scope {
     }
   }
 
-  Process {
-    running: true
-    command: Daemon.guarded(["gamescope-clipboard", "--start"])
-  }
-
   Connections {
     target: Daemon
     function onMessage(msg) {
