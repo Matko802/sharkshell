@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Window
 import QtQuick.Layouts
-import QtMultimedia
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -27,7 +26,7 @@ Scope {
   property int activeTab: 0
   readonly property bool isLockTab: activeTab === 1
   readonly property string previewPath: root.isLockTab ? WallpaperState.effectiveLockPath : WallpaperState.path
-  readonly property string previewKind: Util.mediaKind(root.previewPath)
+  readonly property string previewKind: mediaKindProbe.kind
   property bool panning: false
   property bool panDragging: false
   property bool panMoved: false
@@ -35,6 +34,12 @@ Scope {
   property real panStartY: 0
   property real panStartPx: 0.5
   property real panStartPy: 0.5
+
+  MediaKindProbe {
+    id: mediaKindProbe
+    path: root.previewPath
+    enabled: root.opened
+  }
 
   readonly property string fontFamily: Theme.fontFamily
   readonly property int browseRowH: 34
@@ -357,8 +362,10 @@ Scope {
           var iw = 0
           var ih = 0
           if (root.previewKind === "video") {
-            iw = panVideoProbe.implicitWidth
-            ih = panVideoProbe.implicitHeight
+            if (panVideoProbe.item) {
+              iw = panVideoProbe.item.implicitWidth
+              ih = panVideoProbe.item.implicitHeight
+            }
           } else if (root.previewKind === "animated") {
             iw = panAnimProbe.implicitWidth
             ih = panAnimProbe.implicitHeight
@@ -829,15 +836,11 @@ Scope {
         source: root.opened && root.previewKind === "animated" ? Util.fileUrl(root.previewPath) : ""
       }
 
-      Video {
+      Loader {
         id: panVideoProbe
-        autoPlay: true
-        muted: true
-        loops: MediaPlayer.Infinite
-        visible: false
-        width: 0
-        height: 0
-        source: root.opened && root.previewKind === "video" ? Util.fileUrl(root.previewPath) : ""
+        active: root.opened && root.previewKind === "video"
+        source: "WallpaperVideoProbe.qml"
+        onLoaded: item.fileUrl = Qt.binding(() => root.opened && root.previewKind === "video" ? Util.fileUrl(root.previewPath) : "")
       }
 
       MouseArea {

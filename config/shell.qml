@@ -1,4 +1,3 @@
-//@ pragma UseQApplication
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -16,6 +15,8 @@ import qs.utils
 ShellRoot {
   id: root
   property bool barEnabled: true
+  property bool lockBlurEnabled: true
+  property bool lockCooldown: false
   readonly property var activeTop: ToplevelManager.activeToplevel
   readonly property bool fsActive: root.activeTop != null && root.activeTop.fullscreen
   readonly property bool barShown: barEnabled && (!root.fsActive
@@ -36,6 +37,13 @@ ShellRoot {
     }
   }
 
+  IpcHandler {
+    target: "lock"
+    function lock(): void { LockState.locked = true }
+    function toggleBlur(): void { root.lockBlurEnabled = !root.lockBlurEnabled }
+    function setBlur(v: bool): void { root.lockBlurEnabled = v }
+  }
+
   Binding {
     target: IdleManager
     property: "fullscreenActive"
@@ -53,26 +61,6 @@ ShellRoot {
     model: Quickshell.screens
     delegate: Component {
       PanelWindow {
-        required property var modelData
-        screen: modelData
-        anchors.top: true
-        anchors.left: true
-        anchors.right: true
-        implicitHeight: 31
-        color: "transparent"
-        exclusionMode: ExclusionMode.Auto
-        exclusiveZone: root.barShown && !OverviewState.open ? 31 : 0
-        WlrLayershell.namespace: "quickshell-exclusion"
-        WlrLayershell.layer: WlrLayer.Overlay
-        mask: Region {}
-      }
-    }
-  }
-
-  Variants {
-    model: Quickshell.screens
-    delegate: Component {
-      PanelWindow {
         id: barWindow
         required property var modelData
         screen: modelData
@@ -81,7 +69,8 @@ ShellRoot {
         anchors.right: true
         implicitHeight: barWindow.menuOpen ? modelData.height : Theme.barHeight
         color: "transparent"
-        exclusionMode: ExclusionMode.Ignore
+        exclusionMode: ExclusionMode.Auto
+        exclusiveZone: root.barShown && !OverviewState.open ? 31 : 0
         WlrLayershell.namespace: "quickshell"
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.keyboardFocus: (ClockState.open || SettingsState.open) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
@@ -159,7 +148,7 @@ ShellRoot {
         WlrLayershell.namespace: "quickshell"
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.keyboardFocus: ControlState.open && (!ControlState.screen || ControlState.screen === qsWindow.modelData) ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
-        visible: root.barShown || ControlState.open || controlCard.shown
+        visible: ControlState.open || controlCard.shown
         mask: Region { item: controlCard.visible ? controlCard.cardItem : null }
         BackgroundEffect.blurRegion: Region {
           item: TransparencyState.transparent && controlCard.shown && (!ControlState.screen || ControlState.screen === qsWindow.modelData) ? controlCard.blurItem : null
@@ -345,27 +334,66 @@ ShellRoot {
       }
     }
   }
-  Lock {}
+  Timer {
+    id: lockUnloadTimer
+    interval: 1500
+    onTriggered: root.lockCooldown = false
+  }
 
-  component VolumeOSD: PanelWindow {
+  Connections {
+    target: LockState
+    function onLockedChanged() {
+      if (LockState.locked) {
+        lockUnloadTimer.stop()
+        root.lockCooldown = false
+      } else if (lockLoader.active) {
+        root.lockCooldown = true
+        lockUnloadTimer.restart()
+      }
+    }
+  }
+
+  Loader {
+    id: lockLoader
+    active: LockState.locked || root.lockCooldown
+    sourceComponent: Component {
+      Lock {
+        blurEnabled: root.lockBlurEnabled
+      }
+    }
+  }
+
+  component VolumeOSD: Scope {
     id: osd
 
+    property var screen
     property bool armed: false
+    property bool loaded: false
+    property bool pendingShow: false
 
-    anchors.bottom: true
-    margins.bottom: 0
-    exclusionMode: ExclusionMode.Ignore
-    color: "transparent"
-    WlrLayershell.namespace: "quickshell-modal"
-    BackgroundEffect.blurRegion: Region {
-      item: TransparencyState.transparent && bar.visible ? osdBlur : null
-      radius: osdBlur.radius
+    function showCard() {
+      unloadTimer.stop()
+      loaded = true
+      if (windowLoader.item) {
+        pendingShow = false
+        windowLoader.item.showCard()
+      } else {
+        pendingShow = true
+      }
     }
-    WlrLayershell.layer: WlrLayer.Overlay
-    implicitWidth: 380
-    implicitHeight: 200
-    visible: bar.shown || bar.anchors.bottomMargin > -(bar.height + 20)
-    mask: Region { item: bar; radius: bar.radius }
+
+    function releaseCard() {
+      pendingShow = false
+      unloadTimer.restart()
+    }
+
+    function trigger() {
+      if (!osd.armed || ControlState.open || LockState.locked)
+        return
+      osd.showCard()
+      if (ControlState.sliderDrags === 0)
+        Audio.playVolumeSound()
+    }
 
     Timer {
       interval: 1500
@@ -373,36 +401,68 @@ ShellRoot {
       onTriggered: osd.armed = true
     }
 
+    Timer {
+      id: unloadTimer
+      interval: 520
+      onTriggered: {
+        osd.loaded = false
+        osd.pendingShow = false
+      }
+    }
+
     Connections {
       target: Audio
-      function onVolChanged() {
-        if (!osd.armed || ControlState.open || LockState.locked)
-          return
-        bar.show()
-        if (ControlState.sliderDrags === 0)
-          Audio.playVolumeSound()
-      }
-      function onMutedChanged() {
-        if (!osd.armed || ControlState.open || LockState.locked)
-          return
-        bar.show()
-        if (ControlState.sliderDrags === 0)
-          Audio.playVolumeSound()
-      }
+      function onVolChanged() { osd.trigger() }
+      function onMutedChanged() { osd.trigger() }
     }
 
-    VolumeCard {
-      id: bar
-      anchors.horizontalCenter: parent.horizontalCenter
-      anchors.bottom: parent.bottom
-    }
+    Loader {
+      id: windowLoader
+      active: osd.loaded
+      onLoaded: {
+        if (osd.pendingShow) {
+          osd.pendingShow = false
+          item.showCard()
+        }
+      }
+      sourceComponent: Component {
+        PanelWindow {
+          id: osdWindow
+          screen: osd.screen
+          anchors.bottom: true
+          margins.bottom: 0
+          exclusionMode: ExclusionMode.Ignore
+          color: "transparent"
+          WlrLayershell.namespace: "quickshell-modal"
+          BackgroundEffect.blurRegion: Region {
+            item: TransparencyState.transparent && bar.visible ? osdBlur : null
+            radius: osdBlur.radius
+          }
+          WlrLayershell.layer: WlrLayer.Overlay
+          implicitWidth: 380
+          implicitHeight: 200
+          mask: Region { item: bar; radius: bar.radius }
 
-    Rectangle {
-      id: osdBlur
-      anchors.fill: bar
-      anchors.margins: 1
-      color: "transparent"
-      radius: Math.max(0, bar.radius - 1)
+          function showCard() {
+            bar.show()
+          }
+
+          VolumeCard {
+            id: bar
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            onShownChanged: if (!bar.shown) osd.releaseCard()
+          }
+
+          Rectangle {
+            id: osdBlur
+            anchors.fill: bar
+            anchors.margins: 1
+            color: "transparent"
+            radius: Math.max(0, bar.radius - 1)
+          }
+        }
+      }
     }
   }
 
@@ -736,26 +796,9 @@ ShellRoot {
       id: agent
     }
 
-    function submit() {
-      if (!root.flow || !root.flow.isResponseRequired)
-        return
-      root.flow.submit(password.text)
-      password.text = ""
-    }
-
-    function cancel() {
-      if (root.flow)
-        root.flow.cancelAuthenticationRequest()
-    }
-
     function focusPassword() {
-      password.text = ""
-      if (!root.flow || !root.flow.isResponseRequired)
-        return
-      Qt.callLater(function() {
-        if (dialogWindow.visible && root.flow && root.flow.isResponseRequired)
-          password.forceActiveFocus()
-      })
+      if (dialogLoader.item)
+        dialogLoader.item.focusPassword()
     }
 
     Connections {
@@ -779,200 +822,229 @@ ShellRoot {
       }
     }
 
-    PanelWindow {
-      id: dialogWindow
+    Loader {
+      id: dialogLoader
+      active: root.flow !== null && !LockState.locked
+      onLoaded: if (item && item.visible) item.focusPassword()
+      sourceComponent: Component {
+        PanelWindow {
+          id: dialogWindow
 
-      anchors.top: true
-      anchors.bottom: true
-      anchors.left: true
-      anchors.right: true
-      exclusionMode: ExclusionMode.Ignore
-      color: "transparent"
-      WlrLayershell.namespace: "quickshell-polkit"
-      BackgroundEffect.blurRegion: Region {
-        item: TransparencyState.transparent && dialogWindow.visible ? polkitBlur : null
-        radius: polkitBlur.radius
-      }
-      WlrLayershell.layer: WlrLayer.Overlay
-      WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-      visible: root.flow !== null && !LockState.locked
+          function submit() {
+            if (!root.flow || !root.flow.isResponseRequired)
+              return
+            root.flow.submit(password.text)
+            password.text = ""
+          }
 
-      onVisibleChanged: {
-        if (visible)
-          root.focusPassword()
-      }
+          function cancel() {
+            if (root.flow)
+              root.flow.cancelAuthenticationRequest()
+          }
 
-      MouseArea {
-        anchors.fill: parent
-      }
+          function focusPassword() {
+            password.text = ""
+            if (!root.flow || !root.flow.isResponseRequired)
+              return
+            Qt.callLater(function() {
+              if (dialogWindow.visible && root.flow && root.flow.isResponseRequired)
+                password.forceActiveFocus()
+            })
+          }
 
-      Rectangle {
-        id: card
-
-        readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
-
-        x: Pixel.snap((parent.width - width) / 2, card.dpr)
-        y: Pixel.snap((parent.height - height) / 2, card.dpr)
-        width: Pixel.snap(380, card.dpr)
-        height: Pixel.snap(column.implicitHeight + 32, card.dpr)
-        color: M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
-        border.color: M3.borderActive
-        border.width: Pixel.hairline(card.dpr)
-        radius: M3.shapeExtraLarge
-        focus: true
-
-        Rectangle {
-          id: polkitBlur
-          anchors.fill: parent
-          anchors.margins: 1
+          anchors.top: true
+          anchors.bottom: true
+          anchors.left: true
+          anchors.right: true
+          exclusionMode: ExclusionMode.Ignore
           color: "transparent"
-          radius: Math.max(0, card.radius - 1)
-        }
+          WlrLayershell.namespace: "quickshell-polkit"
+          BackgroundEffect.blurRegion: Region {
+            item: TransparencyState.transparent && dialogWindow.visible ? polkitBlur : null
+            radius: polkitBlur.radius
+          }
+          WlrLayershell.layer: WlrLayer.Overlay
+          WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+          visible: root.flow !== null && !LockState.locked
 
-        Keys.onEscapePressed: root.cancel()
-
-        MouseArea {
-          anchors.fill: parent
-        }
-
-        ColumnLayout {
-          id: column
-
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.top: parent.top
-          anchors.leftMargin: 16
-          anchors.rightMargin: 16
-          anchors.topMargin: 16
-          spacing: 10
-
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: 10
-
-            Item {
-              Layout.preferredWidth: 22
-              Layout.preferredHeight: 22
-              Layout.alignment: Qt.AlignVCenter
-
-              QIcon {
-                x: (parent.width - width) / 2
-                y: (parent.height - height) / 2
-                name: "lock"
-                size: 22
-                color: M3.surfaceOn
-              }
-            }
-
-            Text {
-              Layout.fillWidth: true
-              text: "Authentication Required"
-              color: M3.surfaceOn
-              font.family: Theme.fontFamily
-              font.pixelSize: 13
-              font.letterSpacing: 1
-            }
+          onVisibleChanged: {
+            if (visible)
+              focusPassword()
           }
 
-          Text {
-            Layout.fillWidth: true
-            text: root.flow?.message ?? ""
-            color: M3.surfaceOn
-            font.family: Theme.fontFamily
-            font.pixelSize: 12
-            wrapMode: Text.Wrap
-          }
-
-          Text {
-            Layout.fillWidth: true
-            visible: text.length > 0
-            text: root.flow?.supplementaryMessage ?? ""
-            color: (root.flow?.supplementaryIsError ?? false) ? M3.error : M3.surfaceVariantOn
-            font.family: Theme.fontFamily
-            font.pixelSize: 11
-            wrapMode: Text.Wrap
-          }
-
-          RowLayout {
-            Layout.fillWidth: true
-            visible: (root.flow?.identities.length ?? 0) > 1
-            spacing: 6
-
-            Repeater {
-              model: root.flow ? root.flow.identities : []
-
-              delegate: TextButton {
-                required property var modelData
-
-                text: modelData.displayName
-                type: root.flow && root.flow.selectedIdentity === modelData ? TextButton.Filled : TextButton.Text
-                onClicked: {
-                  if (root.flow)
-                    root.flow.selectedIdentity = modelData
-                }
-              }
-            }
+          MouseArea {
+            anchors.fill: parent
           }
 
           Rectangle {
+            id: card
 
-            Layout.fillWidth: true
-            Layout.preferredHeight: 32
-            visible: root.flow?.isResponseRequired ?? false
-            color: M3.surfaceContainerHighest
-            border.color: password.activeFocus ? M3.primary : M3.outline
-            border.width: (password.activeFocus ? 2 : 1) / (Window.window ? Window.window.devicePixelRatio : 1)
-            radius: M3.shapeSmall
+            readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
 
-            TextInput {
-              id: password
+            x: Pixel.snap((parent.width - width) / 2, card.dpr)
+            y: Pixel.snap((parent.height - height) / 2, card.dpr)
+            width: Pixel.snap(380, card.dpr)
+            height: Pixel.snap(column.implicitHeight + 32, card.dpr)
+            color: M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
+            border.color: M3.borderActive
+            border.width: Pixel.hairline(card.dpr)
+            radius: M3.shapeExtraLarge
+            focus: true
 
+            Rectangle {
+              id: polkitBlur
               anchors.fill: parent
-              anchors.leftMargin: 8
-              anchors.rightMargin: 8
-              verticalAlignment: TextInput.AlignVCenter
-              color: M3.surfaceOn
-              font.family: Theme.fontFamily
-              font.pixelSize: 13
-              echoMode: (root.flow?.responseVisible ?? false) ? TextInput.Normal : TextInput.Password
-              selectionColor: M3.alpha(M3.primary, 0.4)
-              selectedTextColor: M3.primaryOn
-              clip: true
-
-              onAccepted: root.submit()
-
-              Keys.onEscapePressed: root.cancel()
+              anchors.margins: 1
+              color: "transparent"
+              radius: Math.max(0, card.radius - 1)
             }
 
-            Text {
+            Keys.onEscapePressed: dialogWindow.cancel()
+
+            MouseArea {
+              anchors.fill: parent
+            }
+
+            ColumnLayout {
+              id: column
+
               anchors.left: parent.left
-              anchors.leftMargin: 8
-              anchors.verticalCenter: parent.verticalCenter
-              visible: password.text.length === 0
-              text: root.flow?.inputPrompt ?? ""
-              color: M3.surfaceVariantOn
-              font.family: Theme.fontFamily
-              font.pixelSize: 12
-            }
-          }
+              anchors.right: parent.right
+              anchors.top: parent.top
+              anchors.leftMargin: 16
+              anchors.rightMargin: 16
+              anchors.topMargin: 16
+              spacing: 10
 
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
 
-            Item { Layout.fillWidth: true }
+                Item {
+                  Layout.preferredWidth: 22
+                  Layout.preferredHeight: 22
+                  Layout.alignment: Qt.AlignVCenter
 
-            TextButton {
-              text: "Cancel"
-              type: TextButton.Text
-              onClicked: root.cancel()
-            }
+                  QIcon {
+                    x: (parent.width - width) / 2
+                    y: (parent.height - height) / 2
+                    name: "lock"
+                    size: 22
+                    color: M3.surfaceOn
+                  }
+                }
 
-            TextButton {
-              text: "Authenticate"
-              type: TextButton.Filled
-              disabled: !(root.flow?.isResponseRequired ?? false)
-              onClicked: root.submit()
+                Text {
+                  Layout.fillWidth: true
+                  text: "Authentication Required"
+                  color: M3.surfaceOn
+                  font.family: Theme.fontFamily
+                  font.pixelSize: 13
+                  font.letterSpacing: 1
+                }
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: root.flow?.message ?? ""
+                color: M3.surfaceOn
+                font.family: Theme.fontFamily
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: root.flow?.supplementaryMessage ?? ""
+                color: (root.flow?.supplementaryIsError ?? false) ? M3.error : M3.surfaceVariantOn
+                font.family: Theme.fontFamily
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+              }
+
+              RowLayout {
+                Layout.fillWidth: true
+                visible: (root.flow?.identities.length ?? 0) > 1
+                spacing: 6
+
+                Repeater {
+                  model: root.flow ? root.flow.identities : []
+
+                  delegate: TextButton {
+                    required property var modelData
+
+                    text: modelData.displayName
+                    type: root.flow && root.flow.selectedIdentity === modelData ? TextButton.Filled : TextButton.Text
+                    onClicked: {
+                      if (root.flow)
+                        root.flow.selectedIdentity = modelData
+                    }
+                  }
+                }
+              }
+
+              Rectangle {
+
+                Layout.fillWidth: true
+                Layout.preferredHeight: 32
+                visible: root.flow?.isResponseRequired ?? false
+                color: M3.surfaceContainerHighest
+                border.color: password.activeFocus ? M3.primary : M3.outline
+                border.width: (password.activeFocus ? 2 : 1) / (Window.window ? Window.window.devicePixelRatio : 1)
+                radius: M3.shapeSmall
+
+                TextInput {
+                  id: password
+
+                  anchors.fill: parent
+                  anchors.leftMargin: 8
+                  anchors.rightMargin: 8
+                  verticalAlignment: TextInput.AlignVCenter
+                  color: M3.surfaceOn
+                  font.family: Theme.fontFamily
+                  font.pixelSize: 13
+                  echoMode: (root.flow?.responseVisible ?? false) ? TextInput.Normal : TextInput.Password
+                  selectionColor: M3.alpha(M3.primary, 0.4)
+                  selectedTextColor: M3.primaryOn
+                  clip: true
+
+                  onAccepted: dialogWindow.submit()
+
+                  Keys.onEscapePressed: dialogWindow.cancel()
+                }
+
+                Text {
+                  anchors.left: parent.left
+                  anchors.leftMargin: 8
+                  anchors.verticalCenter: parent.verticalCenter
+                  visible: password.text.length === 0
+                  text: root.flow?.inputPrompt ?? ""
+                  color: M3.surfaceVariantOn
+                  font.family: Theme.fontFamily
+                  font.pixelSize: 12
+                }
+              }
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Item { Layout.fillWidth: true }
+
+                TextButton {
+                  text: "Cancel"
+                  type: TextButton.Text
+                  onClicked: dialogWindow.cancel()
+                }
+
+                TextButton {
+                  text: "Authenticate"
+                  type: TextButton.Filled
+                  disabled: !(root.flow?.isResponseRequired ?? false)
+                  onClicked: dialogWindow.submit()
+                }
+              }
             }
           }
         }

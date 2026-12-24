@@ -11,6 +11,7 @@ Rectangle {
   readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
 
   property bool shown: false
+  property bool exiting: false
 
   readonly property bool muted: Audio.muted || Audio.vol <= 0
 
@@ -24,7 +25,17 @@ Rectangle {
   scale: TransparencyState.transparent ? 1 : (root.shown ? 1 : 0.94)
   anchors.bottomMargin: root.shown ? Pixel.snap(64, root.dpr) : -(root.height + 20)
   transformOrigin: Item.Bottom
-  visible: opacity > 0.01
+  visible: root.shown || root.exiting
+
+  onShownChanged: {
+    if (root.shown) {
+      root.exiting = false
+      exitTimer.stop()
+    } else {
+      root.exiting = true
+      exitTimer.restart()
+    }
+  }
 
   Behavior on opacity {
     enabled: !TransparencyState.transparent
@@ -108,6 +119,12 @@ Rectangle {
     id: hideTimer
     interval: 1800
     onTriggered: root.shown = false
+  }
+
+  Timer {
+    id: exitTimer
+    interval: 520
+    onTriggered: root.exiting = false
   }
 
   function show() {

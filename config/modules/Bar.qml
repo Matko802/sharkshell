@@ -340,7 +340,7 @@ Item {
     property var levels: []
     property var waveLevels: []
     property var waveHistory: []
-    readonly property int historyCap: 512
+    readonly property int historyCap: 48
     readonly property int topBars: VisualizerState.bars
     readonly property int idleMs: 20000
     readonly property int silenceMs: 1500

@@ -17,13 +17,6 @@ Scope {
   property string displayUser: Quickshell.env("USER") || ""
   property bool blurEnabled: true
 
-  IpcHandler {
-    target: "lock"
-    function lock() { LockState.locked = true }
-    function toggleBlur() { root.blurEnabled = !root.blurEnabled }
-    function setBlur(v: bool) { root.blurEnabled = v }
-  }
-
   LockContext {
     id: lockContext
 
@@ -35,7 +28,7 @@ Scope {
   WlSessionLock {
     locked: LockState.locked
 
-      surface: Component {
+    surface: Component {
       WlSessionLockSurface {
         id: surf
         color: Theme.lockBg
@@ -47,6 +40,19 @@ Scope {
         readonly property bool contentShown: surf.uiVisible && !surf.graceActive
         readonly property bool liquidCover: VisualizerState.followMusic && DynamicTheme.coverPath !== "" && WallpaperState.lockPath === ""
         readonly property bool liquidReady: lockLiquidLoader.item ? lockLiquidLoader.item.ready : false
+
+        Component.onCompleted: {
+          if (LockState.locked) {
+            surf.graceActive = true
+            surf.uiVisible = true
+            surf.menuOpen = false
+            PowerState.forceClose()
+            passwordBox.text = ""
+            lockContext.currentText = ""
+            graceTimer.restart()
+            idleTimer.stop()
+          }
+        }
 
         function wake() {
           if (surf.graceActive)

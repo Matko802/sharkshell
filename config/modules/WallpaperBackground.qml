@@ -1,5 +1,6 @@
 import QtQuick
 import QtMultimedia
+import qs.components
 import qs.utils
 
 Item {
@@ -50,13 +51,13 @@ Item {
     slotA.syncPlayback()
     slotB.syncPlayback()
   }
-  onFilePathChanged: bg.show(bg.filePath)
-  Component.onCompleted: bg.show(bg.filePath)
+  MediaKindProbe {
+    id: mediaProbe
+    path: bg.filePath
+    onResolved: function(path, kind) { bg.showResolved(path, kind) }
+  }
 
-  function show(path) {
-    if (!path || path === "")
-      return
-    const kind = Util.mediaKind(path)
+  function showResolved(path, kind) {
     const front = bg.frontIsA ? slotA : slotB
     if (front.filePath === path && front.kind === kind && front.ready)
       return
@@ -262,7 +263,12 @@ Item {
       fillMode: Image.Stretch
       asynchronous: true
       cache: false
-      sourceSize: Qt.size(Math.max(1, Math.round(bg.width || 1920)), Math.max(1, Math.round(bg.height || 1080)))
+      sourceSize: {
+        const w = Math.max(1, bg.width || 1920)
+        const h = Math.max(1, bg.height || 1080)
+        const scale = Math.min(1, 1920 / w, 1080 / h)
+        return Qt.size(Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)))
+      }
       onStatusChanged: {
         if (!visible)
           return

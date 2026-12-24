@@ -10,7 +10,7 @@ Singleton {
     "m2ts", "mts", "ts", "3gp", "3g2", "flv", "wmv", "asf", "vob", "divx",
     "f4v", "rm", "rmvb", "mxf", "m2v", "m1v", "apng"
   ]
-  readonly property var animatedExtensions: ["gif", "webp"]
+  readonly property var animatedExtensions: ["gif"]
 
   function extensionOf(path) {
     const match = /\.([^.\/]+)$/.exec(String(path))
