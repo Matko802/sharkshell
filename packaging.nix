@@ -64,6 +64,7 @@ let
         --set LIBVA_MESSAGING_LEVEL 1 \
         --set MALLOC_ARENA_MAX 2 \
         --set MALLOC_CONF "narenas:2,tcache_max:4096,dirty_decay_ms:0,muzzy_decay_ms:0" \
+        --set QSG_RHI_BACKEND vulkan \
         --set QSG_NO_DEPTH_BUFFER 1 \
         --set QSG_NO_STENCIL_BUFFER 1 \
         --prefix PATH : "${lib.makeBinPath [ pkgs.imagemagick pkgs.ffmpeg-headless pkgs.networkmanager pkgs.cliphist pkgs.coreutils pkgs.gnugrep pkgs.grim pkgs.xdg-utils pkgs.xclip pkgs.iproute2 pkgs.openrgb-with-all-plugins sharkshelld ]}" \
