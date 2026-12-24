@@ -464,13 +464,8 @@ Item {
                 id: swipeRow
                 spacing: 0
 
-                Loader {
-                  property int pageIndex: 0
-                  width: pageFlick.width
-                  height: item ? item.implicitHeight : 0
-                  active: pageIndex === root.activeTab
-                    || (pageFlick.contentX < (pageIndex + 1) * pageFlick.width
-                        && pageFlick.contentX + pageFlick.width > pageIndex * pageFlick.width)
+                PageSlot {
+                  pageIndex: 0
                   sourceComponent: Component {
                     Page {
                       width: pageFlick.width
@@ -612,13 +607,8 @@ Item {
                   }
                 }
 
-                Loader {
-                  property int pageIndex: 1
-                  width: pageFlick.width
-                  height: item ? item.implicitHeight : 0
-                  active: pageIndex === root.activeTab
-                    || (pageFlick.contentX < (pageIndex + 1) * pageFlick.width
-                        && pageFlick.contentX + pageFlick.width > pageIndex * pageFlick.width)
+                PageSlot {
+                  pageIndex: 1
                   sourceComponent: Component {
                     Page {
                       width: pageFlick.width
@@ -691,13 +681,8 @@ Item {
                   }
                 }
 
-                Loader {
-                  property int pageIndex: 2
-                  width: pageFlick.width
-                  height: item ? item.implicitHeight : 0
-                  active: pageIndex === root.activeTab
-                    || (pageFlick.contentX < (pageIndex + 1) * pageFlick.width
-                        && pageFlick.contentX + pageFlick.width > pageIndex * pageFlick.width)
+                PageSlot {
+                  pageIndex: 2
                   sourceComponent: Component {
                     Page {
                       width: pageFlick.width
@@ -881,13 +866,8 @@ Item {
                   }
                 }
 
-                Loader {
-                  property int pageIndex: 3
-                  width: pageFlick.width
-                  height: item ? item.implicitHeight : 0
-                  active: pageIndex === root.activeTab
-                    || (pageFlick.contentX < (pageIndex + 1) * pageFlick.width
-                        && pageFlick.contentX + pageFlick.width > pageIndex * pageFlick.width)
+                PageSlot {
+                  pageIndex: 3
                   sourceComponent: Component {
                     Page {
                       width: pageFlick.width
@@ -1026,13 +1006,8 @@ Item {
                   }
                 }
 
-                Loader {
-                  property int pageIndex: 4
-                  width: pageFlick.width
-                  height: item ? item.implicitHeight : 0
-                  active: pageIndex === root.activeTab
-                    || (pageFlick.contentX < (pageIndex + 1) * pageFlick.width
-                        && pageFlick.contentX + pageFlick.width > pageIndex * pageFlick.width)
+                PageSlot {
+                  pageIndex: 4
                   sourceComponent: Component {
                     Page {
                       width: pageFlick.width
@@ -1139,13 +1114,8 @@ Item {
                   }
                 }
 
-                Loader {
-                  property int pageIndex: 5
-                  width: pageFlick.width
-                  height: item ? item.implicitHeight : 0
-                  active: pageIndex === root.activeTab
-                    || (pageFlick.contentX < (pageIndex + 1) * pageFlick.width
-                        && pageFlick.contentX + pageFlick.width > pageIndex * pageFlick.width)
+                PageSlot {
+                  pageIndex: 5
                   sourceComponent: Component {
                     Page {
                       width: pageFlick.width
@@ -1401,13 +1371,8 @@ Item {
                   }
                 }
 
-                Loader {
-                  property int pageIndex: 6
-                  width: pageFlick.width
-                  height: item ? item.implicitHeight : 0
-                  active: pageIndex === root.activeTab
-                    || (pageFlick.contentX < (pageIndex + 1) * pageFlick.width
-                        && pageFlick.contentX + pageFlick.width > pageIndex * pageFlick.width)
+                PageSlot {
+                  pageIndex: 6
                   sourceComponent: Component {
                     Page {
                       width: pageFlick.width
@@ -1617,6 +1582,25 @@ Item {
         anchors.top: parent.top
         spacing: 0
       }
+    }
+  }
+
+  component PageSlot: Item {
+    id: slot
+
+    property int pageIndex: 0
+    property alias sourceComponent: pageLoader.sourceComponent
+
+    width: pageFlick.width
+    height: pageLoader.item ? pageLoader.item.height : pageFlick.height
+
+    Loader {
+      id: pageLoader
+      width: pageFlick.width
+      height: item ? item.implicitHeight : 0
+      active: slot.pageIndex === root.activeTab
+        || (pageFlick.contentX < (slot.pageIndex + 1) * pageFlick.width
+            && pageFlick.contentX + pageFlick.width > slot.pageIndex * pageFlick.width)
     }
   }
 
