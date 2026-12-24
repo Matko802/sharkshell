@@ -9,6 +9,10 @@ Scope {
   property bool enabled: false
   property bool available: false
 
+  function sync() {
+    Daemon.send({ op: "rgb.sync" })
+  }
+
   function setEnabled(v) {
     v = !!v
     if (root.enabled === v)
@@ -17,8 +21,14 @@ Scope {
     Daemon.send({ op: "rgb.setEnabled", enabled: v })
   }
 
+  Component.onCompleted: root.sync()
+
   Connections {
     target: Daemon
+    function onConnectedChanged() {
+      if (Daemon.connected)
+        root.sync()
+    }
     function onMessage(msg) {
       if (!msg || msg.type !== "rgb")
         return

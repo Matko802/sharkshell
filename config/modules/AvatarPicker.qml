@@ -82,7 +82,7 @@ Scope {
     if (root.entryArray.length > 0 && root._cachedDir === root.currentDir) {
       root.opened = true
       root.entered = true
-      listView.forceActiveFocus()
+      root.focusList()
       return
     }
     if (listProc.running) {
@@ -142,8 +142,13 @@ Scope {
       root.selIdx = Math.max(0, root.results.length - 1)
   }
   onSelIdxChanged: {
-    if (listView && root.results.length > 0)
-      listView.positionViewAtIndex(Math.max(0, root.selIdx - 2), ListView.Beginning)
+    if (viewLoader.item && viewLoader.item.listViewItem && root.results.length > 0)
+      viewLoader.item.listViewItem.positionViewAtIndex(Math.max(0, root.selIdx - 2), ListView.Beginning)
+  }
+
+  function focusList() {
+    if (viewLoader.item)
+      viewLoader.item.focusList()
   }
 
   function move(step) {
@@ -231,12 +236,22 @@ Scope {
       root.opened = true
       root.entered = true
     }
-    listView.forceActiveFocus()
+    root.focusList()
   }
 
-  PanelWindow {
-    visible: root.opened || root.closePending
-    anchors.top: true
+  Loader {
+    id: viewLoader
+    active: root.opened || root.closePending
+    onLoaded: if (item && root.opened) item.focusList()
+    sourceComponent: Component {
+      PanelWindow {
+        id: window
+        property alias listViewItem: listView
+        property bool appearReady: false
+        function focusList() { listView.forceActiveFocus() }
+        Component.onCompleted: Qt.callLater(function() { window.appearReady = true })
+        visible: root.opened || root.closePending
+        anchors.top: true
     anchors.bottom: true
     anchors.left: true
     anchors.right: true
@@ -264,7 +279,7 @@ Scope {
       anchors.left: parent.left
       anchors.top: parent.top
       anchors.topMargin: 80
-      anchors.leftMargin: root.opened ? 20 : -width
+      anchors.leftMargin: root.opened && window.appearReady ? 20 : -width
       width: Pixel.snap(400, Window.window ? Window.window.devicePixelRatio : 1)
       height: Pixel.snap(listViewCol.implicitHeight + 16, Window.window ? Window.window.devicePixelRatio : 1)
       color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
@@ -480,6 +495,8 @@ Scope {
           font.pixelSize: 10
           elide: Text.ElideRight
         }
+      }
+    }
       }
     }
   }

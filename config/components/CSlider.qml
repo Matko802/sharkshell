@@ -32,7 +32,10 @@ Item {
 
   property real visual: root.shown
 
-  onShownChanged: if (!root.dragging) root.pulse()
+  property bool ready: false
+  onShownChanged: if (root.ready && !root.dragging) root.pulse()
+
+  Component.onCompleted: Qt.callLater(function() { root.ready = true })
 
   onValueChanged: {
     if (root.held && Math.abs(root.clamped - root.heldValue) <= 0.01)

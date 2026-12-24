@@ -2746,6 +2746,14 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             changed = true;
                         }
                     }
+                    "rgb.sync" | "rgb.get" => {
+                        ctx.publish(state.rgb_snapshot());
+                        if !state.rgb_available && !rgb_detecting {
+                            state.rgb_next_detect = Instant::now() + Duration::from_secs(5);
+                            spawn_rgb_detect(rgb_tx.clone());
+                            rgb_detecting = true;
+                        }
+                    }
                     "rgb.detect" => {
                         if !rgb_detecting {
                             state.rgb_next_detect = Instant::now() + Duration::from_secs(5);

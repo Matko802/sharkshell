@@ -464,386 +464,147 @@ Item {
                 id: swipeRow
                 spacing: 0
 
-                Page {
+                Loader {
+                  property int pageIndex: 0
                   width: pageFlick.width
-                  viewHeight: pageFlick.height
+                  height: item ? item.implicitHeight : 0
+                  active: pageIndex === root.activeTab
+                    || (pageFlick.contentX < (pageIndex + 1) * pageFlick.width
+                        && pageFlick.contentX + pageFlick.width > pageIndex * pageFlick.width)
+                  sourceComponent: Component {
+                    Page {
+                      width: pageFlick.width
+                      viewHeight: pageFlick.height
 
-                  SectionTitle { text: "Appearance" }
+                      SectionTitle { text: "Appearance" }
 
-                  Group {
-                    ActionRow {
-                      icon: "wallpaper"
-                      label: "Wallpaper"
-                      subtitle: "Set the desktop background"
-                      active: root.selIdx === 0
-                      onActivated: root.activate(0)
-                    }
-
-                    Divider {}
-
-                    ValueRow {
-                      icon: "apps"
-                      label: "Icon theme"
-                      valueText: IconThemeState.currentLabel
-                      active: root.selIdx === 1
-                      onActivated: root.activate(1)
-                    }
-
-                    ColumnLayout {
-                      Layout.fillWidth: true
-                      Layout.leftMargin: 60
-                      Layout.rightMargin: 14
-                      Layout.bottomMargin: 10
-                      visible: root.iconThemeExpanded
-                      spacing: 2
-
-                      Repeater {
-                        model: IconThemeState.themes
-                        delegate: OptionRow {
-                          required property var modelData
-                          label: modelData.name
-                          selected: modelData.id === IconThemeState.current
-                          onActivated: {
-                            IconThemeState.setTheme(modelData.id)
-                            root.iconThemeExpanded = false
-                          }
+                      Group {
+                        ActionRow {
+                          icon: "wallpaper"
+                          label: "Wallpaper"
+                          subtitle: "Set the desktop background"
+                          active: root.selIdx === 0
+                          onActivated: root.activate(0)
                         }
-                      }
 
-                      NativeText {
-                        Layout.fillWidth: true
-                        Layout.topMargin: 4
-                        Layout.bottomMargin: 4
-                        visible: IconThemeState.themes.length === 0
-                        text: "No icon themes found"
-                        color: M3.surfaceVariantOn
-                        font.family: root.fontFamily
-                        font.pixelSize: 10
-                      }
-                    }
+                        Divider {}
 
-                    Divider {}
-
-                    ValueRow {
-                      icon: "player-pause"
-                      label: "Pause wallpaper"
-                      valueText: WallpaperState.pauseModeLabel()
-                      active: root.selIdx === 2
-                      onActivated: root.activate(2)
-                    }
-
-                    Divider {}
-
-                    SwitchRow {
-                      icon: DynamicTheme.darkMode ? "dark-mode" : "light-mode"
-                      label: "Dark mode"
-                      subtitle: DynamicTheme.darkMode ? "Dark colors are active" : "Light colors are active"
-                      checked: DynamicTheme.darkMode
-                      onToggled: v => DynamicTheme.setDarkMode(v)
-                    }
-
-                    Divider {}
-
-                    SwitchRow {
-                      icon: "brightness"
-                      label: "Static colors"
-                      subtitle: StaticRgbState.available
-                        ? "Override RGB with wallpaper colors"
-                        : "OpenRGB server not detected"
-                      checked: StaticRgbState.enabled
-                      active: root.selIdx === 3
-                      onToggled: v => {
-                        root.selIdx = 3
-                        StaticRgbState.setEnabled(v)
-                      }
-                    }
-                  }
-
-                  SectionTitle { text: "Effects" }
-
-                  Group {
-                    SliderRow {
-                      icon: "opacity"
-                      label: "Blur"
-                      value: BlurState.radius / BlurState.max
-                      text: String(Math.round(BlurState.radius))
-                      onUserSet: v => BlurState.setRadius(v * BlurState.max)
-                      onReset: BlurState.reset()
-                    }
-
-                    Divider {}
-
-                    SliderRow {
-                      icon: "rounded-corner"
-                      label: "Corners"
-                      value: CornerState.radius / CornerState.max
-                      text: String(Math.round(CornerState.radius))
-                      onUserSet: v => CornerState.setRadius(v * CornerState.max)
-                      onReset: CornerState.reset()
-                    }
-
-                    Divider {}
-
-                    SliderRow {
-                      icon: "layers"
-                      label: "Transparency"
-                      value: TransparencyState.amount / TransparencyState.amountMax
-                      text: Math.round(TransparencyState.amount * 100) + "%"
-                      onUserSet: v => {
-                        const a = v * TransparencyState.amountMax
-                        TransparencyState.setAmount(a)
-                        TransparencyState.setTransparent(a > 0)
-                      }
-                      onReset: {
-                        TransparencyState.resetAmount()
-                        TransparencyState.setTransparent(true)
-                      }
-                    }
-                  }
-                }
-
-                Page {
-                  width: pageFlick.width
-                  viewHeight: pageFlick.height
-
-                  SectionTitle { text: "Output" }
-
-                  Group {
-                    Repeater {
-                      model: root.sinks
-                      delegate: ChoiceRow {
-                        required property var modelData
-                        required property int index
-                        readonly property int modelIndex: root.sources.length + 2 + index
-                        icon: "audio-volume-high"
-                        label: modelData.desc
-                        subtitle: "Audio output"
-                        selected: root.isDefaultSink(modelData.id)
-                        active: root.selIdx === modelIndex
-                        onActivated: root.activate(modelIndex)
-                      }
-                    }
-
-                    NativeText {
-                      Layout.fillWidth: true
-                      Layout.leftMargin: 16
-                      Layout.rightMargin: 16
-                      Layout.topMargin: 14
-                      Layout.bottomMargin: 14
-                      visible: root.sinks.length === 0
-                      text: "No output devices found"
-                      color: M3.surfaceVariantOn
-                      font.family: root.fontFamily
-                      font.pixelSize: 11
-                    }
-                  }
-
-                  SectionTitle { text: "Input" }
-
-                  Group {
-                    Repeater {
-                      model: root.sources
-                      delegate: ChoiceRow {
-                        required property var modelData
-                        required property int index
-                        readonly property int modelIndex: 1 + index
-                        icon: "mic"
-                        label: modelData.desc
-                        subtitle: "Audio input"
-                        selected: root.isDefaultSource(modelData.id)
-                        active: root.selIdx === modelIndex
-                        onActivated: root.activate(modelIndex)
-                      }
-                    }
-
-                    NativeText {
-                      Layout.fillWidth: true
-                      Layout.leftMargin: 16
-                      Layout.rightMargin: 16
-                      Layout.topMargin: 14
-                      Layout.bottomMargin: 14
-                      visible: root.sources.length === 0
-                      text: "No input devices found"
-                      color: M3.surfaceVariantOn
-                      font.family: root.fontFamily
-                      font.pixelSize: 11
-                    }
-                  }
-                }
-
-                Page {
-                  width: pageFlick.width
-                  viewHeight: pageFlick.height
-
-                  SectionTitle { text: "Profile" }
-
-                  Group {
-                    Item {
-                      Layout.fillWidth: true
-                      Layout.preferredHeight: 82
-
-                      RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 14
-                        anchors.rightMargin: 14
-                        spacing: 14
-
-                        Rectangle {
-                          Layout.preferredWidth: 50
-                          Layout.preferredHeight: 50
-                          radius: M3.shapeFull
-                          clip: true
-                          color: M3.surfaceContainerHighest
-                          border.color: M3.outlineVariant
-                          border.width: 1 / root.dpr
-
-                          Image {
-                            anchors.fill: parent
-                            source: AvatarState.path !== "" ? Util.fileUrl(AvatarState.path) : ""
-                            fillMode: Image.PreserveAspectCrop
-                            asynchronous: true
-                            cache: false
-                            smooth: true
-                          }
-
-                          NativeText {
-                            anchors.centerIn: parent
-                            visible: AvatarState.path === ""
-                            text: "?"
-                            color: M3.surfaceVariantOn
-                            font.family: root.fontFamily
-                            font.pixelSize: 20
-                          }
+                        ValueRow {
+                          icon: "apps"
+                          label: "Icon theme"
+                          valueText: IconThemeState.currentLabel
+                          active: root.selIdx === 1
+                          onActivated: root.activate(1)
                         }
 
                         ColumnLayout {
                           Layout.fillWidth: true
-                          spacing: 1
+                          Layout.leftMargin: 60
+                          Layout.rightMargin: 14
+                          Layout.bottomMargin: 10
+                          visible: root.iconThemeExpanded
+                          spacing: 2
 
-                          NativeText {
-                            Layout.fillWidth: true
-                            text: AvatarState.path !== "" ? AvatarState.path.split("/").pop() : "No profile picture"
-                            color: M3.surfaceOn
-                            font.family: root.fontFamily
-                            font.pixelSize: 13
-                            font.weight: Font.DemiBold
-                            elide: Text.ElideMiddle
+                          Repeater {
+                            model: IconThemeState.themes
+                            delegate: OptionRow {
+                              required property var modelData
+                              label: modelData.name
+                              selected: modelData.id === IconThemeState.current
+                              onActivated: {
+                                IconThemeState.setTheme(modelData.id)
+                                root.iconThemeExpanded = false
+                              }
+                            }
                           }
 
                           NativeText {
                             Layout.fillWidth: true
-                            text: AvatarState.path !== "" ? "Custom avatar" : "Add a picture for your account"
+                            Layout.topMargin: 4
+                            Layout.bottomMargin: 4
+                            visible: IconThemeState.themes.length === 0
+                            text: "No icon themes found"
                             color: M3.surfaceVariantOn
                             font.family: root.fontFamily
-                            font.pixelSize: 11
-                            elide: Text.ElideRight
+                            font.pixelSize: 10
                           }
                         }
 
-                        Rectangle {
-                          Layout.preferredWidth: 70
-                          Layout.preferredHeight: 30
-                          radius: M3.shapeFull
-                          color: chooseMa.containsMouse ? M3.primary : "transparent"
-                          border.color: M3.outlineVariant
-                          border.width: 1 / root.dpr
-                          Behavior on color { CAnim {} }
+                        Divider {}
 
-                          NativeText {
-                            anchors.centerIn: parent
-                            text: "Choose"
-                            color: chooseMa.containsMouse ? M3.primaryOn : M3.surfaceOn
-                            font.family: root.fontFamily
-                            font.pixelSize: 10
-                            font.weight: Font.DemiBold
-                          }
+                        ValueRow {
+                          icon: "player-pause"
+                          label: "Pause wallpaper"
+                          valueText: WallpaperState.pauseModeLabel()
+                          active: root.selIdx === 2
+                          onActivated: root.activate(2)
+                        }
 
-                          MouseArea {
-                            id: chooseMa
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.choose("avatar")
+                        Divider {}
+
+                        SwitchRow {
+                          icon: DynamicTheme.darkMode ? "dark-mode" : "light-mode"
+                          label: "Dark mode"
+                          subtitle: DynamicTheme.darkMode ? "Dark colors are active" : "Light colors are active"
+                          checked: DynamicTheme.darkMode
+                          onToggled: v => DynamicTheme.setDarkMode(v)
+                        }
+
+                        Divider {}
+
+                        SwitchRow {
+                          icon: "brightness"
+                          label: "Static colors"
+                          subtitle: StaticRgbState.available
+                            ? "Override RGB with wallpaper colors"
+                            : "OpenRGB server not detected"
+                          checked: StaticRgbState.enabled
+                          active: root.selIdx === 3
+                          onToggled: v => {
+                            root.selIdx = 3
+                            StaticRgbState.setEnabled(v)
                           }
                         }
                       }
-                    }
 
-                    Divider {}
+                      SectionTitle { text: "Effects" }
 
-                    Item {
-                      Layout.fillWidth: true
-                      Layout.preferredHeight: 62
-
-                      RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 14
-                        anchors.rightMargin: 14
-                        spacing: 14
-
-                        Rectangle {
-                          Layout.preferredWidth: 34
-                          Layout.preferredHeight: 34
-                          radius: M3.shapeFull
-                          color: M3.surfaceContainerHighest
-
-                          QIcon {
-                            x: (parent.width - width) / 2
-                            y: (parent.height - height) / 2
-                            name: "camera-photo"
-                            size: 18
-                            color: M3.surfaceVariantOn
-                          }
+                      Group {
+                        SliderRow {
+                          icon: "opacity"
+                          label: "Blur"
+                          value: BlurState.radius / BlurState.max
+                          text: String(Math.round(BlurState.radius))
+                          onUserSet: v => BlurState.setRadius(v * BlurState.max)
+                          onReset: BlurState.reset()
                         }
 
-                        ColumnLayout {
-                          Layout.fillWidth: true
-                          spacing: 1
+                        Divider {}
 
-                          NativeText {
-                            Layout.fillWidth: true
-                            text: "Avatar file"
-                            color: M3.surfaceOn
-                            font.family: root.fontFamily
-                            font.pixelSize: 12
-                            font.weight: Font.DemiBold
-                          }
-
-                          NativeText {
-                            Layout.fillWidth: true
-                            text: AvatarState.path !== "" ? AvatarState.path : "No file selected"
-                            color: M3.surfaceVariantOn
-                            font.family: root.fontFamily
-                            font.pixelSize: 10
-                            elide: Text.ElideMiddle
-                          }
+                        SliderRow {
+                          icon: "rounded-corner"
+                          label: "Corners"
+                          value: CornerState.radius / CornerState.max
+                          text: String(Math.round(CornerState.radius))
+                          onUserSet: v => CornerState.setRadius(v * CornerState.max)
+                          onReset: CornerState.reset()
                         }
 
-                        Rectangle {
-                          Layout.preferredWidth: 66
-                          Layout.preferredHeight: 28
-                          visible: AvatarState.path !== ""
-                          radius: M3.shapeFull
-                          color: clearMa.containsMouse ? M3.primary : "transparent"
-                          border.color: M3.outlineVariant
-                          border.width: 1 / root.dpr
-                          Behavior on color { CAnim {} }
+                        Divider {}
 
-                          NativeText {
-                            anchors.centerIn: parent
-                            text: "Remove"
-                            color: clearMa.containsMouse ? M3.primaryOn : M3.surfaceVariantOn
-                            font.family: root.fontFamily
-                            font.pixelSize: 10
-                            font.weight: Font.DemiBold
+                        SliderRow {
+                          icon: "layers"
+                          label: "Transparency"
+                          value: TransparencyState.amount / TransparencyState.amountMax
+                          text: Math.round(TransparencyState.amount * 100) + "%"
+                          onUserSet: v => {
+                            const a = v * TransparencyState.amountMax
+                            TransparencyState.setAmount(a)
+                            TransparencyState.setTransparent(a > 0)
                           }
-
-                          MouseArea {
-                            id: clearMa
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: AvatarState.clear()
+                          onReset: {
+                            TransparencyState.resetAmount()
+                            TransparencyState.setTransparent(true)
                           }
                         }
                       }
@@ -851,271 +612,196 @@ Item {
                   }
                 }
 
-                Page {
+                Loader {
+                  property int pageIndex: 1
                   width: pageFlick.width
-                  viewHeight: pageFlick.height
+                  height: item ? item.implicitHeight : 0
+                  active: pageIndex === root.activeTab
+                    || (pageFlick.contentX < (pageIndex + 1) * pageFlick.width
+                        && pageFlick.contentX + pageFlick.width > pageIndex * pageFlick.width)
+                  sourceComponent: Component {
+                    Page {
+                      width: pageFlick.width
+                      viewHeight: pageFlick.height
 
-                  Item {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 220
-                    visible: !VisualizerState.visualizerAvailable
+                      SectionTitle { text: "Output" }
 
-                    ColumnLayout {
-                      anchors.centerIn: parent
-                      spacing: 10
+                      Group {
+                        Repeater {
+                          model: root.sinks
+                          delegate: ChoiceRow {
+                            required property var modelData
+                            required property int index
+                            readonly property int modelIndex: root.sources.length + 2 + index
+                            icon: "audio-volume-high"
+                            label: modelData.desc
+                            subtitle: "Audio output"
+                            selected: root.isDefaultSink(modelData.id)
+                            active: root.selIdx === modelIndex
+                            onActivated: root.activate(modelIndex)
+                          }
+                        }
 
-                      Rectangle {
-                        Layout.preferredWidth: 54
-                        Layout.preferredHeight: 54
-                        Layout.alignment: Qt.AlignHCenter
-                        radius: M3.shapeFull
-                        color: M3.surfaceContainerHighest
-
-                        QIcon {
-                          x: (parent.width - width) / 2
-                          y: (parent.height - height) / 2
-                          name: "error"
-                          size: 26
+                        NativeText {
+                          Layout.fillWidth: true
+                          Layout.leftMargin: 16
+                          Layout.rightMargin: 16
+                          Layout.topMargin: 14
+                          Layout.bottomMargin: 14
+                          visible: root.sinks.length === 0
+                          text: "No output devices found"
                           color: M3.surfaceVariantOn
+                          font.family: root.fontFamily
+                          font.pixelSize: 11
                         }
                       }
 
-                      NativeText {
-                        Layout.alignment: Qt.AlignHCenter
-                        text: "Install sharkvis or cava to use this feature"
-                        color: M3.surfaceVariantOn
-                        font.family: root.fontFamily
-                        font.pixelSize: 12
-                      }
-                    }
-                  }
+                      SectionTitle { text: "Input" }
 
-                  SectionTitle {
-                    visible: VisualizerState.visualizerAvailable
-                    text: "VISUALIZER"
-                  }
+                      Group {
+                        Repeater {
+                          model: root.sources
+                          delegate: ChoiceRow {
+                            required property var modelData
+                            required property int index
+                            readonly property int modelIndex: 1 + index
+                            icon: "mic"
+                            label: modelData.desc
+                            subtitle: "Audio input"
+                            selected: root.isDefaultSource(modelData.id)
+                            active: root.selIdx === modelIndex
+                            onActivated: root.activate(modelIndex)
+                          }
+                        }
 
-                  Group {
-                    visible: VisualizerState.visualizerAvailable
-
-                    ValueRow {
-                      icon: "equalizer"
-                      label: "Mode"
-                      valueText: VisualizerState.modeLabel()
-                      active: root.selIdx === 0
-                      onActivated: root.activate(0)
-                    }
-
-                    Divider {}
-
-                    ValueRow {
-                      icon: "tune"
-                      label: "Bars"
-                      valueText: String(VisualizerState.bars)
-                      active: root.selIdx === 1
-                      onActivated: root.activate(1)
-                    }
-
-                    Divider {}
-
-                    SwitchRow {
-                      icon: "music"
-                      label: "Show in top bar"
-                      subtitle: "Audio bars in the bar"
-                      checked: VisualizerState.topbar
-                      active: root.selIdx === 2
-                      onToggled: v => {
-                        root.selIdx = 2
-                        VisualizerState.setTopbar(v)
-                      }
-                    }
-
-                    Divider {}
-
-                    ValueRow {
-                      icon: "bar-chart"
-                      label: "Bar thickness"
-                      valueText: VisualizerState.thickness + "px"
-                      active: root.selIdx === 3
-                      onActivated: root.activate(3)
-                    }
-
-                    Divider {}
-
-                    ValueRow {
-                      icon: "tune"
-                      label: "Frame rate"
-                      valueText: VisualizerState.fpsLabel()
-                      active: root.selIdx === 4
-                      onActivated: root.activate(4)
-                    }
-
-                    Divider {}
-
-                    ValueRow {
-                      icon: "waves"
-                      label: "Wave stabilizer"
-                      valueText: VisualizerState.waveSmoothLabel()
-                      active: root.selIdx === 5
-                      onActivated: root.activate(5)
-                    }
-
-                    Divider {}
-
-                    ValueRow {
-                      icon: "graphic-eq"
-                      label: "Width"
-                      valueText: VisualizerState.widthLabel()
-                      active: root.selIdx === 6
-                      onActivated: root.activate(6)
-                    }
-
-                    Divider {}
-
-                    SwitchRow {
-                      icon: "music"
-                      label: "Follow music"
-                      subtitle: "Use album cover colors for the shell and RGB, and the cover as a Liquid wallpaper"
-                      checked: VisualizerState.followMusic
-                      active: root.selIdx === 7
-                      onToggled: v => {
-                        root.selIdx = 7
-                        VisualizerState.setFollowMusic(v)
+                        NativeText {
+                          Layout.fillWidth: true
+                          Layout.leftMargin: 16
+                          Layout.rightMargin: 16
+                          Layout.topMargin: 14
+                          Layout.bottomMargin: 14
+                          visible: root.sources.length === 0
+                          text: "No input devices found"
+                          color: M3.surfaceVariantOn
+                          font.family: root.fontFamily
+                          font.pixelSize: 11
+                        }
                       }
                     }
                   }
                 }
 
-                Page {
+                Loader {
+                  property int pageIndex: 2
                   width: pageFlick.width
-                  viewHeight: pageFlick.height
+                  height: item ? item.implicitHeight : 0
+                  active: pageIndex === root.activeTab
+                    || (pageFlick.contentX < (pageIndex + 1) * pageFlick.width
+                        && pageFlick.contentX + pageFlick.width > pageIndex * pageFlick.width)
+                  sourceComponent: Component {
+                    Page {
+                      width: pageFlick.width
+                      viewHeight: pageFlick.height
 
-                  SectionTitle { text: "Performance" }
+                      SectionTitle { text: "Profile" }
 
-                  Group {
-                    Repeater {
-                      model: PerfMode.modes
-                      delegate: ChoiceRow {
-                        required property var modelData
-                        required property int index
-                        readonly property bool available: modelData !== "performance" || PerfMode.hasPerformance
-                        icon: PerfMode.modeIcons[index]
-                        label: PerfMode.modeNames[index]
-                        subtitle: index === 0 && !PerfMode.hasPerformance ? "Not available on this system" : ""
-                        selected: PerfMode.mode === modelData
-                        dimmed: !available
-                        onActivated: {
-                          if (available)
-                            PerfMode.setMode(modelData)
+                      Group {
+                        Item {
+                          Layout.fillWidth: true
+                          Layout.preferredHeight: 82
+
+                          RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 14
+                            anchors.rightMargin: 14
+                            spacing: 14
+
+                            Rectangle {
+                              Layout.preferredWidth: 50
+                              Layout.preferredHeight: 50
+                              radius: M3.shapeFull
+                              clip: true
+                              color: M3.surfaceContainerHighest
+                              border.color: M3.outlineVariant
+                              border.width: 1 / root.dpr
+
+                              Image {
+                                anchors.fill: parent
+                                source: AvatarState.path !== "" ? Util.fileUrl(AvatarState.path) : ""
+                                fillMode: Image.PreserveAspectCrop
+                                asynchronous: true
+                                cache: false
+                                smooth: true
+                              }
+
+                              NativeText {
+                                anchors.centerIn: parent
+                                visible: AvatarState.path === ""
+                                text: "?"
+                                color: M3.surfaceVariantOn
+                                font.family: root.fontFamily
+                                font.pixelSize: 20
+                              }
+                            }
+
+                            ColumnLayout {
+                              Layout.fillWidth: true
+                              spacing: 1
+
+                              NativeText {
+                                Layout.fillWidth: true
+                                text: AvatarState.path !== "" ? AvatarState.path.split("/").pop() : "No profile picture"
+                                color: M3.surfaceOn
+                                font.family: root.fontFamily
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideMiddle
+                              }
+
+                              NativeText {
+                                Layout.fillWidth: true
+                                text: AvatarState.path !== "" ? "Custom avatar" : "Add a picture for your account"
+                                color: M3.surfaceVariantOn
+                                font.family: root.fontFamily
+                                font.pixelSize: 11
+                                elide: Text.ElideRight
+                              }
+                            }
+
+                            Rectangle {
+                              Layout.preferredWidth: 70
+                              Layout.preferredHeight: 30
+                              radius: M3.shapeFull
+                              color: chooseMa.containsMouse ? M3.primary : "transparent"
+                              border.color: M3.outlineVariant
+                              border.width: 1 / root.dpr
+                              Behavior on color { CAnim {} }
+
+                              NativeText {
+                                anchors.centerIn: parent
+                                text: "Choose"
+                                color: chooseMa.containsMouse ? M3.primaryOn : M3.surfaceOn
+                                font.family: root.fontFamily
+                                font.pixelSize: 10
+                                font.weight: Font.DemiBold
+                              }
+
+                              MouseArea {
+                                id: chooseMa
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.choose("avatar")
+                              }
+                            }
+                          }
                         }
-                      }
-                    }
-                  }
 
-                  Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 42
-                    visible: PerfMode.degraded
-                    radius: M3.shapeMedium
-                    color: M3.error
-
-                    RowLayout {
-                      anchors.fill: parent
-                      anchors.leftMargin: 14
-                      anchors.rightMargin: 14
-                      spacing: 10
-
-                      QIcon {
-                        name: "error"
-                        size: 18
-                        color: M3.errorOn
-                      }
-
-                      NativeText {
-                        Layout.fillWidth: true
-                        text: "System reports degraded performance"
-                        color: M3.errorOn
-                        font.family: root.fontFamily
-                        font.pixelSize: 11
-                        elide: Text.ElideRight
-                      }
-                    }
-                  }
-
-                  SectionTitle { text: "Screen Behavior" }
-
-                  Group {
-                    SliderRow {
-                      icon: "lock"
-                      label: "Lock"
-                      value: IdleManager.lockTimeout / 1800
-                      text: root.fmtDur(IdleManager.lockTimeout)
-                      onUserSet: v => IdleManager.setLockTimeout(v * 1800)
-                      onReset: IdleManager.setLockTimeout(IdleManager.lockDef)
-                    }
-
-                    Divider {}
-
-                    SliderRow {
-                      icon: "device-desktop"
-                      label: "Locked"
-                      value: IdleManager.lockedScreenOffDelay / 1800
-                      text: root.fmtDur(IdleManager.lockedScreenOffDelay)
-                      onUserSet: v => IdleManager.setLockedScreenOffDelay(v * 1800)
-                      onReset: IdleManager.setLockedScreenOffDelay(IdleManager.lockedScreenOffDef)
-                    }
-
-                    Divider {}
-
-                    SliderRow {
-                      icon: "device-desktop"
-                      label: "Monitor"
-                      value: IdleManager.screenOffDelay / 1800
-                      text: root.fmtDur(IdleManager.screenOffDelay)
-                      onUserSet: v => IdleManager.setScreenOffDelay(v * 1800)
-                      onReset: IdleManager.setScreenOffDelay(IdleManager.screenOffDef)
-                    }
-
-                    Divider {}
-
-                    SliderRow {
-                      icon: "suspend"
-                      label: "Sleep"
-                      value: IdleManager.suspendTimeout / 3600
-                      text: root.fmtDur(IdleManager.suspendTimeout)
-                      onUserSet: v => IdleManager.setSuspendTimeout(v * 3600)
-                      onReset: IdleManager.setSuspendTimeout(IdleManager.suspendDef)
-                    }
-                  }
-                }
-
-                Page {
-                  width: pageFlick.width
-                  viewHeight: pageFlick.height
-
-                  SectionTitle { text: "Default Applications" }
-
-                  Group {
-                    Repeater {
-                      model: root.appsItems
-                      delegate: ColumnLayout {
-                        required property var modelData
-                        required property int index
-                        readonly property string rowCat: modelData.cat
-                        readonly property int rowIdx: index
-
-                        Layout.fillWidth: true
-                        spacing: 0
+                        Divider {}
 
                         Item {
                           Layout.fillWidth: true
-                          Layout.preferredHeight: 64
-
-                          Rectangle {
-                            anchors.fill: parent
-                            color: appMa.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
-                            Behavior on color { CAnim {} }
-                          }
+                          Layout.preferredHeight: 62
 
                           RowLayout {
                             anchors.fill: parent
@@ -1132,7 +818,7 @@ Item {
                               QIcon {
                                 x: (parent.width - width) / 2
                                 y: (parent.height - height) / 2
-                                name: modelData.icon
+                                name: "camera-photo"
                                 size: 18
                                 color: M3.surfaceVariantOn
                               }
@@ -1144,7 +830,7 @@ Item {
 
                               NativeText {
                                 Layout.fillWidth: true
-                                text: modelData.label
+                                text: "Avatar file"
                                 color: M3.surfaceOn
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
@@ -1153,257 +839,640 @@ Item {
 
                               NativeText {
                                 Layout.fillWidth: true
-                                text: modelData.current
+                                text: AvatarState.path !== "" ? AvatarState.path : "No file selected"
                                 color: M3.surfaceVariantOn
                                 font.family: root.fontFamily
                                 font.pixelSize: 10
-                                elide: Text.ElideRight
+                                elide: Text.ElideMiddle
                               }
                             }
 
                             Rectangle {
-                              Layout.preferredWidth: 72
+                              Layout.preferredWidth: 66
                               Layout.preferredHeight: 28
+                              visible: AvatarState.path !== ""
                               radius: M3.shapeFull
-                              color: root.expandedApp === rowIdx || appMa.containsMouse ? M3.primary : "transparent"
+                              color: clearMa.containsMouse ? M3.primary : "transparent"
                               border.color: M3.outlineVariant
                               border.width: 1 / root.dpr
                               Behavior on color { CAnim {} }
 
                               NativeText {
                                 anchors.centerIn: parent
-                                text: root.expandedApp === rowIdx ? "Hide" : "Change"
-                                color: root.expandedApp === rowIdx || appMa.containsMouse ? M3.primaryOn : M3.surfaceOn
+                                text: "Remove"
+                                color: clearMa.containsMouse ? M3.primaryOn : M3.surfaceVariantOn
                                 font.family: root.fontFamily
                                 font.pixelSize: 10
                                 font.weight: Font.DemiBold
                               }
-                            }
-                          }
 
-                          MouseArea {
-                            id: appMa
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.toggleApp(rowIdx)
-                          }
-                        }
-
-                        ColumnLayout {
-                          Layout.fillWidth: true
-                          Layout.leftMargin: 64
-                          Layout.rightMargin: 14
-                          Layout.bottomMargin: 10
-                          visible: root.expandedApp === rowIdx
-                          spacing: 4
-                          onVisibleChanged: {
-                            if (visible) {
-                              root.appSearch = ""
-                              appSearchInput.text = ""
-                            }
-                          }
-
-                          OptionRow {
-                            Layout.topMargin: 4
-                            label: DefaultApps.resetLabel(rowCat)
-                            selected: DefaultApps.isDefault(rowCat)
-                            onActivated: root.resetApp(rowCat)
-                          }
-
-                          Rectangle {
-                            Layout.fillWidth: true
-                            Layout.topMargin: 4
-                            Layout.preferredHeight: 34
-                            radius: M3.shapeFull
-                            color: M3.surfaceContainerHigh
-                            border.color: appSearchInput.activeFocus ? M3.primary : M3.outlineVariant
-                            border.width: 1 / root.dpr
-
-                            QIcon {
-                              id: appSearchIcon
-                              anchors.left: parent.left
-                              anchors.leftMargin: 12
-                              anchors.verticalCenter: parent.verticalCenter
-                              name: "search"
-                              size: 15
-                              color: M3.surfaceVariantOn
-                            }
-
-                            NativeText {
-                              anchors.left: appSearchIcon.right
-                              anchors.leftMargin: 8
-                              anchors.right: parent.right
-                              anchors.rightMargin: 12
-                              anchors.verticalCenter: parent.verticalCenter
-                              text: "Search applications"
-                              visible: appSearchInput.text === ""
-                              color: M3.surfaceVariantOn
-                              font.family: root.fontFamily
-                              font.pixelSize: 11
-                            }
-
-                            TextInput {
-                              id: appSearchInput
-                              anchors.left: appSearchIcon.right
-                              anchors.leftMargin: 8
-                              anchors.right: parent.right
-                              anchors.rightMargin: 12
-                              anchors.verticalCenter: parent.verticalCenter
-                              color: M3.surfaceOn
-                              selectionColor: M3.primary
-                              selectedTextColor: M3.primaryOn
-                              font.family: root.fontFamily
-                              font.pixelSize: 11
-                              clip: true
-                              onTextChanged: root.appSearch = text
-                              Keys.onEscapePressed: event => {
-                                if (text !== "") {
-                                  text = ""
-                                  root.appSearch = ""
-                                } else {
-                                  kbFocus.forceActiveFocus()
-                                }
-                                event.accepted = true
-                              }
-                              Keys.onReturnPressed: event => {
-                                const opts = root.appOptions(rowCat)
-                                if (opts.length > 0)
-                                  root.chooseApp(rowCat, opts[0].id)
-                                event.accepted = true
-                              }
-                              Keys.onEnterPressed: event => {
-                                const opts = root.appOptions(rowCat)
-                                if (opts.length > 0)
-                                  root.chooseApp(rowCat, opts[0].id)
-                                event.accepted = true
+                              MouseArea {
+                                id: clearMa
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: AvatarState.clear()
                               }
                             }
                           }
-
-                          ListView {
-                            id: appList
-                            Layout.fillWidth: true
-                            Layout.topMargin: 2
-                            Layout.preferredHeight: Math.min(contentHeight, 232)
-                            height: Layout.preferredHeight
-                            clip: true
-                            spacing: 2
-                            boundsBehavior: Flickable.StopAtBounds
-                            model: root.appOptions(rowCat)
-
-                            delegate: OptionRow {
-                              required property var modelData
-                              width: appList.width
-                              height: 36
-                              label: modelData.name
-                              selected: DefaultApps.currentIdOf(rowCat) === modelData.id
-                              onActivated: root.chooseApp(rowCat, modelData.id)
-                            }
-
-                            ScrollBar.vertical: ScrollBar {
-                              id: appListScroll
-                              width: 10
-                              policy: appList.contentHeight > appList.height + 1 ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
-                              contentItem: Item {
-                                implicitWidth: 10
-                                Rectangle {
-                                  width: 4
-                                  height: parent.height
-                                  anchors.right: parent.right
-                                  anchors.rightMargin: 5
-                                  radius: M3.shapeFull
-                                  color: M3.surfaceVariantOn
-                                  opacity: appListScroll.pressed ? 1 : (appListScroll.active ? 0.8 : 0)
-                                  Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
-                                }
-                              }
-                            }
-                          }
-
-                          NativeText {
-                            Layout.fillWidth: true
-                            Layout.topMargin: 4
-                            Layout.bottomMargin: 4
-                            visible: root.appOptions(rowCat).length === 0
-                            text: "No applications found"
-                            color: M3.surfaceVariantOn
-                            font.family: root.fontFamily
-                            font.pixelSize: 10
-                          }
-                        }
-
-                        Divider {
-                          visible: index < root.appsItems.length - 1
                         }
                       }
                     }
                   }
                 }
 
-                Page {
+                Loader {
+                  property int pageIndex: 3
                   width: pageFlick.width
-                  viewHeight: pageFlick.height
+                  height: item ? item.implicitHeight : 0
+                  active: pageIndex === root.activeTab
+                    || (pageFlick.contentX < (pageIndex + 1) * pageFlick.width
+                        && pageFlick.contentX + pageFlick.width > pageIndex * pageFlick.width)
+                  sourceComponent: Component {
+                    Page {
+                      width: pageFlick.width
+                      viewHeight: pageFlick.height
 
-                  Group {
-                    Item {
-                      Layout.fillWidth: true
-                      Layout.preferredHeight: 124
+                      Item {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 220
+                        visible: !VisualizerState.visualizerAvailable
 
-                      Image {
-                        anchors.right: parent.right
-                        anchors.rightMargin: 12
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 100
-                        height: 100
-                        source: Qt.resolvedUrl("../assets/watchshark.png")
-                        fillMode: Image.PreserveAspectFit
-                        smooth: true
-                        asynchronous: true
-                        mipmap: true
+                        ColumnLayout {
+                          anchors.centerIn: parent
+                          spacing: 10
+
+                          Rectangle {
+                            Layout.preferredWidth: 54
+                            Layout.preferredHeight: 54
+                            Layout.alignment: Qt.AlignHCenter
+                            radius: M3.shapeFull
+                            color: M3.surfaceContainerHighest
+
+                            QIcon {
+                              x: (parent.width - width) / 2
+                              y: (parent.height - height) / 2
+                              name: "error"
+                              size: 26
+                              color: M3.surfaceVariantOn
+                            }
+                          }
+
+                          NativeText {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: "Install sharkvis or cava to use this feature"
+                            color: M3.surfaceVariantOn
+                            font.family: root.fontFamily
+                            font.pixelSize: 12
+                          }
+                        }
                       }
 
-                      Column {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 18
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 3
+                      SectionTitle {
+                        visible: VisualizerState.visualizerAvailable
+                        text: "VISUALIZER"
+                      }
 
-                        NativeText {
-                          text: "SharkShell"
-                          color: M3.surfaceOn
-                          font.family: root.fontFamily
-                          font.pixelSize: 21
-                          font.weight: Font.DemiBold
+                      Group {
+                        visible: VisualizerState.visualizerAvailable
+
+                        ValueRow {
+                          icon: "equalizer"
+                          label: "Mode"
+                          valueText: VisualizerState.modeLabel()
+                          active: root.selIdx === 0
+                          onActivated: root.activate(0)
                         }
 
-                        NativeText {
-                          text: "v" + shellVersion
-                          color: M3.surfaceVariantOn
-                          font.family: root.fontFamily
-                          font.pixelSize: 11
+                        Divider {}
+
+                        ValueRow {
+                          icon: "tune"
+                          label: "Bars"
+                          valueText: String(VisualizerState.bars)
+                          active: root.selIdx === 1
+                          onActivated: root.activate(1)
+                        }
+
+                        Divider {}
+
+                        SwitchRow {
+                          icon: "music"
+                          label: "Show in top bar"
+                          subtitle: "Audio bars in the bar"
+                          checked: VisualizerState.topbar
+                          active: root.selIdx === 2
+                          onToggled: v => {
+                            root.selIdx = 2
+                            VisualizerState.setTopbar(v)
+                          }
+                        }
+
+                        Divider {}
+
+                        ValueRow {
+                          icon: "bar-chart"
+                          label: "Bar thickness"
+                          valueText: VisualizerState.thickness + "px"
+                          active: root.selIdx === 3
+                          onActivated: root.activate(3)
+                        }
+
+                        Divider {}
+
+                        ValueRow {
+                          icon: "tune"
+                          label: "Frame rate"
+                          valueText: VisualizerState.fpsLabel()
+                          active: root.selIdx === 4
+                          onActivated: root.activate(4)
+                        }
+
+                        Divider {}
+
+                        ValueRow {
+                          icon: "waves"
+                          label: "Wave stabilizer"
+                          valueText: VisualizerState.waveSmoothLabel()
+                          active: root.selIdx === 5
+                          onActivated: root.activate(5)
+                        }
+
+                        Divider {}
+
+                        ValueRow {
+                          icon: "graphic-eq"
+                          label: "Width"
+                          valueText: VisualizerState.widthLabel()
+                          active: root.selIdx === 6
+                          onActivated: root.activate(6)
+                        }
+
+                        Divider {}
+
+                        SwitchRow {
+                          icon: "music"
+                          label: "Follow music"
+                          subtitle: "Use album cover colors for the shell and RGB, and the cover as a Liquid wallpaper"
+                          checked: VisualizerState.followMusic
+                          active: root.selIdx === 7
+                          onToggled: v => {
+                            root.selIdx = 7
+                            VisualizerState.setFollowMusic(v)
+                          }
                         }
                       }
                     }
+                  }
+                }
 
-                    Divider { Layout.leftMargin: 14 }
+                Loader {
+                  property int pageIndex: 4
+                  width: pageFlick.width
+                  height: item ? item.implicitHeight : 0
+                  active: pageIndex === root.activeTab
+                    || (pageFlick.contentX < (pageIndex + 1) * pageFlick.width
+                        && pageFlick.contentX + pageFlick.width > pageIndex * pageFlick.width)
+                  sourceComponent: Component {
+                    Page {
+                      width: pageFlick.width
+                      viewHeight: pageFlick.height
 
-                    Repeater {
-                      model: root.infoRows
-                      delegate: ColumnLayout {
-                        required property var modelData
-                        required property int index
+                      SectionTitle { text: "Performance" }
+
+                      Group {
+                        Repeater {
+                          model: PerfMode.modes
+                          delegate: ChoiceRow {
+                            required property var modelData
+                            required property int index
+                            readonly property bool available: modelData !== "performance" || PerfMode.hasPerformance
+                            icon: PerfMode.modeIcons[index]
+                            label: PerfMode.modeNames[index]
+                            subtitle: index === 0 && !PerfMode.hasPerformance ? "Not available on this system" : ""
+                            selected: PerfMode.mode === modelData
+                            dimmed: !available
+                            onActivated: {
+                              if (available)
+                                PerfMode.setMode(modelData)
+                            }
+                          }
+                        }
+                      }
+
+                      Rectangle {
                         Layout.fillWidth: true
-                        spacing: 0
+                        Layout.preferredHeight: 42
+                        visible: PerfMode.degraded
+                        radius: M3.shapeMedium
+                        color: M3.error
 
-                        InfoRow {
-                          label: modelData.label
-                          value: modelData.value
+                        RowLayout {
+                          anchors.fill: parent
+                          anchors.leftMargin: 14
+                          anchors.rightMargin: 14
+                          spacing: 10
+
+                          QIcon {
+                            name: "error"
+                            size: 18
+                            color: M3.errorOn
+                          }
+
+                          NativeText {
+                            Layout.fillWidth: true
+                            text: "System reports degraded performance"
+                            color: M3.errorOn
+                            font.family: root.fontFamily
+                            font.pixelSize: 11
+                            elide: Text.ElideRight
+                          }
+                        }
+                      }
+
+                      SectionTitle { text: "Screen Behavior" }
+
+                      Group {
+                        SliderRow {
+                          icon: "lock"
+                          label: "Lock"
+                          value: IdleManager.lockTimeout / 1800
+                          text: root.fmtDur(IdleManager.lockTimeout)
+                          onUserSet: v => IdleManager.setLockTimeout(v * 1800)
+                          onReset: IdleManager.setLockTimeout(IdleManager.lockDef)
                         }
 
-                        Divider {
-                          Layout.leftMargin: 16
-                          visible: index < root.infoRows.length - 1
+                        Divider {}
+
+                        SliderRow {
+                          icon: "device-desktop"
+                          label: "Locked"
+                          value: IdleManager.lockedScreenOffDelay / 1800
+                          text: root.fmtDur(IdleManager.lockedScreenOffDelay)
+                          onUserSet: v => IdleManager.setLockedScreenOffDelay(v * 1800)
+                          onReset: IdleManager.setLockedScreenOffDelay(IdleManager.lockedScreenOffDef)
+                        }
+
+                        Divider {}
+
+                        SliderRow {
+                          icon: "device-desktop"
+                          label: "Monitor"
+                          value: IdleManager.screenOffDelay / 1800
+                          text: root.fmtDur(IdleManager.screenOffDelay)
+                          onUserSet: v => IdleManager.setScreenOffDelay(v * 1800)
+                          onReset: IdleManager.setScreenOffDelay(IdleManager.screenOffDef)
+                        }
+
+                        Divider {}
+
+                        SliderRow {
+                          icon: "suspend"
+                          label: "Sleep"
+                          value: IdleManager.suspendTimeout / 3600
+                          text: root.fmtDur(IdleManager.suspendTimeout)
+                          onUserSet: v => IdleManager.setSuspendTimeout(v * 3600)
+                          onReset: IdleManager.setSuspendTimeout(IdleManager.suspendDef)
+                        }
+                      }
+                    }
+                  }
+                }
+
+                Loader {
+                  property int pageIndex: 5
+                  width: pageFlick.width
+                  height: item ? item.implicitHeight : 0
+                  active: pageIndex === root.activeTab
+                    || (pageFlick.contentX < (pageIndex + 1) * pageFlick.width
+                        && pageFlick.contentX + pageFlick.width > pageIndex * pageFlick.width)
+                  sourceComponent: Component {
+                    Page {
+                      width: pageFlick.width
+                      viewHeight: pageFlick.height
+
+                      SectionTitle { text: "Default Applications" }
+
+                      Group {
+                        Repeater {
+                          model: root.appsItems
+                          delegate: ColumnLayout {
+                            required property var modelData
+                            required property int index
+                            readonly property string rowCat: modelData.cat
+                            readonly property int rowIdx: index
+
+                            Layout.fillWidth: true
+                            spacing: 0
+
+                            Item {
+                              Layout.fillWidth: true
+                              Layout.preferredHeight: 64
+
+                              Rectangle {
+                                anchors.fill: parent
+                                color: appMa.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
+                                Behavior on color { CAnim {} }
+                              }
+
+                              RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 14
+                                anchors.rightMargin: 14
+                                spacing: 14
+
+                                Rectangle {
+                                  Layout.preferredWidth: 34
+                                  Layout.preferredHeight: 34
+                                  radius: M3.shapeFull
+                                  color: M3.surfaceContainerHighest
+
+                                  QIcon {
+                                    x: (parent.width - width) / 2
+                                    y: (parent.height - height) / 2
+                                    name: modelData.icon
+                                    size: 18
+                                    color: M3.surfaceVariantOn
+                                  }
+                                }
+
+                                ColumnLayout {
+                                  Layout.fillWidth: true
+                                  spacing: 1
+
+                                  NativeText {
+                                    Layout.fillWidth: true
+                                    text: modelData.label
+                                    color: M3.surfaceOn
+                                    font.family: root.fontFamily
+                                    font.pixelSize: 12
+                                    font.weight: Font.DemiBold
+                                  }
+
+                                  NativeText {
+                                    Layout.fillWidth: true
+                                    text: modelData.current
+                                    color: M3.surfaceVariantOn
+                                    font.family: root.fontFamily
+                                    font.pixelSize: 10
+                                    elide: Text.ElideRight
+                                  }
+                                }
+
+                                Rectangle {
+                                  Layout.preferredWidth: 72
+                                  Layout.preferredHeight: 28
+                                  radius: M3.shapeFull
+                                  color: root.expandedApp === rowIdx || appMa.containsMouse ? M3.primary : "transparent"
+                                  border.color: M3.outlineVariant
+                                  border.width: 1 / root.dpr
+                                  Behavior on color { CAnim {} }
+
+                                  NativeText {
+                                    anchors.centerIn: parent
+                                    text: root.expandedApp === rowIdx ? "Hide" : "Change"
+                                    color: root.expandedApp === rowIdx || appMa.containsMouse ? M3.primaryOn : M3.surfaceOn
+                                    font.family: root.fontFamily
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                  }
+                                }
+                              }
+
+                              MouseArea {
+                                id: appMa
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.toggleApp(rowIdx)
+                              }
+                            }
+
+                            ColumnLayout {
+                              Layout.fillWidth: true
+                              Layout.leftMargin: 64
+                              Layout.rightMargin: 14
+                              Layout.bottomMargin: 10
+                              visible: root.expandedApp === rowIdx
+                              spacing: 4
+                              onVisibleChanged: {
+                                if (visible) {
+                                  root.appSearch = ""
+                                  appSearchInput.text = ""
+                                }
+                              }
+
+                              OptionRow {
+                                Layout.topMargin: 4
+                                label: DefaultApps.resetLabel(rowCat)
+                                selected: DefaultApps.isDefault(rowCat)
+                                onActivated: root.resetApp(rowCat)
+                              }
+
+                              Rectangle {
+                                Layout.fillWidth: true
+                                Layout.topMargin: 4
+                                Layout.preferredHeight: 34
+                                radius: M3.shapeFull
+                                color: M3.surfaceContainerHigh
+                                border.color: appSearchInput.activeFocus ? M3.primary : M3.outlineVariant
+                                border.width: 1 / root.dpr
+
+                                QIcon {
+                                  id: appSearchIcon
+                                  anchors.left: parent.left
+                                  anchors.leftMargin: 12
+                                  anchors.verticalCenter: parent.verticalCenter
+                                  name: "search"
+                                  size: 15
+                                  color: M3.surfaceVariantOn
+                                }
+
+                                NativeText {
+                                  anchors.left: appSearchIcon.right
+                                  anchors.leftMargin: 8
+                                  anchors.right: parent.right
+                                  anchors.rightMargin: 12
+                                  anchors.verticalCenter: parent.verticalCenter
+                                  text: "Search applications"
+                                  visible: appSearchInput.text === ""
+                                  color: M3.surfaceVariantOn
+                                  font.family: root.fontFamily
+                                  font.pixelSize: 11
+                                }
+
+                                TextInput {
+                                  id: appSearchInput
+                                  anchors.left: appSearchIcon.right
+                                  anchors.leftMargin: 8
+                                  anchors.right: parent.right
+                                  anchors.rightMargin: 12
+                                  anchors.verticalCenter: parent.verticalCenter
+                                  color: M3.surfaceOn
+                                  selectionColor: M3.primary
+                                  selectedTextColor: M3.primaryOn
+                                  font.family: root.fontFamily
+                                  font.pixelSize: 11
+                                  clip: true
+                                  onTextChanged: root.appSearch = text
+                                  Keys.onEscapePressed: event => {
+                                    if (text !== "") {
+                                      text = ""
+                                      root.appSearch = ""
+                                    } else {
+                                      kbFocus.forceActiveFocus()
+                                    }
+                                    event.accepted = true
+                                  }
+                                  Keys.onReturnPressed: event => {
+                                    const opts = root.appOptions(rowCat)
+                                    if (opts.length > 0)
+                                      root.chooseApp(rowCat, opts[0].id)
+                                    event.accepted = true
+                                  }
+                                  Keys.onEnterPressed: event => {
+                                    const opts = root.appOptions(rowCat)
+                                    if (opts.length > 0)
+                                      root.chooseApp(rowCat, opts[0].id)
+                                    event.accepted = true
+                                  }
+                                }
+                              }
+
+                              ListView {
+                                id: appList
+                                Layout.fillWidth: true
+                                Layout.topMargin: 2
+                                Layout.preferredHeight: Math.min(contentHeight, 232)
+                                height: Layout.preferredHeight
+                                clip: true
+                                spacing: 2
+                                boundsBehavior: Flickable.StopAtBounds
+                                model: root.appOptions(rowCat)
+
+                                delegate: OptionRow {
+                                  required property var modelData
+                                  width: appList.width
+                                  height: 36
+                                  label: modelData.name
+                                  selected: DefaultApps.currentIdOf(rowCat) === modelData.id
+                                  onActivated: root.chooseApp(rowCat, modelData.id)
+                                }
+
+                                ScrollBar.vertical: ScrollBar {
+                                  id: appListScroll
+                                  width: 10
+                                  policy: appList.contentHeight > appList.height + 1 ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+                                  contentItem: Item {
+                                    implicitWidth: 10
+                                    Rectangle {
+                                      width: 4
+                                      height: parent.height
+                                      anchors.right: parent.right
+                                      anchors.rightMargin: 5
+                                      radius: M3.shapeFull
+                                      color: M3.surfaceVariantOn
+                                      opacity: appListScroll.pressed ? 1 : (appListScroll.active ? 0.8 : 0)
+                                      Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                                    }
+                                  }
+                                }
+                              }
+
+                              NativeText {
+                                Layout.fillWidth: true
+                                Layout.topMargin: 4
+                                Layout.bottomMargin: 4
+                                visible: root.appOptions(rowCat).length === 0
+                                text: "No applications found"
+                                color: M3.surfaceVariantOn
+                                font.family: root.fontFamily
+                                font.pixelSize: 10
+                              }
+                            }
+
+                            Divider {
+                              visible: index < root.appsItems.length - 1
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+
+                Loader {
+                  property int pageIndex: 6
+                  width: pageFlick.width
+                  height: item ? item.implicitHeight : 0
+                  active: pageIndex === root.activeTab
+                    || (pageFlick.contentX < (pageIndex + 1) * pageFlick.width
+                        && pageFlick.contentX + pageFlick.width > pageIndex * pageFlick.width)
+                  sourceComponent: Component {
+                    Page {
+                      width: pageFlick.width
+                      viewHeight: pageFlick.height
+
+                      Group {
+                        Item {
+                          Layout.fillWidth: true
+                          Layout.preferredHeight: 124
+
+                          Image {
+                            anchors.right: parent.right
+                            anchors.rightMargin: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 100
+                            height: 100
+                            source: Qt.resolvedUrl("../assets/watchshark.png")
+                            fillMode: Image.PreserveAspectFit
+                            smooth: true
+                            asynchronous: true
+                          }
+
+                          Column {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 18
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 3
+
+                            NativeText {
+                              text: "SharkShell"
+                              color: M3.surfaceOn
+                              font.family: root.fontFamily
+                              font.pixelSize: 21
+                              font.weight: Font.DemiBold
+                            }
+
+                            NativeText {
+                              text: "v" + shellVersion
+                              color: M3.surfaceVariantOn
+                              font.family: root.fontFamily
+                              font.pixelSize: 11
+                            }
+                          }
+                        }
+
+                        Divider { Layout.leftMargin: 14 }
+
+                        Repeater {
+                          model: root.infoRows
+                          delegate: ColumnLayout {
+                            required property var modelData
+                            required property int index
+                            Layout.fillWidth: true
+                            spacing: 0
+
+                            InfoRow {
+                              label: modelData.label
+                              value: modelData.value
+                            }
+
+                            Divider {
+                              Layout.leftMargin: 16
+                              visible: index < root.infoRows.length - 1
+                            }
+                          }
                         }
                       }
                     }

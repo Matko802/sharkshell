@@ -62,6 +62,12 @@ Scope {
     if (!root.dataRequested)
       root.dataRequested = true
     root.open = true
+    root.focusView()
+  }
+
+  function focusView() {
+    if (viewLoader.item)
+      viewLoader.item.focusInput()
   }
 
   function pick(i) {
@@ -187,7 +193,7 @@ Scope {
       root.hoverIdx = -1
   }
   onSelIdxChanged: {
-    const g = grid
+    const g = viewLoader.item ? viewLoader.item.gridView : null
     if (!g) return
     const visH = g.height
     if (visH <= 0) return
@@ -199,8 +205,21 @@ Scope {
     g.contentY = Math.max(0, Math.min(maxY, y))
   }
 
-  PanelWindow {
-    anchors.top: true
+  Loader {
+    id: viewLoader
+    active: root.open || root.closePending
+    sourceComponent: Component {
+      PanelWindow {
+        id: window
+        property alias gridView: grid
+        property bool appearReady: false
+        function focusInput() { focusTimer.restart() }
+        Component.onCompleted: {
+          if (visible && root.open)
+            focusTimer.restart()
+          Qt.callLater(function() { window.appearReady = true })
+        }
+        anchors.top: true
     anchors.left: true
     anchors.right: true
     anchors.bottom: true
@@ -254,7 +273,7 @@ Scope {
       border.width: Pixel.hairline(card.dpr)
       radius: M3.shapeExtraLarge
       clip: true
-      property real cardProg: root.open ? 1 : 0
+      property real cardProg: root.open && window.appearReady ? 1 : 0
       scale: cardProg
       opacity: root.open ? Math.min(1, cardProg * 1.6) : 1
       Behavior on cardProg { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
@@ -399,5 +418,8 @@ Scope {
         }
       }
     }
+      }
+    }
+    onLoaded: if (item && root.open) item.focusInput()
   }
 }

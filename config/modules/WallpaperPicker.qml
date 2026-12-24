@@ -109,7 +109,12 @@ Scope {
     if (root.navDir === "")
       root.navigate(root.rootDir)
     root.opened = true
-    panel.forceActiveFocus()
+    root.focusPanel()
+  }
+
+  function focusPanel() {
+    if (viewLoader.item)
+      viewLoader.item.focusPanel()
   }
 
   function switchTab(idx) {
@@ -118,7 +123,7 @@ Scope {
       return
     root.activeTab = idx
     root.selectedImage = idx === 1 ? WallpaperState.effectiveLockPath : WallpaperState.path
-    panel.forceActiveFocus()
+    root.focusPanel()
   }
 
 
@@ -302,25 +307,7 @@ Scope {
   }
 
   function panOverflow() {
-    const s = pickWindow.screen
-    const mw = (s && s.width) || 1920
-    const mh = (s && s.height) || 1080
-    var iw = 0
-    var ih = 0
-    if (root.previewKind === "video") {
-      iw = panVideoProbe.implicitWidth
-      ih = panVideoProbe.implicitHeight
-    } else if (root.previewKind === "animated") {
-      iw = panAnimProbe.implicitWidth
-      ih = panAnimProbe.implicitHeight
-    } else {
-      iw = panProbe.implicitWidth
-      ih = panProbe.implicitHeight
-    }
-    if (iw <= 0 || ih <= 0)
-      return null
-    const scale = Math.max(mw / iw, mh / ih)
-    return { "ow": Math.max(1, iw * scale - mw), "oh": Math.max(1, ih * scale - mh) }
+    return viewLoader.item ? viewLoader.item.panOverflow() : null
   }
 
   function panMoveTo(scenePos) {
@@ -335,7 +322,7 @@ Scope {
   }
 
   function grabFocus() {
-    panel.forceActiveFocus()
+    root.focusPanel()
   }
 
   property bool listing: false
@@ -354,11 +341,38 @@ Scope {
     }
   }
 
-  PanelWindow {
-    id: pickWindow
-
-    visible: root.opened || root.closePending
-    anchors.top: true
+  Loader {
+    id: viewLoader
+    active: root.opened || root.closePending
+    sourceComponent: Component {
+      PanelWindow {
+        id: pickWindow
+        property bool appearReady: false
+        function focusPanel() { panel.forceActiveFocus() }
+        Component.onCompleted: Qt.callLater(function() { pickWindow.appearReady = true })
+        function panOverflow() {
+          const s = pickWindow.screen
+          const mw = (s && s.width) || 1920
+          const mh = (s && s.height) || 1080
+          var iw = 0
+          var ih = 0
+          if (root.previewKind === "video") {
+            iw = panVideoProbe.implicitWidth
+            ih = panVideoProbe.implicitHeight
+          } else if (root.previewKind === "animated") {
+            iw = panAnimProbe.implicitWidth
+            ih = panAnimProbe.implicitHeight
+          } else {
+            iw = panProbe.implicitWidth
+            ih = panProbe.implicitHeight
+          }
+          if (iw <= 0 || ih <= 0)
+            return null
+          const scale = Math.max(mw / iw, mh / ih)
+          return { "ow": Math.max(1, iw * scale - mw), "oh": Math.max(1, ih * scale - mh) }
+        }
+        visible: root.opened || root.closePending
+        anchors.top: true
     anchors.bottom: true
     anchors.left: true
     anchors.right: true
@@ -451,7 +465,7 @@ Scope {
       anchors.left: parent.left
       anchors.top: parent.top
       anchors.topMargin: 80
-      anchors.leftMargin: root.panning ? -width : (root.opened ? 20 : -width)
+      anchors.leftMargin: root.panning ? -width : (root.opened && pickWindow.appearReady ? 20 : -width)
       anchors.bottom: parent.bottom
       anchors.bottomMargin: 10
       width: Pixel.snap(176, panel.dpr)
@@ -862,6 +876,9 @@ Scope {
         }
       }
     }
+  }
+    }
+    onLoaded: if (item && root.opened) item.focusPanel()
   }
 
   component WallpaperBrowsePage: Item {

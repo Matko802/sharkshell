@@ -35,6 +35,12 @@ Rectangle {
   border.color: M3.borderActive
   border.width: Pixel.hairline(root.dpr)
 
+  Component.onCompleted: if (root.open) {
+    root.selIdx = 0
+    root.hoverIdx = -1
+    meminfo.reload()
+  }
+
   onOpenChanged: {
     if (open) {
       root.selIdx = 0

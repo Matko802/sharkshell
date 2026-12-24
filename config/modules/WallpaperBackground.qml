@@ -93,6 +93,17 @@ Item {
     other.opacity = 0
     slot.syncPlayback()
     other.syncPlayback()
+    other.releaseTimer.restart()
+  }
+
+  function releaseSlot(slot) {
+    if (!slot || slot === bg.pendingSlot || slot.isFront)
+      return
+    if (slot.opacity > 0.001) {
+      slot.releaseTimer.restart()
+      return
+    }
+    slot.release()
   }
 
   function retry(slot) {
@@ -147,6 +158,7 @@ Item {
     }
 
     function setMedia(path, mediaKind) {
+      releaseTimer.stop()
       const current = slot.videoPlayer()
       if (current)
         current.stop()
@@ -174,6 +186,7 @@ Item {
     function reload() {
       if (filePath === "")
         return
+      releaseTimer.stop()
       ready = false
       failed = false
       const url = Util.fileUrl(filePath)
@@ -205,6 +218,33 @@ Item {
         current.play()
       else
         current.pause()
+    }
+
+    function release() {
+      releaseTimer.stop()
+      const current = slot.videoPlayer()
+      if (current)
+        current.stop()
+      mediaSource = ""
+      filePath = ""
+      kind = ""
+      ready = false
+      failed = false
+      naturalWidth = 0
+      naturalHeight = 0
+      contentX = 0
+      contentY = 0
+      contentWidth = 0
+      contentHeight = 0
+      activePlayback = false
+      image.source = ""
+      animated.source = ""
+    }
+
+    Timer {
+      id: releaseTimer
+      interval: 540
+      onTriggered: bg.releaseSlot(slot)
     }
 
     onOpacityChanged: slot.syncPlayback()
@@ -269,7 +309,7 @@ Item {
       id: videoLoader
 
       anchors.fill: parent
-      active: slot.kind === "video"
+      active: slot.kind === "video" && (slot.isFront || slot === bg.pendingSlot || slot.opacity > 0)
       onLoaded: slot.syncPlayback(true)
       sourceComponent: Component {
         Item {

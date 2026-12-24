@@ -61,15 +61,22 @@ Row {
         onWheel: wheel => trayItem.modelData.scroll(wheel.angleDelta.y > 0 ? 1 : -1, false)
       }
 
-      TrayMenu {
-        trayData: trayItem.modelData
-        anchorItem: trayItem
-        anchorWindow: trayItem.QsWindow.window
-        open: trayItem.wantMenu && trayRoot.menuOwner === trayItem.modelData
-        onRequestClose: {
-          trayItem.wantMenu = false
-          if (trayRoot.menuOwner === trayItem.modelData)
-            trayRoot.menuOwner = null
+      Loader {
+        id: trayMenuLoader
+        active: trayItem.wantMenu && trayRoot.menuOwner === trayItem.modelData
+        onLoaded: if (item && item.open) item.focusMenu()
+        sourceComponent: Component {
+          TrayMenu {
+            trayData: trayItem.modelData
+            anchorItem: trayItem
+            anchorWindow: trayItem.QsWindow.window
+            open: trayItem.wantMenu && trayRoot.menuOwner === trayItem.modelData
+            onRequestClose: {
+              trayItem.wantMenu = false
+              if (trayRoot.menuOwner === trayItem.modelData)
+                trayRoot.menuOwner = null
+            }
+          }
         }
       }
     }
@@ -264,6 +271,7 @@ Row {
     required property var anchorItem
     required property var anchorWindow
     property bool open: false
+    property bool appearReady: false
 
     signal requestClose()
 
@@ -287,8 +295,19 @@ Row {
     readonly property real cardX: Pixel.snap(Math.max(8, Math.min(root.anchorWindow.width - root.cardW - 8, root.iconPos.x - root.cardW / 2)), Window.window ? Window.window.devicePixelRatio : 1)
     readonly property real cardY: Pixel.snap(Theme.barHeight + 4, Window.window ? Window.window.devicePixelRatio : 1)
 
-    property real showProg: root.open ? 1 : 0
+    property real showProg: root.open && root.appearReady ? 1 : 0
     Behavior on showProg { NumberAnimation { duration: 150; easing.type: Easing.OutExpo } }
+
+    Component.onCompleted: {
+      if (root.open)
+        root.setShown(true)
+      Qt.callLater(function() { root.appearReady = true })
+    }
+
+    function focusMenu() {
+      if (menuWindow.visible)
+        kbGrab.forceActiveFocus()
+    }
 
     function setShown(show) {
       try {
@@ -306,6 +325,7 @@ Row {
     onOpenChanged: root.setShown(root.open)
 
     PanelWindow {
+      id: menuWindow
       screen: root.anchorWindow.screen
       anchors.top: true
       anchors.bottom: true
@@ -322,9 +342,10 @@ Row {
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
       visible: root.open && root.anchorWindow && root.anchorWindow.visible
 
+      Component.onCompleted: if (visible) root.focusMenu()
       onVisibleChanged: {
         if (visible)
-          kbGrab.forceActiveFocus()
+          root.focusMenu()
       }
 
       MouseArea {

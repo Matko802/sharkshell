@@ -66,6 +66,12 @@ Scope {
     root.hoverIdx = -1
     root.open = true
     Daemon.send({ op: "clipboard.refresh" })
+    root.focusView()
+  }
+
+  function focusView() {
+    if (viewLoader.item)
+      viewLoader.item.focusInput()
   }
 
   function preview(line) {
@@ -110,7 +116,7 @@ Scope {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
   }
 
-  function hl(raw) {
+  function hl(raw, selected) {
     const p = root.viewText(raw)
     const q = root.query.toLowerCase()
     if (q === "")
@@ -118,7 +124,8 @@ Scope {
     const i = p.toLowerCase().indexOf(q)
     if (i < 0)
       return root.esc(p)
-    return root.esc(p.slice(0, i)) + "<font color=\"" + root.matchColor + "\">" + root.esc(p.slice(i, i + q.length)) + "</font>" + root.esc(p.slice(i + q.length))
+    const color = selected ? M3.primaryOn : root.matchColor
+    return root.esc(p.slice(0, i)) + "<b><font color=\"" + color + "\">" + root.esc(p.slice(i, i + q.length)) + "</font></b>" + root.esc(p.slice(i + q.length))
   }
 
   function idOf(line) {
@@ -151,7 +158,7 @@ Scope {
   }
 
   function pageStep() {
-    const g = imgGrid
+    const g = viewLoader.item ? viewLoader.item.imgGrid : null
     if (!g)
       return 1
     const cols = Math.max(1, Math.floor(g.width / g.cellWidth))
@@ -234,13 +241,13 @@ Scope {
   onSelIdxChanged: {
     let g = null, top = 0, itemH = 0
     if (root.tab === "images") {
-      g = imgGrid
+      g = viewLoader.item ? viewLoader.item.imgGrid : null
       if (!g) return
       const cols = Math.max(1, Math.floor(g.width / g.cellWidth))
       top = Math.floor(root.selIdx / cols) * g.cellHeight
       itemH = g.cellHeight
     } else {
-      g = list
+      g = viewLoader.item ? viewLoader.item.listView : null
       if (!g) return
       top = root.selIdx * 28
       itemH = 28
@@ -263,8 +270,22 @@ Scope {
   readonly property int boxWidth: Math.round(60 * tm.advanceWidth) + 24
   readonly property int imgCellH: 96
 
-  PanelWindow {
-    anchors.top: true
+  Loader {
+    id: viewLoader
+    active: root.open || root.closePending
+    sourceComponent: Component {
+      PanelWindow {
+        id: window
+        property alias listView: list
+        property alias imgGrid: imgGrid
+        property bool appearReady: false
+        function focusInput() { focusTimer.restart() }
+        Component.onCompleted: {
+          if (visible && root.open)
+            focusTimer.restart()
+          Qt.callLater(function() { window.appearReady = true })
+        }
+        anchors.top: true
     anchors.left: true
     anchors.right: true
     anchors.bottom: true
@@ -374,7 +395,7 @@ Scope {
     Rectangle {
       id: card
       readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
-      property real cardProg: root.open ? 1 : 0
+      property real cardProg: root.open && window.appearReady ? 1 : 0
       scale: cardProg
       x: Pixel.snap((parent.width - width) / 2, card.dpr)
       y: Pixel.snap((parent.height - height) / 2, card.dpr)
@@ -540,7 +561,7 @@ Scope {
                     anchors.rightMargin: 6
                     verticalAlignment: Text.AlignVCenter
                     textFormat: Text.RichText
-                    text: root.hl(modelData)
+                    text: root.hl(modelData, isKeyboardSelected)
                     color: isKeyboardSelected ? M3.primaryOn : M3.surfaceOn
                     font.family: root.fontFamily
                     font.pointSize: 12
@@ -623,5 +644,8 @@ Scope {
 
       }
     }
+      }
+    }
+    onLoaded: if (item && root.open) item.focusInput()
   }
 }

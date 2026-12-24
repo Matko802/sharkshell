@@ -197,37 +197,44 @@ ShellRoot {
   Variants {
     model: Quickshell.screens
     delegate: Component {
-      PanelWindow {
+      Loader {
+        id: backdropLoader
         required property var modelData
-        screen: modelData
-        anchors.top: true
-        anchors.bottom: true
-        anchors.left: true
-        anchors.right: true
-        exclusionMode: ExclusionMode.Ignore
-        color: "transparent"
-        WlrLayershell.namespace: "quickshell-backdrop"
-        WlrLayershell.layer: WlrLayer.Top
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-        visible: (launcher.open || launcher.closePending)
+        active: (launcher.open || launcher.closePending)
           || (emojiPicker.open || emojiPicker.closePending)
           || (clipboard.open || clipboard.closePending)
           || ((wallpaperPicker.opened || wallpaperPicker.closePending) && wallpaperPicker.imagesLoaded)
           || (avatarPicker.opened || avatarPicker.closePending)
           || ControlState.open
 
-        MouseArea {
-          anchors.fill: parent
-          onClicked: {
-            launcher.requestClose()
-            emojiPicker.requestClose()
-            clipboard.requestClose()
-            PowerState.requestClose()
-            wallpaperPicker.requestClose()
-            avatarPicker.requestClose()
-            ControlState.close()
-            ClockState.close()
-            SettingsState.close()
+        sourceComponent: Component {
+          PanelWindow {
+            screen: backdropLoader.modelData
+            anchors.top: true
+            anchors.bottom: true
+            anchors.left: true
+            anchors.right: true
+            exclusionMode: ExclusionMode.Ignore
+            color: "transparent"
+            WlrLayershell.namespace: "quickshell-backdrop"
+            WlrLayershell.layer: WlrLayer.Top
+            WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+            visible: backdropLoader.active
+
+            MouseArea {
+              anchors.fill: parent
+              onClicked: {
+                launcher.requestClose()
+                emojiPicker.requestClose()
+                clipboard.requestClose()
+                PowerState.requestClose()
+                wallpaperPicker.requestClose()
+                avatarPicker.requestClose()
+                ControlState.close()
+                ClockState.close()
+                SettingsState.close()
+              }
+            }
           }
         }
       }
@@ -270,60 +277,68 @@ ShellRoot {
   Variants {
     model: Quickshell.screens
     delegate: Component {
-      PanelWindow {
-        id: wakeGuard
+      Loader {
+        id: wakeGuardLoader
         required property var modelData
-        screen: modelData
-        anchors.top: true
-        anchors.bottom: true
-        anchors.left: true
-        anchors.right: true
-        exclusionMode: ExclusionMode.Ignore
-        color: "transparent"
-        WlrLayershell.namespace: "quickshell-wake-guard"
-        WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.keyboardFocus: wakeGuard.visible ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
-        visible: IdleManager.wakeGuard && !LockState.locked
-        mask: Region { item: wakeInput }
+        active: IdleManager.wakeGuard && !LockState.locked
 
-        onVisibleChanged: if (visible) wakeFocus.restart()
+        sourceComponent: Component {
+          PanelWindow {
+            id: wakeGuard
+            screen: wakeGuardLoader.modelData
+            anchors.top: true
+            anchors.bottom: true
+            anchors.left: true
+            anchors.right: true
+            exclusionMode: ExclusionMode.Ignore
+            color: "transparent"
+            WlrLayershell.namespace: "quickshell-wake-guard"
+            WlrLayershell.layer: WlrLayer.Overlay
+            WlrLayershell.keyboardFocus: wakeGuard.visible ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+            visible: wakeGuardLoader.active
+            mask: Region { item: wakeInput }
 
-        Timer {
-          id: wakeFocus
-          interval: 20
-          onTriggered: if (wakeGuard.visible) wakeInput.forceActiveFocus()
-        }
+            Component.onCompleted: if (visible) wakeFocus.restart()
+            onVisibleChanged: if (visible) wakeFocus.restart()
 
-        Item {
-          id: wakeInput
-          anchors.fill: parent
-          focus: true
-
-          Keys.onPressed: function(event) {
-            event.accepted = true
-            IdleManager.wake()
-          }
-
-          Keys.onReleased: function(event) {
-            event.accepted = true
-            IdleManager.wakeRelease()
-          }
-
-          MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.AllButtons
-            hoverEnabled: false
-            onPressed: function(mouse) {
-              mouse.accepted = true
-              IdleManager.wake()
+            Timer {
+              id: wakeFocus
+              interval: 20
+              onTriggered: if (wakeGuard.visible) wakeInput.forceActiveFocus()
             }
-            onReleased: function(mouse) {
-              mouse.accepted = true
-              IdleManager.wakeRelease()
-            }
-            onWheel: function(wheel) {
-              wheel.accepted = true
-              IdleManager.wake()
+
+            Item {
+              id: wakeInput
+              anchors.fill: parent
+              focus: true
+
+              Keys.onPressed: function(event) {
+                event.accepted = true
+                IdleManager.wake()
+              }
+
+              Keys.onReleased: function(event) {
+                event.accepted = true
+                IdleManager.wakeRelease()
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.AllButtons
+                hoverEnabled: false
+                onPressed: function(mouse) {
+                  mouse.accepted = true
+                  IdleManager.wake()
+                }
+                onReleased: function(mouse) {
+                  mouse.accepted = true
+                  IdleManager.wakeRelease()
+                }
+                onWheel: function(wheel) {
+                  wheel.accepted = true
+                  IdleManager.wake()
+                }
+              }
             }
           }
         }
@@ -482,10 +497,10 @@ ShellRoot {
 
       Rectangle {
         id: controlBlur
-        x: 1
-        y: 1
-        width: Math.max(0, ccCard.cardWidth - 2)
-        height: Math.max(0, ccCard.cardHeight - 2)
+        x: (cardLoader.item ? cardLoader.item.x : 0) + 1
+        y: (cardLoader.item ? cardLoader.item.y : 0) + 1
+        width: Math.max(0, (cardLoader.item ? cardLoader.item.width : ccCard.cardWidth) - 2)
+        height: Math.max(0, (cardLoader.item ? cardLoader.item.height : ccCard.cardHeight) - 2)
         radius: Math.max(0, (cardLoader.item ? cardLoader.item.radius : M3.shapeExtraLarge) - 1)
         color: "transparent"
         visible: ccCard.shown
@@ -495,6 +510,25 @@ ShellRoot {
 
   component PowerMenu: Scope {
     id: root
+
+    property bool keepLoaded: false
+
+    Connections {
+      target: PowerState
+      function onOpenChanged() {
+        if (PowerState.open)
+          root.keepLoaded = true
+      }
+      function onClosePendingChanged() {
+        if (!PowerState.closePending && !PowerState.open && powerLoader.item)
+          powerLoader.item.releaseIfClosed()
+      }
+    }
+
+    Component.onCompleted: {
+      if (PowerState.open)
+        root.keepLoaded = true
+    }
 
     IpcHandler {
       target: "power"
@@ -506,26 +540,46 @@ ShellRoot {
       }
     }
 
-    PanelWindow {
-      anchors.top: true
-      anchors.bottom: true
-      anchors.left: true
-      anchors.right: true
-      exclusionMode: ExclusionMode.Ignore
-      color: "transparent"
-      WlrLayershell.namespace: "quickshell-modal"
-      BackgroundEffect.blurRegion: Region {
-        item: TransparencyState.transparent ? powerBlur : null
-        radius: powerBlur.radius
-      }
-      WlrLayershell.layer: WlrLayer.Overlay
-      WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-      visible: (PowerState.open || PowerState.closePending || panel.offsetScale < 0.999) && !LockState.locked
+    Loader {
+      id: powerLoader
+      active: root.keepLoaded
+      onLoaded: if (item && PowerState.open) item.focusPower()
+      sourceComponent: Component {
+        PanelWindow {
+          id: powerWindow
+          property bool appearReady: false
+          function focusPower() { if (PowerState.open) panel.forceActiveFocus() }
+          function releaseIfClosed() {
+            if (!PowerState.open && !PowerState.closePending && panel.offsetScale >= 0.999)
+              root.keepLoaded = false
+          }
+          Component.onCompleted: {
+            if (visible && PowerState.open)
+              panel.forceActiveFocus()
+            Qt.callLater(function() {
+              powerWindow.appearReady = true
+              Qt.callLater(powerWindow.releaseIfClosed)
+            })
+          }
+          anchors.top: true
+          anchors.bottom: true
+          anchors.left: true
+          anchors.right: true
+          exclusionMode: ExclusionMode.Ignore
+          color: "transparent"
+          WlrLayershell.namespace: "quickshell-modal"
+          BackgroundEffect.blurRegion: Region {
+            item: TransparencyState.transparent ? powerBlur : null
+            radius: powerBlur.radius
+          }
+          WlrLayershell.layer: WlrLayer.Overlay
+          WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+          visible: (PowerState.open || PowerState.closePending || panel.offsetScale < 0.999) && !LockState.locked
 
-      onVisibleChanged: {
-        if (visible && PowerState.open)
-          panel.forceActiveFocus()
-      }
+          onVisibleChanged: {
+            if (visible && PowerState.open)
+              panel.forceActiveFocus()
+          }
 
       MouseArea {
         anchors.fill: parent
@@ -545,7 +599,7 @@ ShellRoot {
       Item {
         id: panel
         readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
-        property real offsetScale: PowerState.open ? 0 : 1
+        property real offsetScale: PowerState.open && powerWindow.appearReady ? 0 : 1
         width: tiles.width
         height: tiles.height
         x: Pixel.snap((parent.width - width) / 2, panel.dpr)
@@ -553,6 +607,15 @@ ShellRoot {
         opacity: TransparencyState.transparent ? 1 : 1 - offsetScale
         focus: true
         Behavior on offsetScale { Anim {} }
+
+        onOffsetScaleChanged: {
+          if (offsetScale >= 0.999 && !PowerState.open && !PowerState.closePending) {
+            Qt.callLater(function() {
+              if (panel.offsetScale >= 0.999)
+                powerWindow.releaseIfClosed()
+            })
+          }
+        }
 
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: function(event) {
@@ -584,6 +647,8 @@ ShellRoot {
           anchors.centerIn: parent
           open: PowerState.open
         }
+      }
+    }
       }
     }
   }

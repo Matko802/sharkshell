@@ -191,6 +191,12 @@ Scope {
     root.cancelHold()
     root.open = true
     Daemon.send({ op: "launcher.search", query: "" })
+    root.focusView()
+  }
+
+  function focusView() {
+    if (viewLoader.item)
+      viewLoader.item.focusInput()
   }
 
   function launch(i) {
@@ -238,11 +244,11 @@ Scope {
       else
         ranges.push([positions[i], positions[i]])
     }
-    const c = selected ? M3.primary : root.matchColor
+    const c = selected ? M3.secondaryContainerOn : root.matchColor
     let out = ""
     let last = 0
     for (let i = 0; i < ranges.length; i++) {
-      out += esc(name.slice(last, ranges[i][0])) + "<font color=\"" + c + "\">" + esc(name.slice(ranges[i][0], ranges[i][1] + 1)) + "</font>"
+      out += esc(name.slice(last, ranges[i][0])) + "<b><font color=\"" + c + "\">" + esc(name.slice(ranges[i][0], ranges[i][1] + 1)) + "</font></b>"
       last = ranges[i][1] + 1
     }
     return out + esc(name.slice(last))
@@ -273,8 +279,8 @@ Scope {
       root.cancelHold()
   }
   onSelIdxChanged: {
-    if (list)
-      list.positionViewAtIndex(root.selIdx, ListView.Contain)
+    if (viewLoader.item && viewLoader.item.listView)
+      viewLoader.item.listView.positionViewAtIndex(root.selIdx, ListView.Contain)
   }
 
   TextMetrics {
@@ -285,8 +291,21 @@ Scope {
   }
   readonly property int boxWidth: Math.round(30 * tm.advanceWidth) + 82
 
-  PanelWindow {
-    anchors.top: true
+  Loader {
+    id: viewLoader
+    active: root.open || root.closePending
+    sourceComponent: Component {
+      PanelWindow {
+        id: window
+        property alias listView: list
+        property bool appearReady: false
+        function focusInput() { focusTimer.restart() }
+        Component.onCompleted: {
+          if (visible && root.open)
+            focusTimer.restart()
+          Qt.callLater(function() { window.appearReady = true })
+        }
+        anchors.top: true
     anchors.left: true
     anchors.right: true
     anchors.bottom: true
@@ -340,7 +359,7 @@ Scope {
       border.color: M3.borderActive
       radius: M3.shapeExtraLarge
       border.width: Pixel.hairline(card.dpr)
-      property real offsetScale: root.open ? 0 : 1
+      property real offsetScale: root.open && window.appearReady ? 0 : 1
       Behavior on offsetScale {
         Anim {}
       }
@@ -609,5 +628,8 @@ Scope {
         }
       }
     }
+  }
+    }
+    onLoaded: if (item && root.open) item.focusInput()
   }
 }
