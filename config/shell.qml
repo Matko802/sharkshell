@@ -16,7 +16,7 @@ ShellRoot {
   id: root
   property bool barEnabled: true
   property bool lockBlurEnabled: true
-  property bool lockCooldown: false
+  property bool lockLoaded: false
   readonly property var activeTop: ToplevelManager.activeToplevel
   readonly property bool fsActive: root.activeTop != null && root.activeTop.fullscreen
   readonly property bool barShown: barEnabled && (!root.fsActive
@@ -334,28 +334,34 @@ ShellRoot {
       }
     }
   }
+  function syncLockLoaded() {
+    if (LockState.locked) {
+      lockUnloadTimer.stop()
+      root.lockLoaded = true
+    } else if (root.lockLoaded) {
+      lockUnloadTimer.restart()
+    }
+  }
+
   Timer {
     id: lockUnloadTimer
     interval: 1500
-    onTriggered: root.lockCooldown = false
+    onTriggered: {
+      if (!LockState.locked)
+        root.lockLoaded = false
+    }
   }
 
   Connections {
     target: LockState
-    function onLockedChanged() {
-      if (LockState.locked) {
-        lockUnloadTimer.stop()
-        root.lockCooldown = false
-      } else if (lockLoader.active) {
-        root.lockCooldown = true
-        lockUnloadTimer.restart()
-      }
-    }
+    function onLockedChanged() { root.syncLockLoaded() }
   }
+
+  Component.onCompleted: root.syncLockLoaded()
 
   Loader {
     id: lockLoader
-    active: LockState.locked || root.lockCooldown
+    active: root.lockLoaded
     sourceComponent: Component {
       Lock {
         blurEnabled: root.lockBlurEnabled

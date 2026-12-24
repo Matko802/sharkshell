@@ -33,30 +33,26 @@ Scope {
         id: surf
         color: Theme.lockBg
 
-        property bool graceActive: false
         property bool uiVisible: true
         property string lockWallpaper: WallpaperState.effectiveLockPath
         property bool menuOpen: false
-        readonly property bool contentShown: surf.uiVisible && !surf.graceActive
+        readonly property bool contentShown: surf.uiVisible
         readonly property bool liquidCover: VisualizerState.followMusic && DynamicTheme.coverPath !== "" && WallpaperState.lockPath === ""
         readonly property bool liquidReady: lockLiquidLoader.item ? lockLiquidLoader.item.ready : false
 
         Component.onCompleted: {
           if (LockState.locked) {
-            surf.graceActive = true
             surf.uiVisible = true
             surf.menuOpen = false
             PowerState.forceClose()
             passwordBox.text = ""
             lockContext.currentText = ""
-            graceTimer.restart()
-            idleTimer.stop()
+            idleTimer.restart()
+            passwordBox.forceActiveFocus()
           }
         }
 
         function wake() {
-          if (surf.graceActive)
-            return
           surf.uiVisible = true
           idleTimer.restart()
           if (!IdleManager.wakeGuard)
@@ -64,16 +60,12 @@ Scope {
         }
 
         function goIdle() {
-          if (surf.graceActive)
-            return
           surf.uiVisible = false
           surf.menuOpen = false
           PowerState.forceClose()
         }
 
         function openMenu(section) {
-          if (surf.graceActive)
-            return
           if (surf.menuOpen) {
             surf.menuOpen = false
           } else {
@@ -146,12 +138,7 @@ Scope {
           anchors.fill: parent
           hoverEnabled: true
           cursorShape: surf.contentShown ? Qt.ArrowCursor : Qt.BlankCursor
-          onPositionChanged: {
-            if (graceActive)
-              LockState.locked = false
-            else
-              surf.wake()
-          }
+          onPositionChanged: surf.wake()
         }
 
         Rectangle {
@@ -333,26 +320,22 @@ Scope {
           anchors.fill: parent
           hoverEnabled: false
           onPressed: function(mouse) {
-            if (graceActive) {
-              LockState.locked = false
-            } else {
-              if (PowerState.open) {
-                const onPower = mouse.x >= lockPowerTiles.x && mouse.x < lockPowerTiles.x + lockPowerTiles.width
-                  && mouse.y >= lockPowerTiles.y && mouse.y < lockPowerTiles.y + lockPowerTiles.height
-                if (!onPower)
-                  PowerState.requestClose()
-              }
-              if (surf.menuOpen) {
-                const onBtn = mouse.y <= 30 && mouse.x >= surf.width - lockBar.qsBtnWidth
-                if (!onBtn) {
-                  const my = menuClip.y + lockMenu.y
-                  if (mouse.x < lockMenu.x || mouse.y < my || mouse.y > my + lockMenu.height)
-                    surf.menuOpen = false
-                }
-              }
-              surf.wake()
-              mouse.accepted = false
+            if (PowerState.open) {
+              const onPower = mouse.x >= lockPowerTiles.x && mouse.x < lockPowerTiles.x + lockPowerTiles.width
+                && mouse.y >= lockPowerTiles.y && mouse.y < lockPowerTiles.y + lockPowerTiles.height
+              if (!onPower)
+                PowerState.requestClose()
             }
+            if (surf.menuOpen) {
+              const onBtn = mouse.y <= 30 && mouse.x >= surf.width - lockBar.qsBtnWidth
+              if (!onBtn) {
+                const my = menuClip.y + lockMenu.y
+                if (mouse.x < lockMenu.x || mouse.y < my || mouse.y > my + lockMenu.height)
+                  surf.menuOpen = false
+              }
+            }
+            surf.wake()
+            mouse.accepted = false
           }
         }
 
@@ -436,26 +419,6 @@ Scope {
           }
         }
 
-        Text {
-          visible: graceActive
-          anchors.horizontalCenter: parent.horizontalCenter
-          anchors.verticalCenter: parent.verticalCenter
-          text: "Move your mouse or press any key to unlock"
-          color: M3.surfaceVariantOn
-          font.pixelSize: 13
-          font.family: Theme.fontFamily
-        }
-
-        Timer {
-          id: graceTimer
-          interval: 5000
-          onTriggered: {
-            graceActive = false
-            idleTimer.restart()
-            passwordBox.forceActiveFocus()
-          }
-        }
-
         Timer {
           id: idleTimer
           interval: 10000
@@ -466,19 +429,15 @@ Scope {
           target: LockState
           function onLockedChanged() {
             if (LockState.locked) {
-              graceActive = true
               surf.uiVisible = true
               surf.menuOpen = false
               PowerState.forceClose()
               passwordBox.text = ""
               lockContext.currentText = ""
-              graceTimer.restart()
-              idleTimer.stop()
+              idleTimer.restart()
             } else {
-              graceActive = false
               passwordBox.text = ""
               lockContext.currentText = ""
-              graceTimer.stop()
               idleTimer.stop()
               PowerState.forceClose()
             }
@@ -486,14 +445,12 @@ Scope {
         }
 
         Keys.onPressed: function(event) {
-          if (event.key === Qt.Key_Escape && (surf.menuOpen || PowerState.open) && !graceActive) {
+          if (event.key === Qt.Key_Escape && (surf.menuOpen || PowerState.open)) {
             event.accepted = true
             if (PowerState.open)
               PowerState.requestClose()
             if (surf.menuOpen)
               surf.menuOpen = false
-          } else if (graceActive) {
-            LockState.locked = false
           } else if (PowerState.open) {
             if (event.key === Qt.Key_Up || event.key === Qt.Key_Left) {
               lockPowerTiles.move(-1)
@@ -533,9 +490,7 @@ Scope {
             if (visible) {
               forceActiveFocus()
             } else if (LockState.locked) {
-              if (surf.graceActive)
-                surf.forceActiveFocus()
-              else if (surf.contentShown && !PowerState.open)
+              if (surf.contentShown && !PowerState.open)
                 passwordBox.forceActiveFocus()
             }
           }
