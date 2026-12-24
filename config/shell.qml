@@ -192,7 +192,7 @@ ShellRoot {
         active: (launcher.open || launcher.closePending)
           || (emojiPicker.open || emojiPicker.closePending)
           || (clipboard.open || clipboard.closePending)
-          || ((wallpaperPicker.opened || wallpaperPicker.closePending) && wallpaperPicker.imagesLoaded)
+          || (wallpaperPicker.opened || wallpaperPicker.closePending)
           || (avatarPicker.opened || avatarPicker.closePending)
           || ControlState.open
 

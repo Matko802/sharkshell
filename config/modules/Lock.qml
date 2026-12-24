@@ -77,6 +77,34 @@ Scope {
           }
         }
 
+        function handleKey(event) {
+          if (event.key === Qt.Key_Escape && (surf.menuOpen || PowerState.open)) {
+            event.accepted = true
+            if (PowerState.open)
+              PowerState.requestClose()
+            if (surf.menuOpen)
+              surf.menuOpen = false
+          } else if (PowerState.open) {
+            if (event.key === Qt.Key_Up || event.key === Qt.Key_Left) {
+              lockPowerTiles.move(-1)
+              event.accepted = true
+            } else if (event.key === Qt.Key_Down || event.key === Qt.Key_Right) {
+              lockPowerTiles.move(1)
+              event.accepted = true
+            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+              lockPowerTiles.activate(lockPowerTiles.selIdx)
+              event.accepted = true
+            } else if (event.key === Qt.Key_Tab) {
+              lockPowerTiles.move(1)
+              event.accepted = true
+            } else {
+              surf.wake()
+            }
+          } else {
+            surf.wake()
+          }
+        }
+
         Item {
           id: lockBg
           anchors.fill: parent
@@ -125,13 +153,6 @@ Scope {
           color: "black"
           opacity: surf.lockWallpaper !== "" ? 0.25 : 0
           visible: opacity > 0.01
-        }
-
-        ShaderEffect {
-          anchors.fill: parent
-          opacity: 0.09
-          visible: LockState.locked && surf.contentShown
-          fragmentShader: "varying highp vec2 qt_TexCoord0; float hash(highp vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); } void main() { float g = hash(qt_TexCoord0 * vec2(1920.0, 1080.0)); gl_FragColor = vec4(vec3(g), 1.0); }"
         }
 
         MouseArea {
@@ -268,7 +289,8 @@ Scope {
                   surf.wake()
                 }
 
-                Keys.onPressed: surf.wake()
+                Keys.priority: Keys.BeforeItem
+                Keys.onPressed: event => surf.handleKey(event)
 
                 onAccepted: {
                   if (passwordBox.text !== "")
@@ -441,34 +463,6 @@ Scope {
               idleTimer.stop()
               PowerState.forceClose()
             }
-          }
-        }
-
-        Keys.onPressed: function(event) {
-          if (event.key === Qt.Key_Escape && (surf.menuOpen || PowerState.open)) {
-            event.accepted = true
-            if (PowerState.open)
-              PowerState.requestClose()
-            if (surf.menuOpen)
-              surf.menuOpen = false
-          } else if (PowerState.open) {
-            if (event.key === Qt.Key_Up || event.key === Qt.Key_Left) {
-              lockPowerTiles.move(-1)
-              event.accepted = true
-            } else if (event.key === Qt.Key_Down || event.key === Qt.Key_Right) {
-              lockPowerTiles.move(1)
-              event.accepted = true
-            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-              lockPowerTiles.activate(lockPowerTiles.selIdx)
-              event.accepted = true
-            } else if (event.key === Qt.Key_Tab) {
-              lockPowerTiles.move(1)
-              event.accepted = true
-            } else {
-              surf.wake()
-            }
-          } else {
-            surf.wake()
           }
         }
 
