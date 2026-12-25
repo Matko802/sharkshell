@@ -998,7 +998,7 @@ pub fn draw_tray_menu(
                 viewport_w / 2.0,
                 empty_height / 2.0,
                 12.0,
-                theme.muted,
+                theme.on_surface_variant,
             );
         } else {
             let mut y = 0.0;
@@ -1032,11 +1032,21 @@ pub fn draw_tray_menu(
         fonts,
         icons,
     };
-    let card_color = theme.surface_container_low.with_alpha(theme.surface_alpha());
+    let card_color = theme
+        .surface_container_low
+        .with_alpha(theme.surface_alpha());
     let radius = theme.corner.round() as f32;
     painter.fill_rrect(card_x, card_y, card_w, card_h, radius, card_color);
     let hairline = 1.0 / s;
-    painter.stroke_rrect(card_x, card_y, card_w, card_h, radius, hairline, theme.outline);
+    painter.stroke_rrect(
+        card_x,
+        card_y,
+        card_w,
+        card_h,
+        radius,
+        hairline,
+        theme.primary,
+    );
     painter.draw_pixmap_at(&content, viewport_x, viewport_y);
     (painter.pixmap, layout)
 }
@@ -1056,16 +1066,19 @@ fn draw_tray_menu_row(
         let line_w = (w - 16.0).max(0.0);
         let line_x = x + (w - line_w) / 2.0;
         let line_y = y + (h - 1.0) / 2.0;
-        let alpha = (theme.muted.a as f32 * 0.4).round() as u8;
-        let color = Color { a: alpha, ..theme.muted };
+        let alpha = (theme.on_surface_variant.a as f32 * 0.4).round() as u8;
+        let color = Color {
+            a: alpha,
+            ..theme.on_surface_variant
+        };
         p.fill_rect(line_x, line_y, line_w, 1.0, color);
         return;
     }
     if hovered && spec.enabled {
         let color = Color {
-            r: theme.fg.r,
-            g: theme.fg.g,
-            b: theme.fg.b,
+            r: theme.on_surface.r,
+            g: theme.on_surface.g,
+            b: theme.on_surface.b,
             a: (0.08_f32 * 255.0).round() as u8,
         };
         p.fill_rrect(x, y, w, h, theme.shape_small(), color);
@@ -1074,7 +1087,7 @@ fn draw_tray_menu_row(
     let icon_cx = x + 10.0 + 8.0;
     if spec.checkable {
         if spec.checked {
-            p.draw_material_icon("check", icon_cx, mid_y, 14.0, theme.fg);
+            p.draw_material_icon("check", icon_cx, mid_y, 14.0, theme.on_surface);
         } else {
             let hw = 1.0 / scale.max(0.01);
             p.stroke_rect(
@@ -1083,7 +1096,7 @@ fn draw_tray_menu_row(
                 8.0,
                 8.0,
                 hw,
-                theme.border_strong,
+                theme.outline_role,
             );
         }
     } else if !spec.icon_name.is_empty() {
@@ -1100,10 +1113,14 @@ fn draw_tray_menu_row(
     let text_x = x + 10.0 + 16.0 + 8.0;
     let arrow_extra = if spec.show_arrow { 8.0 + 14.0 } else { 0.0 };
     let max_w = (w - 20.0 - 16.0 - 8.0 - arrow_extra).max(0.0);
-    let color = if spec.enabled { theme.fg } else { theme.muted };
+    let color = if spec.enabled {
+        theme.on_surface
+    } else {
+        theme.on_surface_variant
+    };
     p.draw_text_elided(&spec.text, text_x, mid_y, 12.0, color, max_w);
     if spec.show_arrow {
         let arrow_cx = x + w - 10.0 - 7.0;
-        p.draw_material_icon("chevron-right", arrow_cx, mid_y, 14.0, theme.fg);
+        p.draw_material_icon("chevron-right", arrow_cx, mid_y, 14.0, theme.on_surface);
     }
 }

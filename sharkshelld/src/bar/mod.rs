@@ -10,6 +10,8 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -23,6 +25,7 @@ use smithay_client_toolkit::compositor::{
 };
 use smithay_client_toolkit::delegate_dispatch2;
 use smithay_client_toolkit::delegate_registry;
+use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::registry_handlers;
@@ -44,6 +47,10 @@ use tiny_skia::Pixmap;
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
 use wayland_client::{Connection, QueueHandle};
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::{self, WpFractionalScaleV1};
+use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
+use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use draw::{
     draw_bar, draw_tray_menu, BarData, HitKind, Layout, TrayEntry, TrayMenuData, TrayMenuLayout,
@@ -76,6 +83,59 @@ enum AppEvent {
     TrayMenuResult(u64, Option<Vec<MenuEntry>>),
 }
 
+struct ScaleState {
+    scale_factor: i32,
+    preferred: Arc<AtomicU32>,
+    viewport: Option<WpViewport>,
+    fractional: Option<WpFractionalScaleV1>,
+}
+
+impl ScaleState {
+    fn render_scale(&self) -> f32 {
+        if self.viewport.is_some() {
+            let preferred = self.preferred.load(Ordering::Relaxed);
+            if preferred > 0 {
+                return preferred as f32 / 120.0;
+            }
+        }
+        self.scale_factor.max(1) as f32
+    }
+
+    fn set_output_scale(&mut self, factor: i32) -> bool {
+        let factor = factor.max(1);
+        let mut changed = self.scale_factor != factor;
+        self.scale_factor = factor;
+        if self.fractional.is_none() {
+            let next = (factor * 120) as u32;
+            if self.preferred.load(Ordering::Relaxed) != next {
+                self.preferred.store(next, Ordering::Relaxed);
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+struct PreferredScale {
+    preferred: Arc<AtomicU32>,
+}
+
+impl Dispatch2<WpFractionalScaleV1, App> for PreferredScale {
+    fn event(
+        &self,
+        state: &mut App,
+        _proxy: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _conn: &Connection,
+        _qh: &QueueHandle<App>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            self.preferred.store(scale, Ordering::Relaxed);
+            state.fractional_scale_changed();
+        }
+    }
+}
+
 struct BarSurface {
     output: wl_output::WlOutput,
     name: Option<String>,
@@ -84,7 +144,7 @@ struct BarSurface {
     buffer: Option<Buffer>,
     width: u32,
     height: u32,
-    scale: i32,
+    scale: ScaleState,
     configured: bool,
     layout: Layout,
     hover: Option<HitKind>,
@@ -110,7 +170,7 @@ struct TrayMenuSurface {
     buffer: Option<Buffer>,
     width: u32,
     height: u32,
-    scale: i32,
+    scale: ScaleState,
     configured: bool,
     layout: TrayMenuLayout,
     hover: Option<usize>,
@@ -204,6 +264,8 @@ struct App {
     compositor_state: CompositorState,
     layer_shell: LayerShell,
     shm: Shm,
+    viewporter: Option<WpViewporter>,
+    fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
     themed_pointer: Option<ThemedPointer<()>>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     cursor_icon: CursorIcon,
@@ -224,7 +286,7 @@ struct App {
     last_settings_check: Instant,
     last_idle_check: Instant,
     last_process_check: Instant,
-    last_tray_resolve_scale: i32,
+    last_tray_resolve_scale: f32,
     exit: bool,
     event_tx: channel::Sender<AppEvent>,
 }
@@ -237,6 +299,8 @@ impl App {
         compositor_state: CompositorState,
         layer_shell: LayerShell,
         shm: Shm,
+        viewporter: Option<WpViewporter>,
+        fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
         event_tx: channel::Sender<AppEvent>,
     ) -> Self {
         let icons = IconCache::new(DaemonState::default().theme.icon_theme);
@@ -247,6 +311,8 @@ impl App {
             compositor_state,
             layer_shell,
             shm,
+            viewporter,
+            fractional_scale_manager,
             themed_pointer: None,
             keyboard: None,
             cursor_icon: CursorIcon::Default,
@@ -267,7 +333,7 @@ impl App {
             last_settings_check: Instant::now(),
             last_idle_check: Instant::now(),
             last_process_check: Instant::now(),
-            last_tray_resolve_scale: 0,
+            last_tray_resolve_scale: 0.0,
             exit: false,
             event_tx,
         };
@@ -294,17 +360,68 @@ impl App {
         true
     }
 
-    fn max_scale(&self) -> i32 {
+    fn max_scale(&self) -> f32 {
         self.surfaces
             .iter()
-            .map(|s| s.scale)
-            .max()
-            .unwrap_or(1)
-            .max(1)
+            .map(|s| s.scale.render_scale())
+            .fold(0.0_f32, f32::max)
+            .max(1.0)
+    }
+
+    fn create_scale_state(
+        &self,
+        surface: &wl_surface::WlSurface,
+        qh: &QueueHandle<App>,
+        scale_factor: i32,
+    ) -> ScaleState {
+        let scale_factor = scale_factor.max(1);
+        let preferred = Arc::new(AtomicU32::new((scale_factor * 120) as u32));
+        let viewport = self
+            .viewporter
+            .as_ref()
+            .map(|viewporter| viewporter.get_viewport(surface, qh, ()));
+        let fractional = if viewport.is_some() {
+            self.fractional_scale_manager.as_ref().map(|manager| {
+                manager.get_fractional_scale(
+                    surface,
+                    qh,
+                    PreferredScale {
+                        preferred: preferred.clone(),
+                    },
+                )
+            })
+        } else {
+            None
+        };
+        surface.set_buffer_scale(if viewport.is_some() { 1 } else { scale_factor });
+        ScaleState {
+            scale_factor,
+            preferred,
+            viewport,
+            fractional,
+        }
+    }
+
+    fn fractional_scale_changed(&mut self) {
+        self.sync_tray_scale();
+        self.redraw_all();
+        if self.menu.is_some() {
+            self.redraw_menu_and_refresh();
+        }
+    }
+
+    fn sync_tray_scale(&mut self) -> bool {
+        let desired = self.max_scale();
+        if (desired - self.last_tray_resolve_scale).abs() > 0.001 && !self.tray_items.is_empty() {
+            self.resolve_tray_views();
+            return true;
+        }
+        false
     }
 
     fn resolve_tray_views(&mut self) {
-        let px = (16 * self.max_scale().max(1)) as u32;
+        let scale = self.max_scale();
+        let px = (16.0 * scale).round().max(1.0) as u32;
         let theme = self.state.theme.icon_theme.clone();
         self.icons.set_theme(theme);
         let mut views = Vec::new();
@@ -319,7 +436,7 @@ impl App {
             });
         }
         self.tray_views = views;
-        self.last_tray_resolve_scale = self.max_scale();
+        self.last_tray_resolve_scale = scale;
     }
 
     fn set_cursor_icon(&mut self, conn: &Connection, icon: CursorIcon, force: bool) {
@@ -352,15 +469,15 @@ impl App {
             return;
         };
         let output = bar.output.clone();
-        let bar_scale = bar.scale;
-        let scale = self
+        let bar_scale = bar.scale.scale_factor;
+        let output_scale = self
             .output_state
             .info(&output)
             .map(|i| i.scale_factor)
             .unwrap_or(bar_scale)
             .max(1);
         let surface = self.compositor_state.create_surface(qh);
-        surface.set_buffer_scale(scale);
+        let scale = self.create_scale_state(&surface, qh, output_scale);
         let layer = self.layer_shell.create_layer_surface(
             qh,
             surface,
@@ -467,7 +584,7 @@ impl App {
         };
         let width = surface.width.max(1) as f32;
         let height = surface.height.max(1) as f32;
-        let scale = surface.scale.max(1) as f32;
+        let scale = surface.scale.render_scale();
         let data = TrayMenuData {
             state: &self.state,
             entries: &menu.entries,
@@ -499,7 +616,12 @@ impl App {
             dst[3] = px[3];
         }
         let wl = surface.layer.wl_surface();
-        wl.set_buffer_scale(surface.scale.max(1));
+        if let Some(viewport) = &surface.scale.viewport {
+            viewport.set_destination(surface.width.max(1) as i32, surface.height.max(1) as i32);
+            wl.set_buffer_scale(1);
+        } else {
+            wl.set_buffer_scale(surface.scale.scale_factor.max(1));
+        }
         wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
         let _ = buffer.attach_to(&wl);
         surface.layer.commit();
@@ -523,10 +645,7 @@ impl App {
             if let Some(info) = self.output_state.info(output) {
                 for s in &mut self.surfaces {
                     if &s.output == output {
-                        let scale = info.scale_factor.max(1);
-                        if s.scale != scale {
-                            s.scale = scale;
-                        }
+                        s.scale.set_output_scale(info.scale_factor);
                         if s.name != info.name {
                             s.name = info.name.clone();
                         }
@@ -536,10 +655,10 @@ impl App {
             return;
         }
         let info = self.output_state.info(output);
-        let scale = info.as_ref().map(|i| i.scale_factor).unwrap_or(1).max(1);
+        let output_scale = info.as_ref().map(|i| i.scale_factor).unwrap_or(1).max(1);
         let name = info.as_ref().and_then(|i| i.name.clone());
         let surface = self.compositor_state.create_surface(qh);
-        surface.set_buffer_scale(scale);
+        let scale = self.create_scale_state(&surface, qh, output_scale);
         let layer = self.layer_shell.create_layer_surface(
             qh,
             surface,
@@ -744,10 +863,12 @@ impl App {
     fn handle_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::Daemon(value) => {
+                let is_theme = value.get("type").and_then(Value::as_str) == Some("theme");
                 let old_theme = self.state.theme.icon_theme.clone();
                 let old_lock = self.state.locked;
                 if self.state.apply_message(&value) {
-                    if self.state.theme.icon_theme != old_theme {
+                    if is_theme || self.state.theme.icon_theme != old_theme {
+                        self.icons.clear();
                         self.resolve_tray_views();
                     }
                     if self.state.locked != old_lock {
@@ -907,9 +1028,7 @@ impl App {
                 }
             }
         }
-        let desired_scale = self.max_scale();
-        if desired_scale != self.last_tray_resolve_scale && !self.tray_items.is_empty() {
-            self.resolve_tray_views();
+        if self.sync_tray_scale() {
             dirty = true;
         }
         if dirty {
@@ -935,7 +1054,7 @@ impl App {
         let surface = &mut self.surfaces[index];
         let width = surface.width.max(1) as f32;
         let height = surface.height.max(1) as f32;
-        let scale = surface.scale.max(1) as f32;
+        let scale = surface.scale.render_scale();
         if surface.name.is_none() {
             if let Some(info) = self.output_state.info(&surface.output) {
                 surface.name = info.name.clone();
@@ -990,7 +1109,12 @@ impl App {
             dst[3] = px[3];
         }
         let wl = surface.layer.wl_surface();
-        wl.set_buffer_scale(surface.scale.max(1));
+        if let Some(viewport) = &surface.scale.viewport {
+            viewport.set_destination(surface.width.max(1) as i32, surface.height.max(1) as i32);
+            wl.set_buffer_scale(1);
+        } else {
+            wl.set_buffer_scale(surface.scale.scale_factor.max(1));
+        }
         let zone = if visible && !self.state.ui.overview {
             31
         } else {
@@ -1451,9 +1575,7 @@ impl OutputHandler for App {
             let mut changed = false;
             for s in &mut self.surfaces {
                 if s.output == output {
-                    let scale = info.scale_factor.max(1);
-                    if s.scale != scale {
-                        s.scale = scale;
+                    if s.scale.set_output_scale(info.scale_factor) {
                         changed = true;
                     }
                     if s.name != info.name {
@@ -1463,10 +1585,8 @@ impl OutputHandler for App {
                 }
             }
             if self.menu_surface.as_ref().map_or(false, |s| s.output == output) {
-                let scale = info.scale_factor.max(1);
                 if let Some(menu_surface) = self.menu_surface.as_mut() {
-                    if menu_surface.scale != scale {
-                        menu_surface.scale = scale;
+                    if menu_surface.scale.set_output_scale(info.scale_factor) {
                         changed = true;
                     }
                 }
@@ -1532,7 +1652,7 @@ impl LayerShellHandler for App {
                 .as_ref()
                 .and_then(|s| self.output_state.info(&s.output));
             let logical = info.as_ref().and_then(|i| i.logical_size);
-            let scale = info
+            let output_scale = info
                 .as_ref()
                 .map(|i| i.scale_factor)
                 .unwrap_or(1)
@@ -1550,7 +1670,7 @@ impl LayerShellHandler for App {
                 default_h
             };
             if let Some(surface) = self.menu_surface.as_mut() {
-                surface.scale = scale;
+                surface.scale.set_output_scale(output_scale);
                 surface.width = new_w.max(1);
                 surface.height = new_h.max(1);
                 surface.configured = true;
@@ -1573,7 +1693,7 @@ impl LayerShellHandler for App {
             .map(|(w, _)| w as u32)
             .unwrap_or(1280);
         if let Some(info) = info {
-            surface.scale = info.scale_factor.max(1);
+            surface.scale.set_output_scale(info.scale_factor);
             if surface.name.is_none() {
                 surface.name = info.name;
             }
@@ -1820,6 +1940,10 @@ impl ShmHandler for App {
     }
 }
 
+wayland_client::delegate_noop!(App: ignore WpViewporter);
+wayland_client::delegate_noop!(App: ignore WpViewport);
+wayland_client::delegate_noop!(App: ignore WpFractionalScaleManagerV1);
+
 delegate_registry!(App);
 
 impl ProvidesRegistryState for App {
@@ -2060,6 +2184,9 @@ pub fn run() {
             return;
         }
     };
+    let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
+    let fractional_scale_manager: Option<WpFractionalScaleManagerV1> =
+        globals.bind(&qh, 1..=1, ()).ok();
     let registry_state = RegistryState::new(&globals);
     let output_state = OutputState::new(&globals, &qh);
     let seat_state = SeatState::new(&globals, &qh);
@@ -2082,6 +2209,8 @@ pub fn run() {
         compositor_state,
         layer_shell,
         shm,
+        viewporter,
+        fractional_scale_manager,
         tx.clone(),
     );
 

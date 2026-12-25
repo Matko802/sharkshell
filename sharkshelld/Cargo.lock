@@ -949,6 +949,7 @@ dependencies = [
  "tiny-skia",
  "turbojpeg",
  "wayland-client",
+ "wayland-protocols",
  "zbus",
 ]
 

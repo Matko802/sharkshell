@@ -141,6 +141,8 @@ pub fn material_codepoint(name: &str) -> Option<u32> {
         "application-x-executable" => 0xEB8E,
         "check" => 0xE5CA,
         "chevron-right" => 0xE5CC,
+        "search" => 0xE8B6,
+        "push_pin" => 0xF10D,
         _ => return None,
     };
     Some(cp)
@@ -175,7 +177,13 @@ impl IconCache {
     pub fn set_theme(&mut self, theme: String) {
         if self.theme_name != theme {
             self.theme_name = theme;
+            self.by_name.clear();
         }
+    }
+
+    pub fn clear(&mut self) {
+        self.by_name.clear();
+        self.by_path.clear();
     }
 
     pub fn themed_pixmap(&mut self, name: &str, px: u32) -> Option<Pixmap> {

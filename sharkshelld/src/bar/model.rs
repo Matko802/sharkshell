@@ -54,6 +54,15 @@ pub struct Theme {
     pub muted: Color,
     pub muted2: Color,
     pub surface_container_low: Color,
+    pub surface_container_highest: Color,
+    pub on_surface: Color,
+    pub on_surface_variant: Color,
+    pub outline_role: Color,
+    pub outline_variant_role: Color,
+    pub primary: Color,
+    pub on_primary: Color,
+    pub secondary_container: Color,
+    pub on_secondary_container: Color,
     pub error: Color,
     pub dark: bool,
     pub icon_theme: String,
@@ -73,6 +82,15 @@ impl Default for Theme {
             muted: Color::rgba(0x88, 0x88, 0x88, 255),
             muted2: Color::rgba(0x88, 0x88, 0x88, 255),
             surface_container_low: Color::rgba(0x1c, 0x1b, 0x1c, 255),
+            surface_container_highest: Color::rgba(0x36, 0x34, 0x35, 255),
+            on_surface: Color::rgba(0xe6, 0xe1, 0xe1, 255),
+            on_surface_variant: Color::rgba(0xcb, 0xc5, 0xca, 255),
+            outline_role: Color::rgba(0x94, 0x8f, 0x94, 255),
+            outline_variant_role: Color::rgba(0x49, 0x46, 0x4a, 255),
+            primary: Color::rgba(0xcb, 0xc4, 0xcb, 255),
+            on_primary: Color::rgba(0x32, 0x2f, 0x34, 255),
+            secondary_container: Color::rgba(0x4d, 0x4b, 0x4d, 255),
+            on_secondary_container: Color::rgba(0xec, 0xe6, 0xe9, 255),
             error: Color::rgba(0xff, 0x55, 0x55, 255),
             dark: true,
             icon_theme: "sharkshell-material".to_string(),
@@ -110,6 +128,10 @@ impl Theme {
 
     pub fn shape_full(&self) -> f32 {
         (self.corner * 2.0).round() as f32
+    }
+
+    pub fn shape_extra_large(&self) -> f32 {
+        (self.corner * 1.75).round() as f32
     }
 }
 
@@ -447,11 +469,21 @@ impl DaemonState {
     fn apply_theme(&mut self, msg: &Value) {
         let roles = msg.get("roles");
         let role = |key: &str, fallback: &str| -> String {
-            roles
-                .and_then(|r| r.get(key))
-                .and_then(Value::as_str)
-                .unwrap_or(fallback)
-                .to_string()
+            let lookup = |name: &str| {
+                roles
+                    .and_then(|r| r.get(name))
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+            };
+            if let Some(value) = lookup(key) {
+                return value.to_string();
+            }
+            for alias in [theme_camel(key), theme_snake(key)] {
+                if let Some(value) = lookup(&alias) {
+                    return value.to_string();
+                }
+            }
+            fallback.to_string()
         };
         self.theme.dark = msg
             .get("darkMode")
@@ -467,6 +499,20 @@ impl DaemonState {
         self.theme.muted2 = Color::from_hex(&role("outline", "#888888"), 1.0);
         self.theme.surface_container_low =
             Color::from_hex(&role("surface_container_low", "#1c1b1c"), 1.0);
+        self.theme.surface_container_highest =
+            Color::from_hex(&role("surface_container_highest", "#363435"), 1.0);
+        self.theme.on_surface = Color::from_hex(&role("on_surface", "#e6e1e1"), 1.0);
+        self.theme.on_surface_variant =
+            Color::from_hex(&role("on_surface_variant", "#cbc5ca"), 1.0);
+        self.theme.outline_role = Color::from_hex(&role("outline", "#948f94"), 1.0);
+        self.theme.outline_variant_role =
+            Color::from_hex(&role("outline_variant", "#49464a"), 1.0);
+        self.theme.primary = Color::from_hex(&role("primary", "#cbc4cb"), 1.0);
+        self.theme.on_primary = Color::from_hex(&role("on_primary", "#322f34"), 1.0);
+        self.theme.secondary_container =
+            Color::from_hex(&role("secondary_container", "#4d4b4d"), 1.0);
+        self.theme.on_secondary_container =
+            Color::from_hex(&role("on_secondary_container", "#ece6e9"), 1.0);
         self.theme.error = Color::from_hex("#ff5555", 1.0);
         if let Some(theme) = msg.get("iconTheme").and_then(Value::as_str) {
             if !theme.is_empty() {
@@ -597,6 +643,35 @@ impl DaemonState {
                 .unwrap_or(false);
         }
     }
+}
+
+fn theme_camel(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for (i, part) in name.split('_').enumerate() {
+        if i == 0 {
+            out.push_str(part);
+            continue;
+        }
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            out.extend(first.to_uppercase());
+            out.push_str(chars.as_str());
+        }
+    }
+    out
+}
+
+fn theme_snake(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.chars() {
+        if ch.is_uppercase() {
+            out.push('_');
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn parse_screen(value: Option<&Value>) -> Option<String> {

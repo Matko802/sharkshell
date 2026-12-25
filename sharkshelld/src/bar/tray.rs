@@ -117,6 +117,7 @@ pub fn start(tx: calloop::channel::Sender<Vec<TrayItem>>) {
                 }
             };
             let mut last_sig = String::from("<none>");
+            let dbus = zbus::fdo::DBusProxy::new(&conn).await.ok();
             loop {
                 let is_owner = owned.lock().map(|v| *v).unwrap_or(false);
                 let entries = if is_owner {
@@ -131,6 +132,21 @@ pub fn start(tx: calloop::channel::Sender<Vec<TrayItem>>) {
                 for entry in entries {
                     let (bus, path) = split_entry(&entry);
                     if bus.is_empty() || path.is_empty() {
+                        continue;
+                    }
+                    let alive = match &dbus {
+                        Some(proxy) => match zbus::names::BusName::try_from(bus.as_str()) {
+                            Ok(name) => proxy.name_has_owner(name).await.unwrap_or(true),
+                            Err(_) => false,
+                        },
+                        None => true,
+                    };
+                    if !alive {
+                        if is_owner {
+                            if let Ok(mut list) = registrations.lock() {
+                                list.retain(|registered| registered != &entry);
+                            }
+                        }
                         continue;
                     }
                     if let Some(item) = read_item(&conn, &bus, &path).await {
@@ -176,10 +192,7 @@ async fn read_item(conn: &zbus::Connection, bus: &str, path: &str) -> Option<Tra
     let proxy = zbus::Proxy::new(conn, bus, path, "org.kde.StatusNotifierItem")
         .await
         .ok()?;
-    let id = proxy
-        .get_property::<String>("Id")
-        .await
-        .unwrap_or_default();
+    let id = proxy.get_property::<String>("Id").await.ok()?;
     let title = proxy
         .get_property::<String>("Title")
         .await
