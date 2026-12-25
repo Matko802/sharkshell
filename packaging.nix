@@ -62,7 +62,6 @@ let
       makeWrapper "$out/libexec/sharkshell-qs" "$out/libexec/sharkshell-ui" \
         --argv0 sharkshell \
         --set SHARKSHELL_DAEMON 1 \
-        --set SHARKSHELL_NATIVE_BAR 1 \
         --set SHARKSHELL_TEXT_FONT "${departureFontFile}" \
         --set SHARKSHELL_MATERIAL_ICON_FONT "${qsConfig}/quickshell/fonts/material-icons.ttf" \
         --prefix LD_PRELOAD : "${lowmem}/lib/libsharkshell-lowmem.so" \

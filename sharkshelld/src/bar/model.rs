@@ -53,6 +53,7 @@ pub struct Theme {
     pub border_strong: Color,
     pub muted: Color,
     pub muted2: Color,
+    pub surface_container_low: Color,
     pub error: Color,
     pub dark: bool,
     pub icon_theme: String,
@@ -71,6 +72,7 @@ impl Default for Theme {
             border_strong: Color::rgba(0x88, 0x88, 0x88, 255),
             muted: Color::rgba(0x88, 0x88, 0x88, 255),
             muted2: Color::rgba(0x88, 0x88, 0x88, 255),
+            surface_container_low: Color::rgba(0x1c, 0x1b, 0x1c, 255),
             error: Color::rgba(0xff, 0x55, 0x55, 255),
             dark: true,
             icon_theme: "sharkshell-material".to_string(),
@@ -463,6 +465,8 @@ impl DaemonState {
         self.theme.border_strong = Color::from_hex(&role("outline", "#888888"), 1.0);
         self.theme.muted = Color::from_hex(&role("on_surface_variant", "#888888"), 1.0);
         self.theme.muted2 = Color::from_hex(&role("outline", "#888888"), 1.0);
+        self.theme.surface_container_low =
+            Color::from_hex(&role("surface_container_low", "#1c1b1c"), 1.0);
         self.theme.error = Color::from_hex("#ff5555", 1.0);
         if let Some(theme) = msg.get("iconTheme").and_then(Value::as_str) {
             if !theme.is_empty() {

@@ -1,10 +1,9 @@
 mod draw;
 mod icons;
 mod model;
-#[path = "../settings.rs"]
-mod settings;
 mod tray;
 
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -27,7 +26,12 @@ use smithay_client_toolkit::delegate_registry;
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::registry_handlers;
-use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler};
+use smithay_client_toolkit::seat::pointer::{
+    CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec, ThemedPointer,
+};
+use smithay_client_toolkit::seat::keyboard::{
+    KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers,
+};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::wlr_layer::{
     Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
@@ -38,29 +42,19 @@ use smithay_client_toolkit::shm::slot::{Buffer, SlotPool};
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use tiny_skia::Pixmap;
 use wayland_client::globals::registry_queue_init;
-use wayland_client::protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
+use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
 use wayland_client::{Connection, QueueHandle};
 
-use draw::{draw_bar, BarData, HitKind, Layout, TrayEntry};
+use draw::{
+    draw_bar, draw_tray_menu, BarData, HitKind, Layout, TrayEntry, TrayMenuData, TrayMenuLayout,
+};
 use icons::{Fonts, IconCache};
 use model::{
     clamp_pct, write_cava_conf, AudioState, BatteryState, DaemonState, VisMode, VisSettings,
 };
-use tray::TrayItem;
+use tray::{MenuEntry, TrayItem};
 
 const BAR_HEIGHT: f32 = 30.0;
-
-pub fn home() -> PathBuf {
-    PathBuf::from(env::var("HOME").unwrap_or_else(|_| "/".to_string()))
-}
-
-pub fn cache_dir() -> PathBuf {
-    env::var("XDG_CACHE_HOME")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".cache"))
-}
 
 fn socket_path() -> PathBuf {
     if let Ok(dir) = env::var("XDG_RUNTIME_DIR") {
@@ -79,6 +73,7 @@ enum AppEvent {
     VisFrame(u64, Vec<f64>),
     VisExit(u64),
     Tray(Vec<TrayItem>),
+    TrayMenuResult(u64, Option<Vec<MenuEntry>>),
 }
 
 struct BarSurface {
@@ -93,6 +88,32 @@ struct BarSurface {
     configured: bool,
     layout: Layout,
     hover: Option<HitKind>,
+    pointer: (f32, f32),
+}
+
+struct TrayMenuState {
+    owner_key: String,
+    bus: String,
+    menu_path: String,
+    entries: Vec<MenuEntry>,
+    loaded: bool,
+    expanded: HashSet<i32>,
+    scroll: f32,
+    request_id: u64,
+    anchor_x: f32,
+}
+
+struct TrayMenuSurface {
+    output: wl_output::WlOutput,
+    layer: LayerSurface,
+    pool: SlotPool,
+    buffer: Option<Buffer>,
+    width: u32,
+    height: u32,
+    scale: i32,
+    configured: bool,
+    layout: TrayMenuLayout,
+    hover: Option<usize>,
     pointer: (f32, f32),
 }
 
@@ -183,8 +204,13 @@ struct App {
     compositor_state: CompositorState,
     layer_shell: LayerShell,
     shm: Shm,
-    pointer: Option<wl_pointer::WlPointer>,
+    themed_pointer: Option<ThemedPointer<()>>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    cursor_icon: CursorIcon,
     surfaces: Vec<BarSurface>,
+    menu: Option<TrayMenuState>,
+    menu_surface: Option<TrayMenuSurface>,
+    menu_request_id: u64,
     state: DaemonState,
     audio: AudioState,
     battery: BatteryState,
@@ -221,8 +247,13 @@ impl App {
             compositor_state,
             layer_shell,
             shm,
-            pointer: None,
+            themed_pointer: None,
+            keyboard: None,
+            cursor_icon: CursorIcon::Default,
             surfaces: Vec::new(),
+            menu: None,
+            menu_surface: None,
+            menu_request_id: 0,
             state: DaemonState::default(),
             audio: AudioState::default(),
             battery: BatteryState::default(),
@@ -291,6 +322,198 @@ impl App {
         self.last_tray_resolve_scale = self.max_scale();
     }
 
+    fn set_cursor_icon(&mut self, conn: &Connection, icon: CursorIcon, force: bool) {
+        if !force && self.cursor_icon == icon {
+            return;
+        }
+        self.cursor_icon = icon;
+        if let Some(pointer) = self.themed_pointer.as_ref() {
+            let _ = pointer.set_cursor(conn, icon);
+        }
+    }
+
+    fn close_tray_menu(&mut self) {
+        self.menu_surface = None;
+        self.menu = None;
+    }
+
+    fn open_tray_menu(
+        &mut self,
+        qh: &QueueHandle<App>,
+        index: usize,
+        item: &TrayItem,
+        anchor_x: f32,
+    ) {
+        self.close_tray_menu();
+        if item.menu_path.is_empty() {
+            return;
+        }
+        let Some(bar) = self.surfaces.get(index) else {
+            return;
+        };
+        let output = bar.output.clone();
+        let bar_scale = bar.scale;
+        let scale = self
+            .output_state
+            .info(&output)
+            .map(|i| i.scale_factor)
+            .unwrap_or(bar_scale)
+            .max(1);
+        let surface = self.compositor_state.create_surface(qh);
+        surface.set_buffer_scale(scale);
+        let layer = self.layer_shell.create_layer_surface(
+            qh,
+            surface,
+            Layer::Overlay,
+            Some("sharkshell-tray-menu"),
+            Some(&output),
+        );
+        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        layer.set_exclusive_zone(-1);
+        layer.set_size(0, 0);
+        layer.commit();
+        let Ok(pool) = SlotPool::new(256, &self.shm) else {
+            return;
+        };
+        self.menu_surface = Some(TrayMenuSurface {
+            output,
+            layer,
+            pool,
+            buffer: None,
+            width: 0,
+            height: 0,
+            scale,
+            configured: false,
+            layout: TrayMenuLayout::default(),
+            hover: None,
+            pointer: (-1.0, -1.0),
+        });
+        self.menu_request_id += 1;
+        let request_id = self.menu_request_id;
+        self.menu = Some(TrayMenuState {
+            owner_key: item.key.clone(),
+            bus: item.bus.clone(),
+            menu_path: item.menu_path.clone(),
+            entries: Vec::new(),
+            loaded: false,
+            expanded: HashSet::new(),
+            scroll: 0.0,
+            request_id,
+            anchor_x,
+        });
+        let tx = self.event_tx.clone();
+        let bus = item.bus.clone();
+        let menu_path = item.menu_path.clone();
+        thread::spawn(move || {
+            let result = tray::fetch_menu(bus, menu_path);
+            let _ = tx.send(AppEvent::TrayMenuResult(request_id, result));
+        });
+    }
+
+    fn toggle_tray_menu(
+        &mut self,
+        qh: &QueueHandle<App>,
+        index: usize,
+        item: &TrayItem,
+        anchor_x: f32,
+    ) {
+        let same = self
+            .menu
+            .as_ref()
+            .map(|m| m.owner_key == item.key)
+            .unwrap_or(false);
+        if same {
+            self.close_tray_menu();
+        } else {
+            self.open_tray_menu(qh, index, item, anchor_x);
+        }
+    }
+
+    fn refresh_menu_hover(&mut self) -> bool {
+        let hover = {
+            let Some(surface) = self.menu_surface.as_ref() else {
+                return false;
+            };
+            let (x, y) = surface.pointer;
+            surface.layout.row_at(x, y).and_then(|idx| {
+                let row = &surface.layout.rows[idx];
+                if row.enabled && !row.separator {
+                    Some(idx)
+                } else {
+                    None
+                }
+            })
+        };
+        let Some(surface) = self.menu_surface.as_mut() else {
+            return false;
+        };
+        if surface.hover == hover {
+            return false;
+        }
+        surface.hover = hover;
+        true
+    }
+
+    fn redraw_menu(&mut self) {
+        let Some(surface) = self.menu_surface.as_mut() else {
+            return;
+        };
+        if !surface.configured {
+            return;
+        }
+        let Some(menu) = self.menu.as_mut() else {
+            return;
+        };
+        let width = surface.width.max(1) as f32;
+        let height = surface.height.max(1) as f32;
+        let scale = surface.scale.max(1) as f32;
+        let data = TrayMenuData {
+            state: &self.state,
+            entries: &menu.entries,
+            expanded: &menu.expanded,
+            loaded: menu.loaded,
+            scroll: menu.scroll,
+            anchor_x: menu.anchor_x,
+            hover: surface.hover,
+        };
+        let (pixmap, layout) =
+            draw_tray_menu(&data, &self.fonts, &mut self.icons, width, height, scale);
+        menu.scroll = layout.scroll;
+        let px_w = pixmap.width();
+        let px_h = pixmap.height();
+        let stride = (px_w * 4) as i32;
+        let Ok((buffer, canvas)) = surface.pool.create_buffer(
+            px_w as i32,
+            px_h as i32,
+            stride,
+            wl_shm::Format::Argb8888,
+        ) else {
+            return;
+        };
+        let src = pixmap.data();
+        for (dst, px) in canvas.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            dst[0] = px[2];
+            dst[1] = px[1];
+            dst[2] = px[0];
+            dst[3] = px[3];
+        }
+        let wl = surface.layer.wl_surface();
+        wl.set_buffer_scale(surface.scale.max(1));
+        wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
+        let _ = buffer.attach_to(&wl);
+        surface.layer.commit();
+        surface.buffer = Some(buffer);
+        surface.layout = layout;
+    }
+
+    fn redraw_menu_and_refresh(&mut self) {
+        self.redraw_menu();
+        if self.refresh_menu_hover() {
+            self.redraw_menu();
+        }
+    }
+
     fn ensure_surface(&mut self, qh: &QueueHandle<App>, output: &wl_output::WlOutput) {
         if self
             .surfaces
@@ -320,7 +543,7 @@ impl App {
         let layer = self.layer_shell.create_layer_surface(
             qh,
             surface,
-            Layer::Top,
+            Layer::Overlay,
             Some("sharkshell-bar"),
             Some(output),
         );
@@ -531,7 +754,13 @@ impl App {
                         self.update_vis_wanted();
                     }
                     self.update_vis_wanted();
+                    if self.menu.is_some() && (!self.state.ui.bar_shown || self.state.locked) {
+                        self.close_tray_menu();
+                    }
                     self.redraw_all();
+                    if self.menu.is_some() {
+                        self.redraw_menu_and_refresh();
+                    }
                 }
             }
             AppEvent::Audio(audio) => {
@@ -552,7 +781,28 @@ impl App {
             AppEvent::Tray(items) => {
                 self.tray_items = items;
                 self.resolve_tray_views();
+                let still_valid = self.menu.as_ref().map_or(false, |menu| {
+                    self.tray_items.iter().any(|item| {
+                        !item.passive
+                            && item.key == menu.owner_key
+                            && item.has_menu
+                            && item.menu_path == menu.menu_path
+                    })
+                });
+                if self.menu.is_some() && !still_valid {
+                    self.close_tray_menu();
+                }
                 self.redraw_all();
+            }
+            AppEvent::TrayMenuResult(request_id, result) => {
+                if self.menu.as_ref().map(|m| m.request_id) == Some(request_id) {
+                    if let Some(menu) = self.menu.as_mut() {
+                        menu.entries = result.unwrap_or_default();
+                        menu.loaded = true;
+                        menu.scroll = 0.0;
+                    }
+                    self.redraw_menu_and_refresh();
+                }
             }
         }
     }
@@ -809,7 +1059,15 @@ impl App {
         });
     }
 
-    fn handle_click(&mut self, index: usize, kind: HitKind, button: u32, x: f32, y: f32) {
+    fn handle_click(
+        &mut self,
+        qh: &QueueHandle<App>,
+        index: usize,
+        kind: HitKind,
+        button: u32,
+        x: f32,
+        y: f32,
+    ) {
         match kind {
             HitKind::Workspace(idx) => {
                 if self.state.niri_available && (button == 272 || button == 273) {
@@ -852,22 +1110,218 @@ impl App {
                 };
                 let px = x.round() as i32;
                 let py = y.round() as i32;
+                let anchor_x = self
+                    .surfaces
+                    .get(index)
+                    .and_then(|s| {
+                        s.layout
+                            .hits
+                            .iter()
+                            .rev()
+                            .find(|h| h.kind == HitKind::Tray(key.clone()))
+                            .map(|h| h.x + h.w / 2.0)
+                    })
+                    .unwrap_or(x);
                 if button == 273 {
                     if item.has_menu {
-                        tray::context_menu(item.bus, item.path, px, py);
+                        self.toggle_tray_menu(qh, index, &item, anchor_x);
                     }
                 } else if button == 274 {
+                    if self
+                        .menu
+                        .as_ref()
+                        .map(|m| m.owner_key == item.key)
+                        .unwrap_or(false)
+                    {
+                        self.close_tray_menu();
+                    }
                     tray::secondary_activate(item.bus, item.path, px, py);
                 } else if button == 272 {
                     if item.item_is_menu {
                         if item.has_menu {
-                            tray::context_menu(item.bus, item.path, px, py);
+                            self.toggle_tray_menu(qh, index, &item, anchor_x);
                         }
                     } else {
+                        if self
+                            .menu
+                            .as_ref()
+                            .map(|m| m.owner_key == item.key)
+                            .unwrap_or(false)
+                        {
+                            self.close_tray_menu();
+                        }
                         tray::activate(item.bus, item.path, px, py);
                     }
                 }
             }
+        }
+    }
+
+    fn handle_menu_pointer(&mut self, conn: &Connection, event: &PointerEvent) {
+        let x = event.position.0 as f32;
+        let y = event.position.1 as f32;
+        match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                let force = matches!(event.kind, PointerEventKind::Enter { .. });
+                let (hover, cursor) = {
+                    let Some(surface) = self.menu_surface.as_mut() else {
+                        return;
+                    };
+                    surface.pointer = (x, y);
+                    let row_idx = surface.layout.row_at(x, y);
+                    let hover = row_idx.and_then(|idx| {
+                        let row = &surface.layout.rows[idx];
+                        if row.enabled && !row.separator {
+                            Some(idx)
+                        } else {
+                            None
+                        }
+                    });
+                    let cursor = if hover.is_some() {
+                        CursorIcon::Pointer
+                    } else {
+                        CursorIcon::Default
+                    };
+                    (hover, cursor)
+                };
+                let changed = self
+                    .menu_surface
+                    .as_ref()
+                    .map(|s| s.hover != hover)
+                    .unwrap_or(false);
+                if changed {
+                    if let Some(surface) = self.menu_surface.as_mut() {
+                        surface.hover = hover;
+                    }
+                    self.redraw_menu();
+                }
+                self.set_cursor_icon(conn, cursor, force);
+            }
+            PointerEventKind::Leave { .. } => {
+                let changed = self
+                    .menu_surface
+                    .as_ref()
+                    .map(|s| s.hover.is_some())
+                    .unwrap_or(false);
+                if changed {
+                    if let Some(surface) = self.menu_surface.as_mut() {
+                        surface.hover = None;
+                    }
+                    self.redraw_menu();
+                }
+                self.set_cursor_icon(conn, CursorIcon::Default, true);
+            }
+            PointerEventKind::Press { button, .. } => {
+                if button != 272 {
+                    return;
+                }
+                let action = {
+                    let Some(surface) = self.menu_surface.as_ref() else {
+                        return;
+                    };
+                    let layout = &surface.layout;
+                    let in_card = x >= layout.card_x
+                        && x < layout.card_x + layout.card_w
+                        && y >= layout.card_y
+                        && y < layout.card_y + layout.card_h;
+                    if !in_card {
+                        0
+                    } else {
+                        match layout.row_at(x, y) {
+                            None => 1,
+                            Some(idx) => {
+                                let row = &layout.rows[idx];
+                                if row.separator || !row.enabled {
+                                    1
+                                } else if row.has_children && !row.is_child {
+                                    2
+                                } else {
+                                    3
+                                }
+                            }
+                        }
+                    }
+                };
+                if action == 0 {
+                    self.close_tray_menu();
+                } else if action == 2 {
+                    let row_id = self.menu_surface.as_ref().and_then(|s| {
+                        s.layout
+                            .row_at(x, y)
+                            .and_then(|idx| s.layout.rows.get(idx))
+                            .map(|r| r.id)
+                    });
+                    if let Some(row_id) = row_id {
+                        if let Some(menu) = self.menu.as_mut() {
+                            if !menu.expanded.remove(&row_id) {
+                                menu.expanded.insert(row_id);
+                            }
+                        }
+                        self.redraw_menu_and_refresh();
+                    }
+                } else if action == 3 {
+                    let payload = self.menu_surface.as_ref().and_then(|s| {
+                        let idx = s.layout.row_at(x, y)?;
+                        let row = s.layout.rows.get(idx)?;
+                        let menu = self.menu.as_ref()?;
+                        Some((menu.bus.clone(), menu.menu_path.clone(), row.id))
+                    });
+                    if let Some((bus, menu_path, id)) = payload {
+                        tray::send_menu_event(bus, menu_path, id);
+                        self.close_tray_menu();
+                    }
+                }
+            }
+            PointerEventKind::Axis { vertical, .. } => {
+                if vertical.is_none() {
+                    return;
+                }
+                let notches = if vertical.value120 != 0 {
+                    vertical.value120 as f32 / 120.0
+                } else if vertical.discrete != 0 {
+                    vertical.discrete as f32
+                } else if vertical.absolute != 0.0 {
+                    vertical.absolute as f32 / 10.0
+                } else {
+                    0.0
+                };
+                let delta = notches * 40.0;
+                if delta == 0.0 {
+                    return;
+                }
+                let can_scroll = self
+                    .menu_surface
+                    .as_ref()
+                    .map(|s| {
+                        let layout = &s.layout;
+                        x >= layout.card_x
+                            && x < layout.card_x + layout.card_w
+                            && y >= layout.card_y
+                            && y < layout.card_y + layout.card_h
+                            && layout.max_scroll > 0.0
+                    })
+                    .unwrap_or(false);
+                if !can_scroll {
+                    return;
+                }
+                let max_scroll = self
+                    .menu_surface
+                    .as_ref()
+                    .map(|s| s.layout.max_scroll)
+                    .unwrap_or(0.0);
+                let mut changed = false;
+                if let Some(menu) = self.menu.as_mut() {
+                    let next = (menu.scroll + delta).clamp(0.0, max_scroll);
+                    if (next - menu.scroll).abs() > 0.001 {
+                        menu.scroll = next;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.redraw_menu_and_refresh();
+                }
+            }
+            PointerEventKind::Release { .. } => {}
         }
     }
 
@@ -1008,8 +1462,20 @@ impl OutputHandler for App {
                     }
                 }
             }
+            if self.menu_surface.as_ref().map_or(false, |s| s.output == output) {
+                let scale = info.scale_factor.max(1);
+                if let Some(menu_surface) = self.menu_surface.as_mut() {
+                    if menu_surface.scale != scale {
+                        menu_surface.scale = scale;
+                        changed = true;
+                    }
+                }
+            }
             if changed {
                 self.redraw_all();
+                if self.menu.is_some() {
+                    self.redraw_menu_and_refresh();
+                }
             }
         }
     }
@@ -1020,12 +1486,27 @@ impl OutputHandler for App {
         _qh: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
+        if self
+            .menu_surface
+            .as_ref()
+            .map_or(false, |s| s.output == output)
+        {
+            self.close_tray_menu();
+        }
         self.surfaces.retain(|s| s.output != output);
     }
 }
 
 impl LayerShellHandler for App {
     fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
+        if self
+            .menu_surface
+            .as_ref()
+            .map_or(false, |s| s.layer.wl_surface() == layer.wl_surface())
+        {
+            self.close_tray_menu();
+            return;
+        }
         self.surfaces
             .retain(|s| s.layer.wl_surface() != layer.wl_surface());
         if self.surfaces.is_empty() {
@@ -1041,6 +1522,42 @@ impl LayerShellHandler for App {
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
+        if self
+            .menu_surface
+            .as_ref()
+            .map_or(false, |s| s.layer.wl_surface() == layer.wl_surface())
+        {
+            let info = self
+                .menu_surface
+                .as_ref()
+                .and_then(|s| self.output_state.info(&s.output));
+            let logical = info.as_ref().and_then(|i| i.logical_size);
+            let scale = info
+                .as_ref()
+                .map(|i| i.scale_factor)
+                .unwrap_or(1)
+                .max(1);
+            let default_w = logical.map(|(w, _)| w as u32).unwrap_or(1280);
+            let default_h = logical.map(|(_, h)| h as u32).unwrap_or(720);
+            let new_w = if configure.new_size.0 > 0 {
+                configure.new_size.0
+            } else {
+                default_w
+            };
+            let new_h = if configure.new_size.1 > 0 {
+                configure.new_size.1
+            } else {
+                default_h
+            };
+            if let Some(surface) = self.menu_surface.as_mut() {
+                surface.scale = scale;
+                surface.width = new_w.max(1);
+                surface.height = new_h.max(1);
+                surface.configured = true;
+            }
+            self.redraw_menu_and_refresh();
+            return;
+        }
         let Some(index) = self
             .surfaces
             .iter()
@@ -1092,9 +1609,21 @@ impl SeatHandler for App {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
-        if capability == Capability::Pointer && self.pointer.is_none() {
-            if let Ok(pointer) = self.seat_state.get_pointer(qh, &seat) {
-                self.pointer = Some(pointer);
+        if capability == Capability::Pointer && self.themed_pointer.is_none() {
+            let surface = self.compositor_state.create_surface(qh);
+            if let Ok(pointer) = self.seat_state.get_pointer_with_theme::<_, ()>(
+                qh,
+                &seat,
+                self.shm.wl_shm(),
+                surface,
+                ThemeSpec::default(),
+            ) {
+                self.themed_pointer = Some(pointer);
+            }
+        }
+        if capability == Capability::Keyboard && self.keyboard.is_none() {
+            if let Ok(keyboard) = self.seat_state.get_keyboard(qh, &seat, None) {
+                self.keyboard = Some(keyboard);
             }
         }
     }
@@ -1107,8 +1636,12 @@ impl SeatHandler for App {
         capability: Capability,
     ) {
         if capability == Capability::Pointer {
-            if let Some(pointer) = self.pointer.take() {
-                pointer.release();
+            self.themed_pointer = None;
+            self.cursor_icon = CursorIcon::Default;
+        }
+        if capability == Capability::Keyboard {
+            if let Some(keyboard) = self.keyboard.take() {
+                keyboard.release();
             }
         }
     }
@@ -1119,12 +1652,20 @@ impl SeatHandler for App {
 impl PointerHandler for App {
     fn pointer_frame(
         &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
+        conn: &Connection,
+        qh: &QueueHandle<Self>,
         _pointer: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
         for event in events {
+            let is_menu_surface = self
+                .menu_surface
+                .as_ref()
+                .map_or(false, |s| s.layer.wl_surface() == &event.surface);
+            if is_menu_surface {
+                self.handle_menu_pointer(conn, event);
+                continue;
+            }
             let Some(index) = self
                 .surfaces
                 .iter()
@@ -1136,6 +1677,7 @@ impl PointerHandler for App {
             let y = event.position.1 as f32;
             match event.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                    let force = matches!(event.kind, PointerEventKind::Enter { .. });
                     let hit = {
                         let s = &mut self.surfaces[index];
                         if !self.state.ui.bar_shown {
@@ -1150,12 +1692,19 @@ impl PointerHandler for App {
                         self.surfaces[index].hover = hit;
                         self.redraw_surface(index);
                     }
+                    let cursor = if self.surfaces[index].hover.is_some() {
+                        CursorIcon::Pointer
+                    } else {
+                        CursorIcon::Default
+                    };
+                    self.set_cursor_icon(conn, cursor, force);
                 }
                 PointerEventKind::Leave { .. } => {
                     if self.surfaces[index].hover.is_some() {
                         self.surfaces[index].hover = None;
                         self.redraw_surface(index);
                     }
+                    self.set_cursor_icon(conn, CursorIcon::Default, true);
                 }
                 PointerEventKind::Press { button, .. } => {
                     if !self.state.ui.bar_shown {
@@ -1163,7 +1712,7 @@ impl PointerHandler for App {
                     }
                     let hit = self.surfaces[index].layout.hit_at(x, y);
                     if let Some(kind) = hit {
-                        self.handle_click(index, kind, button, x, y);
+                        self.handle_click(qh, index, kind, button, x, y);
                     }
                 }
                 PointerEventKind::Release { .. } => {}
@@ -1193,6 +1742,75 @@ impl PointerHandler for App {
                 }
             }
         }
+    }
+}
+
+impl KeyboardHandler for App {
+    fn enter(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &wl_keyboard::WlKeyboard,
+        _surface: &wl_surface::WlSurface,
+        _serial: u32,
+        _raw: &[u32],
+        _keysyms: &[Keysym],
+    ) {
+    }
+
+    fn leave(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &wl_keyboard::WlKeyboard,
+        _surface: &wl_surface::WlSurface,
+        _serial: u32,
+    ) {
+    }
+
+    fn press_key(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &wl_keyboard::WlKeyboard,
+        _serial: u32,
+        event: KeyEvent,
+    ) {
+        if event.keysym == Keysym::Escape && self.menu.is_some() {
+            self.close_tray_menu();
+        }
+    }
+
+    fn repeat_key(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &wl_keyboard::WlKeyboard,
+        _serial: u32,
+        _event: KeyEvent,
+    ) {
+    }
+
+    fn release_key(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &wl_keyboard::WlKeyboard,
+        _serial: u32,
+        _event: KeyEvent,
+    ) {
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &wl_keyboard::WlKeyboard,
+        _serial: u32,
+        _modifiers: Modifiers,
+        _raw_modifiers: RawModifiers,
+        _layout: u32,
+    ) {
     }
 }
 
@@ -1405,36 +2023,54 @@ fn read_battery() -> BatteryState {
     out
 }
 
-fn main() {
-    unsafe {
-        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-    }
-    if unsafe { libc::getppid() } == 1 {
-        std::process::exit(0);
-    }
+pub fn run() {
     let conn = match Connection::connect_to_env() {
         Ok(conn) => conn,
         Err(err) => {
-            eprintln!("sharkshell-bar: cannot connect to wayland: {}", err);
-            std::process::exit(1);
+            eprintln!("sharkshelld: bar cannot connect to wayland: {}", err);
+            return;
         }
     };
     let (globals, mut event_queue) = match registry_queue_init::<App>(&conn) {
         Ok(parts) => parts,
         Err(err) => {
-            eprintln!("sharkshell-bar: registry init failed: {}", err);
-            std::process::exit(1);
+            eprintln!("sharkshelld: bar registry init failed: {}", err);
+            return;
         }
     };
     let qh = event_queue.handle();
-    let compositor_state = CompositorState::bind(&globals, &qh).expect("wl_compositor");
-    let layer_shell = LayerShell::bind(&globals, &qh).expect("wlr-layer-shell");
-    let shm = Shm::bind(&globals, &qh).expect("wl_shm");
+    let compositor_state = match CompositorState::bind(&globals, &qh) {
+        Ok(state) => state,
+        Err(err) => {
+            eprintln!("sharkshelld: bar wl_compositor unavailable: {}", err);
+            return;
+        }
+    };
+    let layer_shell = match LayerShell::bind(&globals, &qh) {
+        Ok(state) => state,
+        Err(err) => {
+            eprintln!("sharkshelld: bar wlr-layer-shell unavailable: {}", err);
+            return;
+        }
+    };
+    let shm = match Shm::bind(&globals, &qh) {
+        Ok(state) => state,
+        Err(err) => {
+            eprintln!("sharkshelld: bar wl_shm unavailable: {}", err);
+            return;
+        }
+    };
     let registry_state = RegistryState::new(&globals);
     let output_state = OutputState::new(&globals, &qh);
     let seat_state = SeatState::new(&globals, &qh);
 
-    let mut event_loop: EventLoop<App> = EventLoop::try_new().expect("event loop");
+    let mut event_loop: EventLoop<App> = match EventLoop::try_new() {
+        Ok(event_loop) => event_loop,
+        Err(err) => {
+            eprintln!("sharkshelld: bar event loop failed: {}", err);
+            return;
+        }
+    };
     let handle = event_loop.handle();
     let (tx, rx) = channel::channel::<AppEvent>();
     let (tray_tx, tray_rx) = channel::channel::<Vec<tray::TrayItem>>();
@@ -1495,7 +2131,7 @@ fn main() {
 
     loop {
         if let Err(err) = event_loop.dispatch(None, &mut app) {
-            eprintln!("sharkshell-bar: event loop error: {}", err);
+            eprintln!("sharkshelld: bar event loop error: {}", err);
             break;
         }
         if app.exit {

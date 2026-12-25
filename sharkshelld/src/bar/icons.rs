@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -139,6 +139,8 @@ pub fn material_codepoint(name: &str) -> Option<u32> {
         "bat-100-chg" | "bat-charged" => 0xE1A3,
         "bat-caution" => 0xE19C,
         "application-x-executable" => 0xEB8E,
+        "check" => 0xE5CA,
+        "chevron-right" => 0xE5CC,
         _ => return None,
     };
     Some(cp)
@@ -220,9 +222,22 @@ impl IconCache {
     fn icon_themes(&self) -> Vec<String> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
-        let mut queue: Vec<String> = vec![self.theme_name.clone()];
-        queue.extend(["sharkshell-material", "Adwaita", "hicolor"].map(str::to_string));
-        while let Some(theme) = queue.pop() {
+        let mut queue: VecDeque<String> = VecDeque::new();
+        queue.push_back(self.theme_name.clone());
+        let mut fallback_added = false;
+        loop {
+            let Some(theme) = queue.pop_front() else {
+                if fallback_added {
+                    break;
+                }
+                fallback_added = true;
+                for fallback in ["sharkshell-material", "Adwaita", "hicolor"] {
+                    if !seen.contains(fallback) {
+                        queue.push_back(fallback.to_string());
+                    }
+                }
+                continue;
+            };
             if !seen.insert(theme.clone()) {
                 continue;
             }
@@ -234,10 +249,10 @@ impl IconCache {
                         let Some(rest) = line.strip_prefix("Inherits=") else {
                             continue;
                         };
-                        for inherited in rest.split(',') {
+                        for inherited in rest.split([',', ';']) {
                             let inherited = inherited.trim();
                             if !inherited.is_empty() && !seen.contains(inherited) {
-                                queue.push(inherited.to_string());
+                                queue.push_back(inherited.to_string());
                             }
                         }
                     }
@@ -253,7 +268,7 @@ impl IconCache {
             for base in icon_base_dirs() {
                 let root = base.join(theme);
                 if root.is_dir() {
-                    walk_icons(&root, name, &mut index, 0);
+                    walk_icons(&root, &mut index, 0);
                 }
             }
             self.theme_index.insert(theme.to_string(), index);
@@ -438,7 +453,7 @@ fn application_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn walk_icons(dir: &Path, target: &str, index: &mut HashMap<String, PathBuf>, depth: usize) {
+fn walk_icons(dir: &Path, index: &mut HashMap<String, PathBuf>, depth: usize) {
     if depth > 6 {
         return;
     }
@@ -450,7 +465,7 @@ fn walk_icons(dir: &Path, target: &str, index: &mut HashMap<String, PathBuf>, de
         let Ok(entry) = entry else { continue };
         let path = entry.path();
         if path.is_dir() {
-            walk_icons(&path, target, index, depth + 1);
+            walk_icons(&path, index, depth + 1);
             continue;
         }
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -462,9 +477,6 @@ fn walk_icons(dir: &Path, target: &str, index: &mut HashMap<String, PathBuf>, de
         else {
             continue;
         };
-        if stem != target {
-            continue;
-        }
         let is_svg = name.ends_with(".svg");
         let better = match index.get(stem) {
             None => true,

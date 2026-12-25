@@ -1,12 +1,16 @@
+use std::collections::HashSet;
+use std::path::Path;
+
 use tiny_skia::{
     FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Rect, Stroke,
     Transform,
 };
 
-use crate::icons::{material_codepoint, Fonts, IconCache};
-use crate::model::{
-    clamp_pct, AudioState, BatteryState, Color, DaemonState, VisMode, VisSettings,
+use crate::bar::icons::{material_codepoint, Fonts, IconCache};
+use crate::bar::model::{
+    AudioState, BatteryState, Color, DaemonState, Theme, VisMode, VisSettings,
 };
+use crate::bar::tray::MenuEntry;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HitKind {
@@ -260,13 +264,15 @@ impl<'a> Painter<'a> {
         if metrics.width == 0 || metrics.height == 0 {
             return false;
         }
-        let left = cx * self.scale - metrics.width as f32 / 2.0;
-        let top = cy * self.scale - metrics.height as f32 / 2.0;
+        let (ascent, descent) = Self::line_metrics(font, px);
+        let baseline = (cy * self.scale + (ascent + descent) / 2.0).round();
+        let left = (cx * self.scale - metrics.width as f32 / 2.0).round();
+        let top = (baseline - (metrics.ymin as f32 + metrics.height as f32)).round();
         self.blend_glyph(
             metrics,
             &bitmap,
-            left.round() as i32,
-            top.round() as i32,
+            left as i32,
+            top as i32,
             color,
         );
         true
@@ -316,6 +322,78 @@ impl<'a> Painter<'a> {
         );
     }
 
+    fn draw_pixmap_at(&mut self, pix: &Pixmap, x: f32, y: f32) {
+        let px = (x * self.scale).round() as i32;
+        let py = (y * self.scale).round() as i32;
+        let (w0, h0) = (self.pixmap.width(), self.pixmap.height());
+        let Some(mut canvas) = PixmapMut::from_bytes(self.pixmap.data_mut(), w0, h0) else {
+            return;
+        };
+        let paint = PixmapPaint {
+            quality: tiny_skia::FilterQuality::Nearest,
+            ..Default::default()
+        };
+        canvas.draw_pixmap(px, py, pix.as_ref(), &paint, Transform::identity(), None);
+    }
+
+    fn stroke_rrect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, width: f32, color: Color) {
+        if color.a == 0 || w <= 0.0 || h <= 0.0 || width <= 0.0 {
+            return;
+        }
+        let s = self.scale;
+        let inset = width / 2.0;
+        let (x, y, w, h) = ((x + inset) * s, (y + inset) * s, (w - width) * s, (h - width) * s);
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let r = (radius - inset).max(0.0) * s;
+        let r = r.min(w / 2.0).min(h / 2.0);
+        if r <= 0.01 {
+            let paint = self.paint(color);
+            let stroke = Stroke { width: width * s, ..Default::default() };
+            let Some(rect) = Rect::from_xywh(x, y, w, h) else { return };
+            let mut pb = PathBuilder::new();
+            pb.push_rect(rect);
+            let Some(path) = pb.finish() else { return };
+            self.pixmap.as_mut().stroke_path(
+                &path,
+                &paint,
+                &stroke,
+                Transform::identity(),
+                None,
+            );
+            return;
+        }
+        let mut pb = PathBuilder::new();
+        pb.move_to(x + r, y);
+        pb.line_to(x + w - r, y);
+        pb.quad_to(x + w, y, x + w, y + r);
+        pb.line_to(x + w, y + h - r);
+        pb.quad_to(x + w, y + h, x + w - r, y + h);
+        pb.line_to(x + r, y + h);
+        pb.quad_to(x, y + h, x, y + h - r);
+        pb.line_to(x, y + r);
+        pb.quad_to(x, y, x + r, y);
+        pb.close();
+        let Some(path) = pb.finish() else { return };
+        let paint = self.paint(color);
+        let stroke = Stroke { width: width * s, ..Default::default() };
+        self.pixmap.as_mut().stroke_path(
+            &path,
+            &paint,
+            &stroke,
+            Transform::identity(),
+            None,
+        );
+    }
+
+    fn stroke_rect(&mut self, x: f32, y: f32, w: f32, h: f32, width: f32, color: Color) {
+        self.fill_rect(x, y, w, width, color);
+        self.fill_rect(x, y + h - width, w, width, color);
+        self.fill_rect(x, y + width, width, (h - width * 2.0).max(0.0), color);
+        self.fill_rect(x + w - width, y + width, width, (h - width * 2.0).max(0.0), color);
+    }
+
     fn stroke_polyline(&mut self, points: &[(f32, f32)], width: f32, color: Color) {
         if points.len() < 2 || color.a == 0 {
             return;
@@ -363,7 +441,7 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
 
     let mid_y = height / 2.0;
 
-    let mut workspaces: Vec<&crate::model::Workspace> = state
+    let mut workspaces: Vec<&crate::bar::model::Workspace> = state
         .workspaces
         .iter()
         .filter(|ws| {
@@ -423,11 +501,10 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
     }
 
     if let Some(win) = state.focused_window() {
-        if left_x > 0.0 {
-            left_x += 8.0;
-        }
+        left_x += 8.0;
         let app_id = win.app_id.as_str();
-        if !app_id.is_empty() {
+        let has_icon = !app_id.is_empty();
+        if has_icon {
             let px = (16.0 * scale).round().max(1.0) as u32;
             if let Some(icon) = painter.icons.app_icon_pixmap(app_id, px) {
                 let cx = left_x + 8.0;
@@ -439,7 +516,8 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
         if title.chars().count() > 40 {
             title = title.chars().take(39).collect::<String>() + "…";
         }
-        painter.draw_text_elided(&title, left_x, mid_y, 12.0, theme.fg, 256.0);
+        let max_width = if has_icon { 196.0 } else { 220.0 };
+        painter.draw_text_elided(&title, left_x, mid_y, 12.0, theme.fg, max_width);
     }
 
     let clock_text = data.clock_text;
@@ -499,9 +577,7 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
     if data.vis_visible {
         right_items.push((vis_w, 0));
     }
-    if !data.tray.is_empty() {
-        right_items.push((tray_w, 1));
-    }
+    right_items.push((tray_w, 1));
     right_items.push((lang_w, 2));
     right_items.push((qs_w, 3));
     let mut total_w = 0.0f32;
@@ -544,20 +620,20 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
                 layout.hits.push(HitBox {
                     kind: HitKind::Tray(entry.key.clone()),
                     x: tx,
-                    y: 0.0,
+                    y: 6.0,
                     w: 18.0,
-                    h: height,
+                    h: 18.0,
                 });
                 tx += 18.0 + 8.0;
             }
         } else if *kind == 2 {
-            painter.draw_text_left(&language, rx, mid_y, 12.0, theme.fg);
+            painter.draw_text_centered(&language, rx + *item_w / 2.0, mid_y, 12.0, theme.fg);
             layout.hits.push(HitBox {
                 kind: HitKind::Language,
                 x: rx,
-                y: 0.0,
+                y: 6.0,
                 w: *item_w,
-                h: height,
+                h: 18.0,
             });
         } else {
             let qs_hover = hover == Some(&HitKind::Quick) && !menu_open;
@@ -642,12 +718,18 @@ fn draw_visualizer(
         VisMode::Wave => {
             let n = wave_history.len();
             let count = 2usize.max(n.min(48));
-            let start = n.saturating_sub(count);
+            let start = n as isize - count as isize;
             let mut pts = Vec::with_capacity(count);
             for j in 0..count {
                 let px = x + (j as f32 / (count - 1) as f32) * width;
-                let value = if start + j < n {
-                    clamp_pct(wave_history[start + j].round() as i64) as f32
+                let idx = start + j as isize;
+                let raw = if idx >= 0 && (idx as usize) < n {
+                    wave_history[idx as usize]
+                } else {
+                    0.0
+                };
+                let value = if raw.is_finite() {
+                    raw.clamp(0.0, 100.0) as f32
                 } else {
                     0.0
                 };
@@ -660,8 +742,18 @@ fn draw_visualizer(
             let m = levels.len() / 2;
             let mut pts = Vec::with_capacity(m);
             for i in 0..m {
-                let vx = clamp_pct(levels[2 * i].round() as i64) as f32;
-                let vy = clamp_pct(levels[2 * i + 1].round() as i64) as f32;
+                let raw_x = levels[2 * i];
+                let raw_y = levels[2 * i + 1];
+                let vx = if raw_x.is_finite() {
+                    raw_x.clamp(0.0, 100.0) as f32
+                } else {
+                    0.0
+                };
+                let vy = if raw_y.is_finite() {
+                    raw_y.clamp(0.0, 100.0) as f32
+                } else {
+                    0.0
+                };
                 pts.push((
                     x + vx / 100.0 * width,
                     y + height - vy / 100.0 * height,
@@ -669,5 +761,349 @@ fn draw_visualizer(
             }
             painter.stroke_polyline(&pts, settings.thickness.max(1) as f32, color);
         }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TrayMenuRowHit {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub id: i32,
+    pub enabled: bool,
+    pub separator: bool,
+    pub has_children: bool,
+    pub is_child: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TrayMenuLayout {
+    pub card_x: f32,
+    pub card_y: f32,
+    pub card_w: f32,
+    pub card_h: f32,
+    pub viewport_x: f32,
+    pub viewport_y: f32,
+    pub viewport_w: f32,
+    pub viewport_h: f32,
+    pub content_height: f32,
+    pub scroll: f32,
+    pub max_scroll: f32,
+    pub rows: Vec<TrayMenuRowHit>,
+}
+
+impl TrayMenuLayout {
+    pub fn row_at(&self, x: f32, y: f32) -> Option<usize> {
+        if x < self.viewport_x
+            || x >= self.viewport_x + self.viewport_w
+            || y < self.viewport_y
+            || y >= self.viewport_y + self.viewport_h
+        {
+            return None;
+        }
+        self.rows
+            .iter()
+            .position(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+    }
+}
+
+pub struct TrayMenuData<'a> {
+    pub state: &'a DaemonState,
+    pub entries: &'a [MenuEntry],
+    pub expanded: &'a HashSet<i32>,
+    pub loaded: bool,
+    pub scroll: f32,
+    pub anchor_x: f32,
+    pub hover: Option<usize>,
+}
+
+struct MenuRowSpec {
+    id: i32,
+    text: String,
+    enabled: bool,
+    separator: bool,
+    checkable: bool,
+    checked: bool,
+    icon_name: String,
+    has_children: bool,
+    is_child: bool,
+    show_arrow: bool,
+    indent: f32,
+}
+
+impl MenuRowSpec {
+    fn height(&self) -> f32 {
+        if self.separator {
+            9.0
+        } else {
+            28.0
+        }
+    }
+}
+
+fn clean_label(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch == '_' {
+            let next = chars.get(i + 1).copied();
+            if next.map_or(true, |n| n != '_') {
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn flatten_menu_rows(entries: &[MenuEntry], expanded: &HashSet<i32>) -> Vec<MenuRowSpec> {
+    let mut rows = Vec::new();
+    for entry in entries {
+        if !entry.visible {
+            continue;
+        }
+        rows.push(MenuRowSpec {
+            id: entry.id,
+            text: clean_label(&entry.text),
+            enabled: entry.enabled,
+            separator: entry.separator,
+            checkable: entry.checkable,
+            checked: entry.checked,
+            icon_name: entry.icon_name.clone(),
+            has_children: entry.has_children,
+            is_child: false,
+            show_arrow: entry.has_children,
+            indent: 0.0,
+        });
+        if entry.has_children && expanded.contains(&entry.id) {
+            for child in &entry.children {
+                if !child.visible {
+                    continue;
+                }
+                rows.push(MenuRowSpec {
+                    id: child.id,
+                    text: clean_label(&child.text),
+                    enabled: child.enabled,
+                    separator: child.separator,
+                    checkable: child.checkable,
+                    checked: child.checked,
+                    icon_name: child.icon_name.clone(),
+                    has_children: child.has_children,
+                    is_child: true,
+                    show_arrow: false,
+                    indent: 12.0,
+                });
+            }
+        }
+    }
+    rows
+}
+
+fn text_line_height(fonts: &Fonts, size: f32, scale: f32) -> f32 {
+    fonts
+        .text
+        .as_ref()
+        .and_then(|font| font.horizontal_line_metrics(size * scale))
+        .map(|m| m.new_line_size / scale)
+        .unwrap_or(size * 1.2)
+}
+
+fn snap(v: f32, scale: f32) -> f32 {
+    (v * scale).round() / scale
+}
+
+pub fn draw_tray_menu(
+    data: &TrayMenuData<'_>,
+    fonts: &Fonts,
+    icons: &mut IconCache,
+    width: f32,
+    height: f32,
+    scale: f32,
+) -> (Pixmap, TrayMenuLayout) {
+    let pw = (width * scale).round().max(1.0) as u32;
+    let ph = (height * scale).round().max(1.0) as u32;
+    let mut pixmap = Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+    pixmap.fill(tiny_skia::Color::TRANSPARENT);
+    let theme = &data.state.theme;
+    let specs = flatten_menu_rows(data.entries, data.expanded);
+    let s = scale.max(0.01);
+    let empty_height = text_line_height(fonts, 12.0, s);
+    let content_height = if specs.is_empty() {
+        empty_height
+    } else {
+        specs.iter().map(MenuRowSpec::height).sum::<f32>()
+    };
+    let card_w = snap(240.0, s);
+    let card_y = snap(34.0, s);
+    let max_x = width - card_w - 8.0;
+    let card_x = snap(
+        (data.anchor_x - card_w / 2.0).min(max_x).max(8.0),
+        s,
+    );
+    let card_h = snap((content_height + 16.0).min(380.0), s);
+    let viewport_x = card_x + 8.0;
+    let viewport_y = card_y + 8.0;
+    let viewport_w = (card_w - 16.0).max(1.0);
+    let viewport_h = (card_h - 16.0).max(1.0);
+    let max_scroll = (content_height - viewport_h).max(0.0);
+    let scroll = data.scroll.clamp(0.0, max_scroll);
+    let mut layout = TrayMenuLayout {
+        card_x,
+        card_y,
+        card_w,
+        card_h,
+        viewport_x,
+        viewport_y,
+        viewport_w,
+        viewport_h,
+        content_height,
+        scroll,
+        max_scroll,
+        rows: Vec::new(),
+    };
+    let mut y = 0.0;
+    for spec in &specs {
+        let h = spec.height();
+        layout.rows.push(TrayMenuRowHit {
+            x: viewport_x + spec.indent,
+            y: viewport_y - scroll + y,
+            w: (viewport_w - spec.indent).max(0.0),
+            h,
+            id: spec.id,
+            enabled: spec.enabled,
+            separator: spec.separator,
+            has_children: spec.has_children,
+            is_child: spec.is_child,
+        });
+        y += h;
+    }
+    if !data.loaded {
+        return (pixmap, layout);
+    }
+    let cw = (viewport_w * s).round().max(1.0) as u32;
+    let ch = (viewport_h * s).round().max(1.0) as u32;
+    let mut content = Pixmap::new(cw, ch).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+    content.fill(tiny_skia::Color::TRANSPARENT);
+    {
+        let mut p = Painter {
+            pixmap: content,
+            scale: s,
+            fonts,
+            icons,
+        };
+        if specs.is_empty() {
+            p.draw_text_centered(
+                "No actions",
+                viewport_w / 2.0,
+                empty_height / 2.0,
+                12.0,
+                theme.muted,
+            );
+        } else {
+            let mut y = 0.0;
+            for (idx, spec) in specs.iter().enumerate() {
+                let h = spec.height();
+                let row_x = spec.indent;
+                let row_y = y - scroll;
+                let row_w = (viewport_w - spec.indent).max(0.0);
+                if row_y + h > 0.0 && row_y < viewport_h {
+                    let hovered = data.hover == Some(idx);
+                    draw_tray_menu_row(
+                        &mut p,
+                        spec,
+                        row_x,
+                        row_y,
+                        row_w,
+                        h,
+                        hovered,
+                        theme,
+                        s,
+                    );
+                }
+                y += h;
+            }
+        }
+        content = p.pixmap;
+    }
+    let mut painter = Painter {
+        pixmap,
+        scale: s,
+        fonts,
+        icons,
+    };
+    let card_color = theme.surface_container_low.with_alpha(theme.surface_alpha());
+    let radius = theme.corner.round() as f32;
+    painter.fill_rrect(card_x, card_y, card_w, card_h, radius, card_color);
+    let hairline = 1.0 / s;
+    painter.stroke_rrect(card_x, card_y, card_w, card_h, radius, hairline, theme.outline);
+    painter.draw_pixmap_at(&content, viewport_x, viewport_y);
+    (painter.pixmap, layout)
+}
+
+fn draw_tray_menu_row(
+    p: &mut Painter<'_>,
+    spec: &MenuRowSpec,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    hovered: bool,
+    theme: &Theme,
+    scale: f32,
+) {
+    if spec.separator {
+        let line_w = (w - 16.0).max(0.0);
+        let line_x = x + (w - line_w) / 2.0;
+        let line_y = y + (h - 1.0) / 2.0;
+        let alpha = (theme.muted.a as f32 * 0.4).round() as u8;
+        let color = Color { a: alpha, ..theme.muted };
+        p.fill_rect(line_x, line_y, line_w, 1.0, color);
+        return;
+    }
+    if hovered && spec.enabled {
+        let color = Color {
+            r: theme.fg.r,
+            g: theme.fg.g,
+            b: theme.fg.b,
+            a: (0.08_f32 * 255.0).round() as u8,
+        };
+        p.fill_rrect(x, y, w, h, theme.shape_small(), color);
+    }
+    let mid_y = y + h / 2.0;
+    let icon_cx = x + 10.0 + 8.0;
+    if spec.checkable {
+        if spec.checked {
+            p.draw_material_icon("check", icon_cx, mid_y, 14.0, theme.fg);
+        } else {
+            let hw = 1.0 / scale.max(0.01);
+            p.stroke_rect(
+                icon_cx - 4.0,
+                mid_y - 4.0,
+                8.0,
+                8.0,
+                hw,
+                theme.border_strong,
+            );
+        }
+    } else if !spec.icon_name.is_empty() {
+        let px = (16.0 * scale).round().max(1.0) as u32;
+        let pix = if spec.icon_name.starts_with('/') {
+            p.icons.file_pixmap(Path::new(&spec.icon_name), px)
+        } else {
+            p.icons.themed_pixmap(&spec.icon_name, px)
+        };
+        if let Some(pix) = pix {
+            p.draw_pixmap_centered(&pix, icon_cx, mid_y, 16.0, 16.0);
+        }
+    }
+    let text_x = x + 10.0 + 16.0 + 8.0;
+    let arrow_extra = if spec.show_arrow { 8.0 + 14.0 } else { 0.0 };
+    let max_w = (w - 20.0 - 16.0 - 8.0 - arrow_extra).max(0.0);
+    let color = if spec.enabled { theme.fg } else { theme.muted };
+    p.draw_text_elided(&spec.text, text_x, mid_y, 12.0, color, max_w);
+    if spec.show_arrow {
+        let arrow_cx = x + w - 10.0 - 7.0;
+        p.draw_material_icon("chevron-right", arrow_cx, mid_y, 14.0, theme.fg);
     }
 }

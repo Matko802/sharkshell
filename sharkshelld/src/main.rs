@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 
 mod apps;
 mod artwork;
+mod bar;
 mod colors;
 mod cover;
 #[allow(dead_code)]
@@ -450,6 +451,8 @@ fn serve(child: Option<Child>) -> ! {
     };
 
     let _inhibitor = hold_power_key_inhibitor();
+
+    thread::spawn(bar::run);
 
     let (idle_tx, idle_rx) = mpsc::channel::<Value>();
     let (look_tx, look_rx) = mpsc::channel::<Value>();

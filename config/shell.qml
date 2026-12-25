@@ -22,7 +22,6 @@ ShellRoot {
   readonly property bool barShown: barEnabled && (!root.fsActive
     || launcher.open || ControlState.open || ClockState.open || SettingsState.open
     || emojiPicker.open || clipboard.open)
-  readonly property bool nativeBar: Quickshell.env("SHARKSHELL_NATIVE_BAR") === "1"
 
   function screenName(s) {
     return s && s.name !== undefined ? String(s.name) : ""
@@ -133,24 +132,19 @@ ShellRoot {
     function onScreenChanged() { root.sendBarUi() }
   }
 
-  Process {
-    id: nativeBarProc
-    running: root.nativeBar
-    command: ["sharkshell-bar"]
-    onExited: {
-      if (root.nativeBar)
-        nativeBarRestart.restart()
-    }
+  Connections {
+    target: launcher
+    function onOpenChanged() { root.sendBarUi() }
   }
 
-  Timer {
-    id: nativeBarRestart
-    interval: 1000
-    repeat: false
-    onTriggered: {
-      if (root.nativeBar)
-        nativeBarProc.running = true
-    }
+  Connections {
+    target: emojiPicker
+    function onOpenChanged() { root.sendBarUi() }
+  }
+
+  Connections {
+    target: clipboard
+    function onOpenChanged() { root.sendBarUi() }
   }
 
   Variants {
@@ -163,28 +157,18 @@ ShellRoot {
         anchors.top: true
         anchors.left: true
         anchors.right: true
-        implicitHeight: barWindow.menuOpen ? modelData.height : Theme.barHeight
+        implicitHeight: menuBox.shown ? modelData.height : Theme.barHeight
         color: "transparent"
         exclusionMode: ExclusionMode.Auto
-        exclusiveZone: root.nativeBar ? 0 : (root.barShown && !OverviewState.open ? 31 : 0)
+        exclusiveZone: 0
         WlrLayershell.namespace: "quickshell"
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.keyboardFocus: (ClockState.open || SettingsState.open) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
-        readonly property bool blurWanted: !root.nativeBar && root.barShown && TransparencyState.transparent && !IdleManager.gaming
-        readonly property bool barVisible: root.barShown || menuBox.shown
-        readonly property bool menuOpen: menuBox.shown
-        visible: root.nativeBar ? menuBox.shown : barVisible
-        mask: Region { item: barWindow.menuOpen ? (root.nativeBar ? inputMenu : inputFull) : (root.nativeBar ? null : (root.barShown ? barLoader : null)) }
+        visible: menuBox.shown
+        mask: Region { item: menuBox.shown ? inputMenu : null }
         BackgroundEffect.blurRegion: Region {
-          Region { item: blurTracker }
-          Region {
-            item: TransparencyState.transparent && menuBox.shown ? menuBox.blurItem : null
-            radius: menuBox.blurItem ? menuBox.blurItem.radius : 0
-          }
-        }
-        Item {
-          id: inputFull
-          anchors.fill: parent
+          item: TransparencyState.transparent && menuBox.shown ? menuBox.blurItem : null
+          radius: menuBox.blurItem ? menuBox.blurItem.radius : 0
         }
         Item {
           id: inputMenu
@@ -211,31 +195,6 @@ ShellRoot {
                 avatarPicker.toggle()
             }
           }
-        }
-        Loader {
-          id: barLoader
-          anchors.top: parent.top
-          anchors.left: parent.left
-          anchors.right: parent.right
-          height: Theme.barHeight
-          active: !root.nativeBar
-          sourceComponent: Component {
-            Rectangle {
-              anchors.fill: parent
-              color: Theme.bg
-              opacity: root.barShown ? 1 : 0
-              visible: opacity > 0.01
-              Bar { anchors.fill: parent }
-            }
-          }
-        }
-        Rectangle {
-          id: blurTracker
-          anchors.top: parent.top
-          anchors.left: parent.left
-          width: barWindow.blurWanted ? Math.ceil(parent.width) : 0
-          height: barWindow.blurWanted ? Math.ceil(Theme.barHeight) : 0
-          color: "transparent"
         }
       }
     }

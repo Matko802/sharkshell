@@ -330,9 +330,9 @@ Scope {
           visible: opacity > 0.01
           Behavior on opacity { NumberAnimation { duration: 250; easing.type: Easing.OutCubic } }
 
-          Bar {
-            id: lockBar
-            rightOnly: true
+          LockControls {
+            id: lockControls
+            anchors.fill: parent
             menuOpen: surf.menuOpen
             onMenuRequested: section => surf.openMenu(section)
           }
@@ -349,7 +349,7 @@ Scope {
                 PowerState.requestClose()
             }
             if (surf.menuOpen) {
-              const onBtn = mouse.y <= 30 && mouse.x >= surf.width - lockBar.qsBtnWidth
+              const onBtn = mouse.y <= 30 && mouse.x >= surf.width - lockControls.qsBtnWidth
               if (!onBtn) {
                 const my = menuClip.y + lockMenu.y
                 if (mouse.x < lockMenu.x || mouse.y < my || mouse.y > my + lockMenu.height)

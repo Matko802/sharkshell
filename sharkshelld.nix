@@ -9,12 +9,6 @@ let
     printf 'fn main() {}\n' > $out/src/ctl.rs
     printf 'fn main() {}\n' > $out/src/colors.rs
     printf 'fn main() {}\n' > $out/src/gamescope_clipboard.rs
-    mkdir -p $out/src/bar
-    printf 'fn main() {}\n' > $out/src/bar/main.rs
-    touch $out/src/bar/model.rs
-    touch $out/src/bar/draw.rs
-    touch $out/src/bar/icons.rs
-    touch $out/src/bar/tray.rs
   '';
   appSrc = pkgs.runCommand "source" { } ''
     mkdir -p $out/fonts
@@ -28,7 +22,8 @@ let
     inherit version;
     src = depsSrc;
     cargoLock.lockFile = ./sharkshelld/Cargo.lock;
-    nativeBuildInputs = [ pkgs.cmake pkgs.nasm ];
+    nativeBuildInputs = [ pkgs.cmake pkgs.nasm pkgs.pkg-config ];
+    buildInputs = [ pkgs.libxkbcommon ];
     doCheck = false;
     dontFixup = true;
     installPhase = ''
@@ -43,7 +38,8 @@ pkgs.rustPlatform.buildRustPackage {
 
   src = appSrc;
   cargoLock.lockFile = ./sharkshelld/Cargo.lock;
-  nativeBuildInputs = [ pkgs.cmake pkgs.nasm ];
+  nativeBuildInputs = [ pkgs.cmake pkgs.nasm pkgs.pkg-config ];
+  buildInputs = [ pkgs.libxkbcommon ];
   preBuild = ''
     rm -rf target
     cp -r ${deps} target
@@ -51,12 +47,10 @@ pkgs.rustPlatform.buildRustPackage {
     find target -path '*/.fingerprint/sharkshelld-*' -exec rm -rf {} +
     find target -path '*/release/deps/sharkshelld-*' -exec rm -rf {} +
     find target -path '*/release/deps/sharkshellctl-*' -exec rm -rf {} +
-    find target -path '*/release/deps/sharkshell_bar-*' -exec rm -rf {} +
     find target -path '*/release/deps/shark_colors-*' -exec rm -rf {} +
     find target -path '*/release/deps/gamescope_clipboard-*' -exec rm -rf {} +
     find target -path '*/release/sharkshelld*' -exec rm -rf {} +
     find target -path '*/release/sharkshellctl*' -exec rm -rf {} +
-    find target -path '*/release/sharkshell-bar*' -exec rm -rf {} +
     find target -path '*/release/shark-colors*' -exec rm -rf {} +
     find target -path '*/release/gamescope-clipboard*' -exec rm -rf {} +
   '';

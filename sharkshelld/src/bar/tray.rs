@@ -5,7 +5,7 @@ use std::time::Duration;
 use zbus::message::Header;
 use zbus::OwnedObjectPath;
 
-use crate::icons::TrayIconSource;
+use crate::bar::icons::TrayIconSource;
 
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
@@ -15,11 +15,26 @@ pub struct TrayItem {
     pub key: String,
     pub bus: String,
     pub path: String,
+    pub menu_path: String,
     pub title: String,
     pub icon: TrayIconSource,
     pub passive: bool,
     pub item_is_menu: bool,
     pub has_menu: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct MenuEntry {
+    pub id: i32,
+    pub text: String,
+    pub enabled: bool,
+    pub visible: bool,
+    pub separator: bool,
+    pub has_children: bool,
+    pub checkable: bool,
+    pub checked: bool,
+    pub icon_name: String,
+    pub children: Vec<MenuEntry>,
 }
 
 struct Watcher {
@@ -97,7 +112,7 @@ pub fn start(tx: calloop::channel::Sender<Vec<TrayItem>>) {
             {
                 Ok(conn) => conn,
                 Err(err) => {
-                    eprintln!("sharkshell-bar: tray bus unavailable: {}", err);
+                    eprintln!("sharkshelld: bar tray bus unavailable: {}", err);
                     return;
                 }
             };
@@ -189,11 +204,13 @@ async fn read_item(conn: &zbus::Connection, bus: &str, path: &str) -> Option<Tra
         .get_property::<bool>("ItemIsMenu")
         .await
         .unwrap_or(false);
-    let has_menu = proxy
+    let menu_path = proxy
         .get_property::<OwnedObjectPath>("Menu")
         .await
-        .map(|p| p.as_str() != "/")
-        .unwrap_or(false);
+        .map(|p| p.as_str().to_string())
+        .unwrap_or_default();
+    let has_menu = !menu_path.is_empty() && menu_path != "/";
+    let menu_path = if has_menu { menu_path } else { String::new() };
     let key = format!("{}{}", bus, path);
     let display_id = if !id.trim().is_empty() {
         id
@@ -206,6 +223,7 @@ async fn read_item(conn: &zbus::Connection, bus: &str, path: &str) -> Option<Tra
         key,
         bus: bus.to_string(),
         path: path.to_string(),
+        menu_path,
         title: if title.is_empty() { display_id } else { title },
         icon: TrayIconSource {
             name: icon_name,
@@ -223,6 +241,8 @@ fn signature(items: &[TrayItem]) -> String {
     for item in items {
         out.push_str(&item.key);
         out.push('|');
+        out.push_str(&item.menu_path);
+        out.push('|');
         out.push_str(&item.title);
         out.push('|');
         out.push_str(&item.icon.name);
@@ -230,6 +250,9 @@ fn signature(items: &[TrayItem]) -> String {
         out.push_str(&item.icon.theme_path);
         out.push('|');
         out.push(if item.passive { '1' } else { '0' });
+        out.push('|');
+        out.push(if item.item_is_menu { '1' } else { '0' });
+        out.push(if item.has_menu { '1' } else { '0' });
         out.push('|');
         for (w, h, data) in &item.icon.pixmaps {
             out.push_str(&format!("{}x{}:{}:", w, h, data.len()));
@@ -269,24 +292,177 @@ pub fn secondary_activate(bus: String, path: String, x: i32, y: i32) {
     });
 }
 
-pub fn context_menu(bus: String, path: String, x: i32, y: i32) {
-    thread::spawn(move || {
-        zbus::block_on(async move {
-            if let Ok(conn) = zbus::Connection::session().await {
-                if let Ok(proxy) = zbus::Proxy::new(&conn, bus.as_str(), path.as_str(), "org.kde.StatusNotifierItem").await {
-                    let _ = proxy.call_method("ContextMenu", &(x, y)).await;
-                }
-            }
-        });
-    });
-}
-
 pub fn scroll(bus: String, path: String, delta: i32) {
     thread::spawn(move || {
         zbus::block_on(async move {
             if let Ok(conn) = zbus::Connection::session().await {
                 if let Ok(proxy) = zbus::Proxy::new(&conn, bus.as_str(), path.as_str(), "org.kde.StatusNotifierItem").await {
                     let _ = proxy.call_method("Scroll", &(delta, "vertical")).await;
+                }
+            }
+        });
+    });
+}
+
+fn unwrap_variant<'a, 'b>(value: &'b zbus::Variant<'a>) -> &'b zbus::Variant<'a> {
+    match value {
+        zbus::Variant::Variant(inner) => unwrap_variant(inner),
+        _ => value,
+    }
+}
+
+fn variant_i32(value: &zbus::Variant<'_>) -> Option<i32> {
+    match unwrap_variant(value) {
+        zbus::Variant::I32(v) => Some(*v),
+        zbus::Variant::U32(v) => Some(*v as i32),
+        zbus::Variant::I64(v) => Some(*v as i32),
+        zbus::Variant::U64(v) => Some(*v as i32),
+        zbus::Variant::I16(v) => Some(*v as i32),
+        zbus::Variant::U16(v) => Some(*v as i32),
+        zbus::Variant::U8(v) => Some(*v as i32),
+        _ => None,
+    }
+}
+
+fn variant_bool(value: &zbus::Variant<'_>) -> Option<bool> {
+    match unwrap_variant(value) {
+        zbus::Variant::Bool(v) => Some(*v),
+        _ => None,
+    }
+}
+
+fn variant_string(value: &zbus::Variant<'_>) -> Option<String> {
+    match unwrap_variant(value) {
+        zbus::Variant::Str(v) => Some(v.to_string()),
+        _ => None,
+    }
+}
+
+fn parse_node(structure: &zbus::Structure<'_>) -> Option<MenuEntry> {
+    let fields = structure.fields();
+    if fields.len() < 3 {
+        return None;
+    }
+    let id = variant_i32(&fields[0])?;
+    let props = match unwrap_variant(&fields[1]) {
+        zbus::Variant::Dict(dict) => dict,
+        _ => return None,
+    };
+    let child_list = match unwrap_variant(&fields[2]) {
+        zbus::Variant::Array(array) => array,
+        _ => return None,
+    };
+    let mut text = String::new();
+    let mut enabled = true;
+    let mut visible = true;
+    let mut separator = false;
+    let mut toggle_type = String::new();
+    let mut toggle_state = 0i32;
+    let mut children_display = String::new();
+    let mut icon_name = String::new();
+    for (key, value) in props.iter() {
+        let Some(key) = variant_string(key) else {
+            continue;
+        };
+        match key.as_str() {
+            "label" => {
+                if let Some(value) = variant_string(value) {
+                    text = value;
+                }
+            }
+            "enabled" => {
+                if let Some(value) = variant_bool(value) {
+                    enabled = value;
+                }
+            }
+            "visible" => {
+                if let Some(value) = variant_bool(value) {
+                    visible = value;
+                }
+            }
+            "type" => {
+                if let Some(value) = variant_string(value) {
+                    separator = value == "separator";
+                }
+            }
+            "toggle-type" => {
+                if let Some(value) = variant_string(value) {
+                    toggle_type = value;
+                }
+            }
+            "toggle-state" => {
+                if let Some(value) = variant_i32(value) {
+                    toggle_state = value;
+                }
+            }
+            "children-display" => {
+                if let Some(value) = variant_string(value) {
+                    children_display = value;
+                }
+            }
+            "icon-name" | "icon" => {
+                if let Some(value) = variant_string(value) {
+                    if icon_name.is_empty() {
+                        icon_name = value;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut children = Vec::new();
+    for child in child_list.iter() {
+        let zbus::Variant::Structure(structure) = unwrap_variant(child) else {
+            continue;
+        };
+        if let Some(entry) = parse_node(structure) {
+            children.push(entry);
+        }
+    }
+    let has_children = children_display == "submenu" || !children.is_empty();
+    let checkable = toggle_type == "checkmark" || toggle_type == "radio";
+    Some(MenuEntry {
+        id,
+        text,
+        enabled,
+        visible,
+        separator,
+        has_children,
+        checkable,
+        checked: toggle_state == 1,
+        icon_name,
+        children,
+    })
+}
+
+pub fn fetch_menu(bus: String, menu_path: String) -> Option<Vec<MenuEntry>> {
+    zbus::block_on(async move {
+        let conn = zbus::Connection::session().await.ok()?;
+        let proxy = zbus::Proxy::new(&conn, bus.as_str(), menu_path.as_str(), "com.canonical.dbusmenu")
+            .await
+            .ok()?;
+        let _ = proxy.call_method("AboutToShow", &0i32).await;
+        let reply = proxy
+            .call_method("GetLayout", &(0i32, -1i32, Vec::<String>::new()))
+            .await
+            .ok()?;
+        let body = reply.body();
+        let tuple = body
+            .deserialize::<zbus::DynamicTuple<(u32, zbus::OwnedStructure)>>()
+            .ok()?;
+        let (_, layout) = tuple.0;
+        let root = parse_node(&layout.0)?;
+        Some(root.children)
+    })
+}
+
+pub fn send_menu_event(bus: String, menu_path: String, id: i32) {
+    thread::spawn(move || {
+        zbus::block_on(async move {
+            if let Ok(conn) = zbus::Connection::session().await {
+                if let Ok(proxy) = zbus::Proxy::new(&conn, bus.as_str(), menu_path.as_str(), "com.canonical.dbusmenu").await {
+                    let data = zbus::Variant::new(0i32);
+                    let _ = proxy.call_method("Event", &(id, "clicked", data, 0u32)).await;
                 }
             }
         });
