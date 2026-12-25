@@ -1,9 +1,10 @@
 use std::collections::HashSet;
 use std::path::Path;
+use std::rc::Rc;
 
 use tiny_skia::{
-    FillRule, LineCap, LineJoin, Mask, Paint, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Rect,
-    Stroke, Transform,
+    FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, PathBuilder, Pixmap, PixmapMut,
+    PixmapPaint, Rect, Stroke, Transform,
 };
 
 use crate::bar::icons::{material_codepoint, Fonts, IconCache};
@@ -55,7 +56,7 @@ impl Layout {
 #[derive(Clone, Debug)]
 pub struct TrayEntry {
     pub key: String,
-    pub pixmap: Option<Pixmap>,
+    pub pixmap: Option<Rc<Pixmap>>,
 }
 
 pub struct BarData<'a> {
@@ -162,36 +163,62 @@ impl<'a> Painter<'a> {
             return;
         }
         let s = self.scale;
+        let pw = self.pixmap.width() as i32;
+        let ph = self.pixmap.height() as i32;
         let (x, y, w, h) = (clip_x * s, clip_y * s, clip_w * s, clip_h * s);
+        let circle_cx = cx * s;
+        let circle_cy = cy * s;
+        let circle_r = radius * s;
+        let bx0 = (circle_cx - circle_r - 1.0).floor().max(x.floor()).max(0.0) as i32;
+        let by0 = (circle_cy - circle_r - 1.0).floor().max(y.floor()).max(0.0) as i32;
+        let bx1 = (circle_cx + circle_r + 1.0).ceil().min((x + w).ceil()).min(pw as f32) as i32;
+        let by1 = (circle_cy + circle_r + 1.0).ceil().min((y + h).ceil()).min(ph as f32) as i32;
+        if bx0 >= bx1 || by0 >= by1 {
+            return;
+        }
+        let bw = (bx1 - bx0) as u32;
+        let bh = (by1 - by0) as u32;
+        let Some(mut tmp) = Pixmap::new(bw, bh) else { return };
+        let ox = bx0 as f32;
+        let oy = by0 as f32;
         let r = (clip_radius * s).max(0.0).min(w / 2.0).min(h / 2.0);
+        let lx = x - ox;
+        let ly = y - oy;
         let mut clip = PathBuilder::new();
-        clip.move_to(x + r, y);
-        clip.line_to(x + w - r, y);
-        clip.quad_to(x + w, y, x + w, y + r);
-        clip.line_to(x + w, y + h - r);
-        clip.quad_to(x + w, y + h, x + w - r, y + h);
-        clip.line_to(x + r, y + h);
-        clip.quad_to(x, y + h, x, y + h - r);
-        clip.line_to(x, y + r);
-        clip.quad_to(x, y, x + r, y);
+        clip.move_to(lx + r, ly);
+        clip.line_to(lx + w - r, ly);
+        clip.quad_to(lx + w, ly, lx + w, ly + r);
+        clip.line_to(lx + w, ly + h - r);
+        clip.quad_to(lx + w, ly + h, lx + w - r, ly + h);
+        clip.line_to(lx + r, ly + h);
+        clip.quad_to(lx, ly + h, lx, ly + h - r);
+        clip.line_to(lx, ly + r);
+        clip.quad_to(lx, ly, lx + r, ly);
         clip.close();
         let Some(clip_path) = clip.finish() else { return };
-        let mut mask = match Mask::new(self.pixmap.width(), self.pixmap.height()) {
-            Some(mask) => mask,
-            None => return,
-        };
+        let Some(mut mask) = Mask::new(bw, bh) else { return };
         mask.fill_path(&clip_path, FillRule::Winding, true, Transform::identity());
         let mut circle = PathBuilder::new();
-        circle.push_circle(cx * s, cy * s, radius * s);
+        circle.push_circle(circle_cx - ox, circle_cy - oy, circle_r);
         let Some(circle_path) = circle.finish() else { return };
         let paint = self.paint(color);
-        self.pixmap.as_mut().fill_path(
+        tmp.as_mut().fill_path(
             &circle_path,
             &paint,
             FillRule::Winding,
             Transform::identity(),
             Some(&mask),
         );
+        let pw_full = self.pixmap.width();
+        let ph_full = self.pixmap.height();
+        let Some(mut canvas) = PixmapMut::from_bytes(self.pixmap.data_mut(), pw_full, ph_full) else {
+            return;
+        };
+        let paint = PixmapPaint {
+            quality: FilterQuality::Nearest,
+            ..Default::default()
+        };
+        canvas.draw_pixmap(bx0, by0, tmp.as_ref(), &paint, Transform::identity(), None);
     }
 
     fn text_font(&self) -> Option<&'a fontdue::Font> {
@@ -203,15 +230,43 @@ impl<'a> Painter<'a> {
     }
 
     pub(crate) fn text_width(&self, text: &str, size: f32) -> f32 {
-        let Some(font) = self.text_font() else {
+        if self.text_font().is_none() {
             return 0.0;
-        };
+        }
         let px = size * self.scale;
         let mut width = 0.0;
         for ch in text.chars() {
-            width += font.metrics(ch, px).advance_width;
+            if let Some(glyph) = self.fonts.glyph(false, ch, px) {
+                width += glyph.advance;
+            }
         }
         width / self.scale
+    }
+
+    fn char_width(&self, ch: char, size: f32) -> f32 {
+        let px = size * self.scale;
+        self.fonts
+            .glyph(false, ch, px)
+            .map(|glyph| glyph.advance / self.scale)
+            .unwrap_or(0.0)
+    }
+
+    pub(crate) fn truncate_elided(&self, text: &str, size: f32, max_width: f32) -> String {
+        let ellipsis_w = self.char_width('…', size);
+        let mut out = String::with_capacity(text.len());
+        if max_width >= ellipsis_w {
+            let mut width = 0.0;
+            for ch in text.chars() {
+                let cw = self.char_width(ch, size);
+                if width + cw + ellipsis_w > max_width {
+                    break;
+                }
+                width += cw;
+                out.push(ch);
+            }
+        }
+        out.push('…');
+        out
     }
 
     fn line_metrics(font: &fontdue::Font, px: f32) -> (f32, f32) {
@@ -227,35 +282,39 @@ impl<'a> Painter<'a> {
         let pw = self.pixmap.width() as i32;
         let ph = self.pixmap.height() as i32;
         let data = self.pixmap.data_mut();
-        let src_a = color.a as f32 / 255.0;
-        let sr = color.r as f32 * src_a;
-        let sg = color.g as f32 * src_a;
-        let sb = color.b as f32 * src_a;
+        let cr = color.r as u32;
+        let cg = color.g as u32;
+        let cb = color.b as u32;
+        let ca = color.a as u32;
         for row in 0..metrics.height {
             let py = gy + row as i32;
             if py < 0 || py >= ph {
                 continue;
             }
+            let src_row = &bitmap[row * metrics.width..(row + 1) * metrics.width];
             for col in 0..metrics.width {
                 let px = gx + col as i32;
                 if px < 0 || px >= pw {
                     continue;
                 }
-                let cov = bitmap[row * metrics.width + col] as f32 / 255.0;
-                let a = src_a * cov;
-                if a <= 0.0 {
+                let cov = src_row[col] as u32;
+                if cov == 0 {
                     continue;
                 }
+                let sa = (ca * cov + 127) / 255;
+                if sa == 0 {
+                    continue;
+                }
+                let inv = 255 - sa;
                 let idx = ((py * pw + px) * 4) as usize;
-                let inv = 1.0 - a;
-                let dr = data[idx] as f32;
-                let dg = data[idx + 1] as f32;
-                let db = data[idx + 2] as f32;
-                let da = data[idx + 3] as f32;
-                data[idx] = (sr * cov + dr * inv).round().clamp(0.0, 255.0) as u8;
-                data[idx + 1] = (sg * cov + dg * inv).round().clamp(0.0, 255.0) as u8;
-                data[idx + 2] = (sb * cov + db * inv).round().clamp(0.0, 255.0) as u8;
-                data[idx + 3] = ((a * 255.0) + da * inv).round().clamp(0.0, 255.0) as u8;
+                let dr = data[idx] as u32;
+                let dg = data[idx + 1] as u32;
+                let db = data[idx + 2] as u32;
+                let da = data[idx + 3] as u32;
+                data[idx] = ((cr * sa + dr * inv + 127) / 255) as u8;
+                data[idx + 1] = ((cg * sa + dg * inv + 127) / 255) as u8;
+                data[idx + 2] = ((cb * sa + db * inv + 127) / 255) as u8;
+                data[idx + 3] = (sa + (da * inv + 127) / 255) as u8;
             }
         }
     }
@@ -270,19 +329,19 @@ impl<'a> Painter<'a> {
         let px = size * self.scale;
         let (ascent, descent) = Self::line_metrics(font, px);
         let baseline = (mid_y * self.scale + (ascent + descent) / 2.0).round();
-        let mut cursor = x * self.scale;
-        let mut advances = Vec::new();
+        let start_x = x * self.scale;
+        let mut cursor = start_x;
         for ch in text.chars() {
-            advances.push((ch, font.metrics(ch, px).advance_width));
-        }
-        for (ch, advance) in advances {
-            let (metrics, bitmap) = font.rasterize(ch, px);
+            let Some(glyph) = self.fonts.glyph(false, ch, px) else {
+                continue;
+            };
+            let metrics = glyph.metrics;
             let gx = (cursor + metrics.xmin as f32).round() as i32;
             let gy = (baseline - (metrics.ymin as f32 + metrics.height as f32)).round() as i32;
-            self.blend_glyph(metrics, &bitmap, gx, gy, color);
-            cursor += advance;
+            self.blend_glyph(metrics, &glyph.bitmap, gx, gy, color);
+            cursor += glyph.advance;
         }
-        (cursor - x * self.scale) / self.scale
+        (cursor - start_x) / self.scale
     }
 
     pub(crate) fn draw_text_centered(&mut self, text: &str, center_x: f32, mid_y: f32, size: f32, color: Color) {
@@ -302,17 +361,7 @@ impl<'a> Painter<'a> {
         if self.text_width(text, size) <= max_width {
             return self.draw_text_left(text, x, mid_y, size, color);
         }
-        let mut out = String::new();
-        for ch in text.chars() {
-            let mut candidate = out.clone();
-            candidate.push(ch);
-            candidate.push('…');
-            if self.text_width(&candidate, size) > max_width {
-                break;
-            }
-            out.push(ch);
-        }
-        out.push('…');
+        let out = self.truncate_elided(text, size, max_width);
         self.draw_text_left(&out, x, mid_y, size, color)
     }
 
@@ -321,7 +370,10 @@ impl<'a> Painter<'a> {
             return false;
         };
         let px = size * self.scale;
-        let (metrics, bitmap) = font.rasterize(ch, px);
+        let Some(glyph) = self.fonts.glyph(true, ch, px) else {
+            return false;
+        };
+        let metrics = glyph.metrics;
         if metrics.width == 0 || metrics.height == 0 {
             return false;
         }
@@ -331,7 +383,7 @@ impl<'a> Painter<'a> {
         let top = (baseline - (metrics.ymin as f32 + metrics.height as f32)).round();
         self.blend_glyph(
             metrics,
-            &bitmap,
+            &glyph.bitmap,
             left as i32,
             top as i32,
             color,

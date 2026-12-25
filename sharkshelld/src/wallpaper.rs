@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -23,6 +23,7 @@ use smithay_client_toolkit::compositor::{
 };
 use smithay_client_toolkit::delegate_dispatch2;
 use smithay_client_toolkit::delegate_registry;
+use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::registry_handlers;
@@ -31,11 +32,17 @@ use smithay_client_toolkit::shell::wlr_layer::{
     LayerSurfaceConfigure,
 };
 use smithay_client_toolkit::shell::WaylandSurface;
-use smithay_client_toolkit::shm::slot::{Buffer, SlotPool};
+use smithay_client_toolkit::shm::slot::SlotPool;
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use tiny_skia::{BlendMode, Color as SkColor, FilterQuality, IntSize, Pixmap, PixmapPaint, Transform};
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{wl_output, wl_shm, wl_surface};
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::{self, WpFractionalScaleV1};
+use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
+use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
+
+use crate::bar::SurfaceBuffers;
 use wayland_client::{Connection, QueueHandle};
 
 const MAX_WIDTH: u32 = 1920;
@@ -209,11 +216,51 @@ struct WallpaperSurface {
     output: wl_output::WlOutput,
     layer: LayerSurface,
     pool: SlotPool,
-    buffer: Option<Buffer>,
+    buffers: SurfaceBuffers,
+    pending: bool,
     width: u32,
     height: u32,
     scale: i32,
+    viewport: Option<WpViewport>,
+    fractional: Option<WpFractionalScaleV1>,
+    preferred: Option<Arc<AtomicU32>>,
     configured: bool,
+}
+
+impl WallpaperSurface {
+    fn render_scale(&self) -> f32 {
+        if self.viewport.is_some() {
+            if let Some(preferred) = &self.preferred {
+                let value = preferred.load(Ordering::Relaxed);
+                if value > 0 {
+                    return value as f32 / 120.0;
+                }
+            }
+        }
+        self.scale.max(1) as f32
+    }
+}
+
+struct PreferredScale {
+    preferred: Arc<AtomicU32>,
+}
+
+impl Dispatch2<WpFractionalScaleV1, App> for PreferredScale {
+    fn event(
+        &self,
+        state: &mut App,
+        _proxy: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _conn: &Connection,
+        _qh: &QueueHandle<App>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            let old = self.preferred.swap(scale, Ordering::Relaxed);
+            if old != scale {
+                state.redraw_all();
+            }
+        }
+    }
 }
 
 enum AppEvent {
@@ -229,6 +276,8 @@ struct App {
     compositor_state: CompositorState,
     layer_shell: LayerShell,
     shm: Shm,
+    viewporter: Option<WpViewporter>,
+    fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
     surfaces: Vec<WallpaperSurface>,
     settings: WallpaperSettings,
     ui: UiState,
@@ -251,6 +300,8 @@ impl App {
         compositor_state: CompositorState,
         layer_shell: LayerShell,
         shm: Shm,
+        viewporter: Option<WpViewporter>,
+        fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
         settings: WallpaperSettings,
         event_tx: channel::Sender<AppEvent>,
     ) -> Self {
@@ -260,6 +311,8 @@ impl App {
             compositor_state,
             layer_shell,
             shm,
+            viewporter,
+            fractional_scale_manager,
             surfaces: Vec::new(),
             settings,
             ui: UiState::default(),
@@ -509,7 +562,28 @@ impl App {
         let info = self.output_state.info(output);
         let scale = info.as_ref().map(|i| i.scale_factor).unwrap_or(1).max(1);
         let surface = self.compositor_state.create_surface(qh);
-        surface.set_buffer_scale(scale);
+        let viewport = self
+            .viewporter
+            .as_ref()
+            .map(|viewporter| viewporter.get_viewport(&surface, qh, ()));
+        let mut preferred = None;
+        let fractional = if viewport.is_some() {
+            self.fractional_scale_manager.as_ref().map(|manager| {
+                let value = Arc::new(AtomicU32::new((scale.max(1) as u32) * 120));
+                let proxy = manager.get_fractional_scale(
+                    &surface,
+                    qh,
+                    PreferredScale {
+                        preferred: value.clone(),
+                    },
+                );
+                preferred = Some(value);
+                proxy
+            })
+        } else {
+            None
+        };
+        surface.set_buffer_scale(if viewport.is_some() { 1 } else { scale });
         if let Ok(region) = Region::new(&self.compositor_state) {
             surface.set_input_region(Some(region.wl_region()));
         }
@@ -532,10 +606,14 @@ impl App {
             output: output.clone(),
             layer,
             pool,
-            buffer: None,
+            buffers: SurfaceBuffers::new(),
+            pending: false,
             width: 0,
             height: 0,
             scale,
+            viewport,
+            fractional,
+            preferred,
             configured: false,
         });
     }
@@ -555,12 +633,19 @@ impl App {
     }
 
     fn redraw_surface(&mut self, index: usize) {
-        let Some(surface) = self.surfaces.get(index) else {
+        let Some(surface) = self.surfaces.get_mut(index) else {
             return;
         };
         if !surface.configured || surface.width == 0 || surface.height == 0 {
             return;
         }
+        let scale = surface.render_scale();
+        let px_w = ((surface.width.max(1) as f32) * scale).round().max(1.0) as u32;
+        let px_h = ((surface.height.max(1) as f32) * scale).round().max(1.0) as u32;
+        let Some(index_buf) = surface.buffers.acquire(&mut surface.pool, px_w, px_h) else {
+            surface.pending = true;
+            return;
+        };
         let pixmap = render_pixmap(
             self.media.as_ref(),
             self.fade.as_ref(),
@@ -569,31 +654,40 @@ impl App {
             self.settings.pos_y,
             surface,
         );
-        let surface = &mut self.surfaces[index];
-        let px_w = pixmap.width();
-        let px_h = pixmap.height();
-        let stride = (px_w * 4) as i32;
-        let Ok((buffer, canvas)) = surface.pool.create_buffer(
-            px_w as i32,
-            px_h as i32,
-            stride,
-            wl_shm::Format::Argb8888,
-        ) else {
-            return;
-        };
         let src = pixmap.data();
-        for (dst, px) in canvas.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-            dst[0] = px[2];
-            dst[1] = px[1];
-            dst[2] = px[0];
-            dst[3] = px[3];
+        let wrote = {
+            let WallpaperSurface { buffers, pool, .. } = surface;
+            match buffers.canvas(index_buf, pool) {
+                Some(canvas) => {
+                    for (dst, px) in canvas.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                        dst[0] = px[2];
+                        dst[1] = px[1];
+                        dst[2] = px[0];
+                        dst[3] = px[3];
+                    }
+                    true
+                }
+                None => false,
+            }
+        };
+        if !wrote {
+            surface.pending = true;
+            return;
         }
         let wl = surface.layer.wl_surface();
-        wl.set_buffer_scale(surface.scale.max(1));
+        if let Some(viewport) = &surface.viewport {
+            viewport.set_destination(surface.width.max(1) as i32, surface.height.max(1) as i32);
+            wl.set_buffer_scale(1);
+        } else {
+            wl.set_buffer_scale(surface.scale.max(1));
+        }
         wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
-        let _ = buffer.attach_to(&wl);
+        if !surface.buffers.attach(index_buf, &wl) {
+            surface.pending = true;
+            return;
+        }
         surface.layer.commit();
-        surface.buffer = Some(buffer);
+        surface.pending = false;
     }
 
     fn handle_event(&mut self, event: AppEvent) {
@@ -740,7 +834,20 @@ impl App {
         if dirty {
             self.redraw_all();
         }
-        let mut delay = MAX_TICK;
+        let mut pending_redraw = false;
+        for index in 0..self.surfaces.len() {
+            if self.surfaces[index].pending {
+                self.redraw_surface(index);
+            }
+            if self.surfaces[index].pending {
+                pending_redraw = true;
+            }
+        }
+        let mut delay = if pending_redraw {
+            Duration::from_millis(5)
+        } else {
+            Duration::from_millis(100)
+        };
         if !self.effective_paused() {
             if let Some(media) = self.media.as_ref() {
                 if let MediaKind::Animated { next_at, .. } = &media.kind {
@@ -877,7 +984,7 @@ fn render_pixmap(
     pos_y: f32,
     surface: &WallpaperSurface,
 ) -> Pixmap {
-    let scale = surface.scale.max(1) as f32;
+    let scale = surface.render_scale();
     let pw = ((surface.width.max(1) as f32) * scale).round().max(1.0) as u32;
     let ph = ((surface.height.max(1) as f32) * scale).round().max(1.0) as u32;
     let mut pixmap = Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
@@ -1349,6 +1456,11 @@ impl OutputHandler for App {
             for surface in &mut self.surfaces {
                 if surface.output == output && surface.scale != scale {
                     surface.scale = scale;
+                    if surface.fractional.is_none() {
+                        if let Some(preferred) = &surface.preferred {
+                            preferred.store((scale as u32) * 120, Ordering::Relaxed);
+                        }
+                    }
                     changed = true;
                 }
             }
@@ -1415,6 +1527,11 @@ impl LayerShellHandler for App {
         surface.height = new_h.max(1);
         if let Some(info) = info {
             surface.scale = info.scale_factor.max(1);
+            if surface.fractional.is_none() {
+                if let Some(preferred) = &surface.preferred {
+                    preferred.store((surface.scale as u32) * 120, Ordering::Relaxed);
+                }
+            }
         }
         surface.configured = true;
         self.redraw_surface(index);
@@ -1428,6 +1545,10 @@ impl ShmHandler for App {
 }
 
 delegate_registry!(App);
+
+wayland_client::delegate_noop!(App: ignore WpViewporter);
+wayland_client::delegate_noop!(App: ignore WpViewport);
+wayland_client::delegate_noop!(App: ignore WpFractionalScaleManagerV1);
 
 impl ProvidesRegistryState for App {
     fn registry(&mut self) -> &mut RegistryState {
@@ -1488,6 +1609,9 @@ pub fn run() {
             return;
         }
     };
+    let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
+    let fractional_scale_manager: Option<WpFractionalScaleManagerV1> =
+        globals.bind(&qh, 1..=1, ()).ok();
     let registry_state = RegistryState::new(&globals);
     let output_state = OutputState::new(&globals, &qh);
 
@@ -1506,6 +1630,8 @@ pub fn run() {
         compositor_state,
         layer_shell,
         shm,
+        viewporter,
+        fractional_scale_manager,
         settings,
         tx.clone(),
     );

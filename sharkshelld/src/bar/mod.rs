@@ -64,7 +64,7 @@ use draw::{
 };
 use icons::{Fonts, IconCache};
 use settings_menu::{
-    blit_pixmap, draw_settings_menu, send_daemon, spawn_ipc, SettingsHit, SettingsHub,
+    draw_settings_menu, send_daemon, spawn_ipc, SettingsHit, SettingsHub,
     SettingsLayout, SettingsOutcome, CARD_HEIGHT, CARD_WIDTH,
 };
 use model::{
@@ -157,7 +157,8 @@ struct BarSurface {
     background: Option<ExtBackgroundEffectSurfaceV1>,
     blur_applied: bool,
     pool: SlotPool,
-    buffer: Option<Buffer>,
+    buffers: SurfaceBuffers,
+    pending: bool,
     width: u32,
     height: u32,
     scale: ScaleState,
@@ -183,7 +184,7 @@ struct TrayMenuSurface {
     output: wl_output::WlOutput,
     layer: LayerSurface,
     pool: SlotPool,
-    buffer: Option<Buffer>,
+    buffers: SurfaceBuffers,
     width: u32,
     height: u32,
     requested_width: u32,
@@ -203,7 +204,8 @@ struct SettingsSurface {
     background: Option<ExtBackgroundEffectSurfaceV1>,
     blur_applied: bool,
     pool: SlotPool,
-    buffer: Option<Buffer>,
+    buffers: SurfaceBuffers,
+    buffer_dirty: [Option<(i32, i32, i32, i32)>; 2],
     width: u32,
     height: u32,
     card_x: f32,
@@ -216,11 +218,168 @@ struct SettingsSurface {
     blur_rect: Option<(i32, i32, i32, i32)>,
 }
 
+fn clear_shm_rect(canvas: &mut [u8], width: u32, height: u32, rect: (i32, i32, i32, i32)) {
+    let x0 = rect.0.max(0).min(width as i32) as usize;
+    let x1 = rect.2.max(0).min(width as i32) as usize;
+    let y0 = rect.1.max(0).min(height as i32) as usize;
+    let y1 = rect.3.max(0).min(height as i32) as usize;
+    if x1 <= x0 {
+        return;
+    }
+    for y in y0..y1 {
+        let row = y * width as usize;
+        let start = (row + x0) * 4;
+        let end = (row + x1) * 4;
+        if end <= canvas.len() {
+            canvas[start..end].fill(0);
+        }
+    }
+}
+
+fn blit_card_to_shm(
+    canvas: &mut [u8],
+    width: u32,
+    height: u32,
+    src: &Pixmap,
+    dx: i32,
+    dy: i32,
+    opacity: f32,
+) -> Option<(i32, i32, i32, i32)> {
+    if opacity <= 0.0 || src.width() == 0 || src.height() == 0 {
+        return None;
+    }
+    let sw = src.width() as i32;
+    let sh = src.height() as i32;
+    let x0 = dx.max(0);
+    let y0 = dy.max(0);
+    let x1 = (dx + sw).min(width as i32);
+    let y1 = (dy + sh).min(height as i32);
+    if x0 >= x1 || y0 >= y1 {
+        return None;
+    }
+    let sx0 = (x0 - dx) as usize;
+    let sy0 = (y0 - dy) as usize;
+    let src_w = src.width() as usize;
+    let src_data = src.data();
+    let op = (opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let cols = (x1 - x0) as usize;
+    let rows = (y1 - y0) as usize;
+    for row in 0..rows {
+        let s_base = (sy0 + row) * src_w;
+        let d_start = (((y0 as usize) + row) * width as usize + x0 as usize) * 4;
+        let dst_row = &mut canvas[d_start..d_start + cols * 4];
+        if op == 255 {
+            for col in 0..cols {
+                let s = &src_data[(s_base + sx0 + col) * 4..][..4];
+                let d = &mut dst_row[col * 4..][..4];
+                d[0] = s[2];
+                d[1] = s[1];
+                d[2] = s[0];
+                d[3] = s[3];
+            }
+        } else {
+            for col in 0..cols {
+                let s = &src_data[(s_base + sx0 + col) * 4..][..4];
+                let d = &mut dst_row[col * 4..][..4];
+                let r = (s[0] as u32 * op + 127) / 255;
+                let g = (s[1] as u32 * op + 127) / 255;
+                let b = (s[2] as u32 * op + 127) / 255;
+                let a = (s[3] as u32 * op + 127) / 255;
+                d[0] = b as u8;
+                d[1] = g as u8;
+                d[2] = r as u8;
+                d[3] = a as u8;
+            }
+        }
+    }
+    Some((x0, y0, x1, y1))
+}
+
+pub(crate) struct SurfaceBuffers {
+    slots: [Option<Buffer>; 2],
+    size: (u32, u32),
+    next: usize,
+}
+
+impl SurfaceBuffers {
+    pub(crate) fn new() -> Self {
+        SurfaceBuffers {
+            slots: [None, None],
+            size: (0, 0),
+            next: 0,
+        }
+    }
+
+    pub(crate) fn acquire(&mut self, pool: &mut SlotPool, width: u32, height: u32) -> Option<usize> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        if self.size != (width, height) {
+            let any_active = self
+                .slots
+                .iter()
+                .flatten()
+                .any(|buffer| buffer.slot().has_active_buffers());
+            if any_active {
+                return None;
+            }
+            self.slots = [None, None];
+            self.size = (width, height);
+            self.next = 0;
+        }
+        if self.slots.iter().any(|b| b.is_none()) {
+            let slot_len = width as usize * height as usize * 4;
+            let aligned = (slot_len + 63) & !63;
+            let want = aligned.saturating_mul(2);
+            if pool.len() < want && pool.resize(want).is_err() {
+                return None;
+            }
+            let stride = (width * 4) as i32;
+            for idx in 0..2 {
+                match pool.create_buffer(
+                    width as i32,
+                    height as i32,
+                    stride,
+                    wl_shm::Format::Argb8888,
+                ) {
+                    Ok((buffer, _)) => self.slots[idx] = Some(buffer),
+                    Err(_) => {
+                        self.slots = [None, None];
+                        return None;
+                    }
+                }
+            }
+        }
+        for offset in 0..2 {
+            let idx = (self.next + offset) % 2;
+            let free = self.slots[idx]
+                .as_ref()
+                .map_or(false, |b| !b.slot().has_active_buffers());
+            if free {
+                self.next = (idx + 1) % 2;
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn canvas<'a>(&'a self, index: usize, pool: &'a mut SlotPool) -> Option<&'a mut [u8]> {
+        self.slots.get(index)?.as_ref()?.canvas(pool)
+    }
+
+    pub(crate) fn attach(&self, index: usize, wl: &wl_surface::WlSurface) -> bool {
+        self.slots
+            .get(index)
+            .and_then(|b| b.as_ref())
+            .map_or(false, |b| b.attach_to(wl).is_ok())
+    }
+}
+
 struct TrayMenuBackdrop {
     output: wl_output::WlOutput,
     layer: LayerSurface,
     pool: SlotPool,
-    buffer: Option<Buffer>,
+    buffers: SurfaceBuffers,
     viewport: Option<WpViewport>,
     width: u32,
     height: u32,
@@ -592,7 +751,8 @@ impl App {
             background,
             blur_applied: false,
             pool,
-            buffer: None,
+            buffers: SurfaceBuffers::new(),
+            buffer_dirty: [None, None],
             width: 0,
             height: 0,
             card_x: 0.0,
@@ -714,16 +874,28 @@ impl App {
         }
     }
 
-    fn redraw_settings(&mut self) {
+    fn redraw_settings(&mut self) -> bool {
         let now = Instant::now();
-        let Some((surface_w, surface_h, scale)) = self.settings_surface.as_ref().and_then(|s| {
+        let Some((surface_w, scale, full_w, full_h)) = self.settings_surface.as_ref().and_then(|s| {
             if !s.configured || s.width == 0 || s.height == 0 {
                 None
             } else {
-                Some((s.width as f32, s.height as f32, s.scale.render_scale()))
+                let scale = s.scale.render_scale();
+                let full_w = (s.width as f32 * scale).round().max(1.0) as u32;
+                let full_h = (s.height as f32 * scale).round().max(1.0) as u32;
+                Some((s.width as f32, scale, full_w, full_h))
             }
         }) else {
-            return;
+            return false;
+        };
+        let index = {
+            let Some(surface) = self.settings_surface.as_mut() else {
+                return false;
+            };
+            match surface.buffers.acquire(&mut surface.pool, full_w, full_h) {
+                Some(index) => index,
+                None => return false,
+            }
         };
         let offset = self.settings.state.card_offset(now);
         let card_x = ((surface_w - CARD_WIDTH) / 2.0).round().max(0.0);
@@ -755,41 +927,40 @@ impl App {
             scale,
             now,
         );
-        let full_w = (surface_w * scale).round().max(1.0) as u32;
-        let full_h = (surface_h * scale).round().max(1.0) as u32;
-        let mut pixmap = Pixmap::new(full_w, full_h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
-        pixmap.fill(tiny_skia::Color::TRANSPARENT);
-        blit_pixmap(
-            &mut pixmap,
-            &card_pix,
-            (card_x * scale).round() as i32,
-            (card_y * scale).round() as i32,
-            opacity,
-        );
         let Some(surface) = self.settings_surface.as_mut() else {
-            return;
+            return false;
         };
-        surface.card_x = card_x;
-        surface.card_y = card_y;
-        surface.layout = layout;
-        let px_w = pixmap.width();
-        let px_h = pixmap.height();
-        let stride = (px_w * 4) as i32;
-        let Ok((buffer, canvas)) = surface.pool.create_buffer(
-            px_w as i32,
-            px_h as i32,
-            stride,
-            wl_shm::Format::Argb8888,
-        ) else {
-            return;
+        let old_rect = surface.buffer_dirty[index];
+        let card_px_x = (card_x * scale).round() as i32;
+        let card_px_y = (card_y * scale).round() as i32;
+        let patch = {
+            let SettingsSurface { buffers, pool, .. } = surface;
+            let Some(canvas) = buffers.canvas(index, pool) else {
+                return false;
+            };
+            if let Some(rect) = old_rect {
+                clear_shm_rect(canvas, full_w, full_h, rect);
+            }
+            blit_card_to_shm(
+                canvas,
+                full_w,
+                full_h,
+                &card_pix,
+                card_px_x,
+                card_px_y,
+                opacity,
+            )
         };
-        let src = pixmap.data();
-        for (dst, px) in canvas.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-            dst[0] = px[2];
-            dst[1] = px[1];
-            dst[2] = px[0];
-            dst[3] = px[3];
-        }
+        let damage = if old_rect.is_none() {
+            Some((0, 0, full_w as i32, full_h as i32))
+        } else {
+            match (old_rect, patch) {
+                (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            }
+        };
         let wl = surface.layer.wl_surface();
         if let Some(viewport) = &surface.scale.viewport {
             viewport.set_destination(surface.width.max(1) as i32, surface.height.max(1) as i32);
@@ -798,10 +969,20 @@ impl App {
             wl.set_buffer_scale(surface.scale.scale_factor.max(1));
         }
         wl.set_input_region(None);
-        wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
-        let _ = buffer.attach_to(&wl);
+        if let Some((x0, y0, x1, y1)) = damage {
+            if x1 > x0 && y1 > y0 {
+                wl.damage_buffer(x0, y0, x1 - x0, y1 - y0);
+            }
+        }
+        if !surface.buffers.attach(index, &wl) {
+            return false;
+        }
         surface.layer.commit();
-        surface.buffer = Some(buffer);
+        surface.buffer_dirty[index] = patch;
+        surface.card_x = card_x;
+        surface.card_y = card_y;
+        surface.layout = layout;
+        true
     }
 
     fn open_tray_menu(
@@ -856,7 +1037,7 @@ impl App {
             output: output.clone(),
             layer: backdrop_layer,
             pool: backdrop_pool,
-            buffer: None,
+            buffers: SurfaceBuffers::new(),
             viewport: backdrop_viewport,
             width: 0,
             height: 0,
@@ -893,7 +1074,7 @@ impl App {
             output,
             layer,
             pool,
-            buffer: None,
+            buffers: SurfaceBuffers::new(),
             width: 0,
             height: 0,
             requested_width: req_w,
@@ -980,76 +1161,6 @@ impl App {
         true
     }
 
-    fn redraw_backdrop(&mut self) {
-        let Some(backdrop) = self.menu_backdrop.as_mut() else {
-            return;
-        };
-        if !backdrop.configured {
-            return;
-        }
-        let width = backdrop.width.max(1);
-        let height = backdrop.height.max(1);
-        let (px_w, px_h) = if backdrop.viewport.is_some() {
-            (1, 1)
-        } else {
-            (width, height)
-        };
-        let stride = (px_w * 4) as i32;
-        let Ok((buffer, canvas)) = backdrop.pool.create_buffer(
-            px_w as i32,
-            px_h as i32,
-            stride,
-            wl_shm::Format::Argb8888,
-        ) else {
-            return;
-        };
-        canvas.fill(0);
-        let wl = backdrop.layer.wl_surface();
-        if let Some(viewport) = &backdrop.viewport {
-            viewport.set_destination(width as i32, height as i32);
-        }
-        wl.set_buffer_scale(1);
-        wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
-        let _ = buffer.attach_to(&wl);
-        backdrop.layer.commit();
-        backdrop.buffer = Some(buffer);
-    }
-
-    fn redraw_settings_backdrop(&mut self) {
-        let Some(backdrop) = self.settings_backdrop.as_mut() else {
-            return;
-        };
-        if !backdrop.configured {
-            return;
-        }
-        let width = backdrop.width.max(1);
-        let height = backdrop.height.max(1);
-        let (px_w, px_h) = if backdrop.viewport.is_some() {
-            (1, 1)
-        } else {
-            (width, height)
-        };
-        let stride = (px_w * 4) as i32;
-        let Ok((buffer, canvas)) = backdrop.pool.create_buffer(
-            px_w as i32,
-            px_h as i32,
-            stride,
-            wl_shm::Format::Argb8888,
-        ) else {
-            return;
-        };
-        canvas.fill(0);
-        let wl = backdrop.layer.wl_surface();
-        if let Some(viewport) = &backdrop.viewport {
-            viewport.set_destination(width as i32, height as i32);
-        }
-        wl.set_buffer_scale(1);
-        wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
-        let _ = buffer.attach_to(&wl);
-        backdrop.layer.commit();
-        backdrop.buffer = Some(buffer);
-    }
-
     fn toggle_tray_menu(
         &mut self,
         qh: &QueueHandle<App>,
@@ -1094,6 +1205,78 @@ impl App {
         true
     }
 
+    fn redraw_backdrop(&mut self) {
+        let Some(backdrop) = self.menu_backdrop.as_mut() else {
+            return;
+        };
+        if !backdrop.configured {
+            return;
+        }
+        let width = backdrop.width.max(1);
+        let height = backdrop.height.max(1);
+        let (px_w, px_h) = if backdrop.viewport.is_some() {
+            (1, 1)
+        } else {
+            (width, height)
+        };
+        let Some(index) = backdrop.buffers.acquire(&mut backdrop.pool, px_w, px_h) else {
+            return;
+        };
+        {
+            let TrayMenuBackdrop { buffers, pool, .. } = backdrop;
+            let Some(canvas) = buffers.canvas(index, pool) else {
+                return;
+            };
+            canvas.fill(0);
+        }
+        let wl = backdrop.layer.wl_surface();
+        if let Some(viewport) = &backdrop.viewport {
+            viewport.set_destination(width as i32, height as i32);
+        }
+        wl.set_buffer_scale(1);
+        wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
+        if !backdrop.buffers.attach(index, &wl) {
+            return;
+        }
+        backdrop.layer.commit();
+    }
+
+    fn redraw_settings_backdrop(&mut self) {
+        let Some(backdrop) = self.settings_backdrop.as_mut() else {
+            return;
+        };
+        if !backdrop.configured {
+            return;
+        }
+        let width = backdrop.width.max(1);
+        let height = backdrop.height.max(1);
+        let (px_w, px_h) = if backdrop.viewport.is_some() {
+            (1, 1)
+        } else {
+            (width, height)
+        };
+        let Some(index) = backdrop.buffers.acquire(&mut backdrop.pool, px_w, px_h) else {
+            return;
+        };
+        {
+            let TrayMenuBackdrop { buffers, pool, .. } = backdrop;
+            let Some(canvas) = buffers.canvas(index, pool) else {
+                return;
+            };
+            canvas.fill(0);
+        }
+        let wl = backdrop.layer.wl_surface();
+        if let Some(viewport) = &backdrop.viewport {
+            viewport.set_destination(width as i32, height as i32);
+        }
+        wl.set_buffer_scale(1);
+        wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
+        if !backdrop.buffers.attach(index, &wl) {
+            return;
+        }
+        backdrop.layer.commit();
+    }
+
     fn redraw_menu(&mut self) {
         let Some(surface) = self.menu_surface.as_mut() else {
             return;
@@ -1101,12 +1284,17 @@ impl App {
         if !surface.configured {
             return;
         }
-        let Some(menu) = self.menu.as_mut() else {
-            return;
-        };
         let width = surface.width.max(1) as f32;
         let height = surface.height.max(1) as f32;
         let scale = surface.scale.render_scale();
+        let px_w = (width * scale).round().max(1.0) as u32;
+        let px_h = (height * scale).round().max(1.0) as u32;
+        let Some(index) = surface.buffers.acquire(&mut surface.pool, px_w, px_h) else {
+            return;
+        };
+        let Some(menu) = self.menu.as_mut() else {
+            return;
+        };
         let data = TrayMenuData {
             state: &self.state,
             entries: &menu.entries,
@@ -1118,23 +1306,21 @@ impl App {
         let (pixmap, layout) =
             draw_tray_menu(&data, &self.fonts, &mut self.icons, width, height, scale);
         menu.scroll = layout.scroll;
-        let px_w = pixmap.width();
-        let px_h = pixmap.height();
-        let stride = (px_w * 4) as i32;
-        let Ok((buffer, canvas)) = surface.pool.create_buffer(
-            px_w as i32,
-            px_h as i32,
-            stride,
-            wl_shm::Format::Argb8888,
-        ) else {
+        let src = pixmap.data();
+        let Some(surface) = self.menu_surface.as_mut() else {
             return;
         };
-        let src = pixmap.data();
-        for (dst, px) in canvas.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-            dst[0] = px[2];
-            dst[1] = px[1];
-            dst[2] = px[0];
-            dst[3] = px[3];
+        {
+            let TrayMenuSurface { buffers, pool, .. } = surface;
+            let Some(canvas) = buffers.canvas(index, pool) else {
+                return;
+            };
+            for (dst, px) in canvas.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                dst[0] = px[2];
+                dst[1] = px[1];
+                dst[2] = px[0];
+                dst[3] = px[3];
+            }
         }
         let wl = surface.layer.wl_surface();
         if let Some(viewport) = &surface.scale.viewport {
@@ -1144,9 +1330,10 @@ impl App {
             wl.set_buffer_scale(surface.scale.scale_factor.max(1));
         }
         wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
-        let _ = buffer.attach_to(&wl);
+        if !surface.buffers.attach(index, &wl) {
+            return;
+        }
         surface.layer.commit();
-        surface.buffer = Some(buffer);
         surface.layout = layout;
     }
 
@@ -1204,7 +1391,8 @@ impl App {
             background,
             blur_applied: false,
             pool,
-            buffer: None,
+            buffers: SurfaceBuffers::new(),
+            pending: false,
             width: 0,
             height: BAR_HEIGHT as u32,
             scale,
@@ -1527,12 +1715,15 @@ impl App {
                 }
             } else {
                 let active = self.settings.state.animating(now);
+                let mut skipped = false;
                 if active || self.settings.state.anim_active_last {
-                    self.redraw_settings();
+                    if !self.redraw_settings() && self.settings_surface.is_some() {
+                        skipped = true;
+                    }
                 }
                 let still = self.settings.state.animating(now);
-                self.settings.state.anim_active_last = still;
-                if active || still {
+                self.settings.state.anim_active_last = still || skipped;
+                if active || still || skipped {
                     settings_delay = Duration::from_millis(16);
                 }
             }
@@ -1645,7 +1836,20 @@ impl App {
         if dirty {
             self.redraw_all();
         }
-        settings_delay
+        let mut pending_redraw = false;
+        for i in 0..self.surfaces.len() {
+            if self.surfaces[i].pending {
+                self.redraw_surface(i);
+            }
+            if self.surfaces[i].pending {
+                pending_redraw = true;
+            }
+        }
+        if pending_redraw {
+            Duration::from_millis(16)
+        } else {
+            settings_delay
+        }
     }
 
     fn redraw_all(&mut self) {
@@ -1695,10 +1899,27 @@ impl App {
             .topbar_visible(self.state.locked, media_menu_open);
         let visible = self.state.ui.bar_shown;
         self.update_surface_blur(index, visible);
+        let (width, height, scale, px_w, px_h) = {
+            let surface = &self.surfaces[index];
+            let width = surface.width.max(1) as f32;
+            let height = surface.height.max(1) as f32;
+            let scale = surface.scale.render_scale();
+            let px_w = (width * scale).round().max(1.0) as u32;
+            let px_h = (height * scale).round().max(1.0) as u32;
+            (width, height, scale, px_w, px_h)
+        };
+        let index_buf = {
+            let surface = &mut self.surfaces[index];
+            let chosen = surface.buffers.acquire(&mut surface.pool, px_w, px_h);
+            match chosen {
+                Some(chosen) => chosen,
+                None => {
+                    surface.pending = true;
+                    return;
+                }
+            }
+        };
         let surface = &mut self.surfaces[index];
-        let width = surface.width.max(1) as f32;
-        let height = surface.height.max(1) as f32;
-        let scale = surface.scale.render_scale();
         if surface.name.is_none() {
             if let Some(info) = self.output_state.info(&surface.output) {
                 surface.name = info.name.clone();
@@ -1729,28 +1950,28 @@ impl App {
                 hover.as_ref(),
             )
         } else {
-            let pw = (width * scale).round().max(1.0) as u32;
-            let ph = (height * scale).round().max(1.0) as u32;
-            let pixmap = Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+            let pixmap = Pixmap::new(px_w, px_h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
             (pixmap, Layout::default())
         };
-        let px_w = pixmap.width();
-        let px_h = pixmap.height();
-        let stride = (px_w * 4) as i32;
-        let Ok((buffer, canvas)) = surface.pool.create_buffer(
-            px_w as i32,
-            px_h as i32,
-            stride,
-            wl_shm::Format::Argb8888,
-        ) else {
-            return;
-        };
         let src = pixmap.data();
-        for (dst, px) in canvas.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-            dst[0] = px[2];
-            dst[1] = px[1];
-            dst[2] = px[0];
-            dst[3] = px[3];
+        let wrote = {
+            let BarSurface { buffers, pool, .. } = surface;
+            match buffers.canvas(index_buf, pool) {
+                Some(canvas) => {
+                    for (dst, px) in canvas.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                        dst[0] = px[2];
+                        dst[1] = px[1];
+                        dst[2] = px[0];
+                        dst[3] = px[3];
+                    }
+                    true
+                }
+                None => false,
+            }
+        };
+        if !wrote {
+            surface.pending = true;
+            return;
         }
         let wl = surface.layer.wl_surface();
         if let Some(viewport) = &surface.scale.viewport {
@@ -1772,9 +1993,12 @@ impl App {
             wl.set_input_region(Some(region.wl_region()));
         }
         wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
-        let _ = buffer.attach_to(&wl);
+        if !surface.buffers.attach(index_buf, &wl) {
+            surface.pending = true;
+            return;
+        }
         surface.layer.commit();
-        surface.buffer = Some(buffer);
+        surface.pending = false;
         surface.layout = layout;
         if !visible {
             surface.hover = None;

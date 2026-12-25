@@ -449,6 +449,7 @@ impl SettingsData {
         let mut data = SettingsData::default();
         data.logo = image::load_from_memory(include_bytes!("../../assets/watchshark.png"))
             .ok()
+            .map(|img| img.resize_exact(256, 256, image::imageops::FilterType::Lanczos3))
             .and_then(|img| rgba_to_pixmap(img.to_rgba8()));
         data.reload(true);
         data
@@ -834,6 +835,16 @@ fn rgba_to_pixmap(image: image::RgbaImage) -> Option<Pixmap> {
 fn decode_pixmap_file(path: &Path) -> Option<Pixmap> {
     let bytes = fs::read(path).ok()?;
     let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let (w, h) = image.dimensions();
+    let max_dim = w.max(h);
+    let image = if max_dim > 128 {
+        let k = 128.0 / max_dim as f32;
+        let tw = ((w as f32 * k).round() as u32).max(1);
+        let th = ((h as f32 * k).round() as u32).max(1);
+        image::imageops::resize(&image, tw, th, image::imageops::FilterType::Lanczos3)
+    } else {
+        image
+    };
     rgba_to_pixmap(image)
 }
 
@@ -2911,17 +2922,7 @@ fn draw_text_right_elided(
         painter.draw_text_left(text, right - width, mid_y, size, color);
         return;
     }
-    let mut out = String::new();
-    for ch in text.chars() {
-        let mut candidate = out.clone();
-        candidate.push(ch);
-        candidate.push('…');
-        if painter.text_width(&candidate, size) > max_width {
-            break;
-        }
-        out.push(ch);
-    }
-    out.push('…');
+    let out = painter.truncate_elided(text, size, max_width);
     let width = painter.text_width(&out, size);
     painter.draw_text_left(&out, right - width, mid_y, size, color);
 }
@@ -4313,49 +4314,6 @@ pub fn draw_settings_menu(
     let content_y = layout.content_y;
     let content_w = layout.content_w;
     let content_h = layout.content_h;
-    let vp_w = (content_w * scale).round().max(1.0) as u32;
-    let vp_h = (content_h * scale).round().max(1.0) as u32;
-    let mut viewport = Pixmap::new(vp_w, vp_h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
-    viewport.fill(tiny_skia::Color::TRANSPARENT);
-    let base = page_pos.floor() as i32;
-    let frac = page_pos - base as f32;
-    let mut page_indices = vec![base];
-    if frac.abs() > 0.0001 {
-        page_indices.push(base + 1);
-    }
-    for idx in page_indices {
-        if idx < 0 || idx >= TABS.len() as i32 {
-            continue;
-        }
-        let dx_logical = (idx as f32 - page_pos) * content_w;
-        if dx_logical <= -content_w + 0.01 || dx_logical >= content_w - 0.01 {
-            continue;
-        }
-        let idx = idx as usize;
-        let items = build_page_items(data, state, idx);
-        let is_target = idx == state.tab;
-        let mut discard = SettingsLayout::default();
-        let page_layout = if is_target { &mut layout } else { &mut discard };
-        let scroll = if is_target { state.scroll } else { 0.0 };
-        let content_pix = draw_content(
-            &items,
-            data,
-            state,
-            theme,
-            fonts,
-            icons,
-            scale,
-            content_w,
-            content_h,
-            scroll,
-            page_layout,
-            content_x + dx_logical,
-            content_y,
-            now,
-        );
-        let dx_px = (dx_logical * scale).round() as i32;
-        blit_pixmap(&mut viewport, &content_pix, dx_px, 0, 1.0);
-    }
     let pw = (width * scale).round().max(1.0) as u32;
     let ph = (height * scale).round().max(1.0) as u32;
     let mut main = Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
@@ -4484,13 +4442,98 @@ pub fn draw_settings_menu(
     );
     layout.hits.push((width - 48.0, 15.0, 34.0, 34.0, SettingsHit::Close));
     let mut main_pix = painter.into_pixmap();
-    blit_pixmap(
-        &mut main_pix,
-        &viewport,
-        (content_x * scale).round() as i32,
-        (content_y * scale).round() as i32,
-        1.0,
-    );
+    let base = page_pos.floor() as i32;
+    let frac = page_pos - base as f32;
+    if frac.abs() <= 0.0001 {
+        if base >= 0 && (base as usize) < TABS.len() {
+            let idx = base as usize;
+            let fallback;
+            let items = if idx == state.tab {
+                &target_items
+            } else {
+                fallback = build_page_items(data, state, idx);
+                &fallback
+            };
+            let is_target = idx == state.tab;
+            let mut discard = SettingsLayout::default();
+            let page_layout = if is_target { &mut layout } else { &mut discard };
+            let content_pix = draw_content(
+                items,
+                data,
+                state,
+                theme,
+                fonts,
+                icons,
+                scale,
+                content_w,
+                content_h,
+                if is_target { state.scroll } else { 0.0 },
+                page_layout,
+                content_x,
+                content_y,
+                now,
+            );
+            blit_pixmap(
+                &mut main_pix,
+                &content_pix,
+                (content_x * scale).round() as i32,
+                (content_y * scale).round() as i32,
+                1.0,
+            );
+        }
+    } else {
+        let vp_w = (content_w * scale).round().max(1.0) as u32;
+        let vp_h = (content_h * scale).round().max(1.0) as u32;
+        let mut viewport = Pixmap::new(vp_w, vp_h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+        viewport.fill(tiny_skia::Color::TRANSPARENT);
+        let mut page_indices = vec![base];
+        page_indices.push(base + 1);
+        for idx in page_indices {
+            if idx < 0 || idx >= TABS.len() as i32 {
+                continue;
+            }
+            let dx_logical = (idx as f32 - page_pos) * content_w;
+            if dx_logical <= -content_w + 0.01 || dx_logical >= content_w - 0.01 {
+                continue;
+            }
+            let idx = idx as usize;
+            let fallback;
+            let items = if idx == state.tab {
+                &target_items
+            } else {
+                fallback = build_page_items(data, state, idx);
+                &fallback
+            };
+            let is_target = idx == state.tab;
+            let mut discard = SettingsLayout::default();
+            let page_layout = if is_target { &mut layout } else { &mut discard };
+            let content_pix = draw_content(
+                items,
+                data,
+                state,
+                theme,
+                fonts,
+                icons,
+                scale,
+                content_w,
+                content_h,
+                if is_target { state.scroll } else { 0.0 },
+                page_layout,
+                content_x + dx_logical,
+                content_y,
+                now,
+            );
+            let dx_px = (dx_logical * scale).round() as i32;
+            blit_pixmap(&mut viewport, &content_pix, dx_px, 0, 1.0);
+        }
+        blit_pixmap(
+            &mut main_pix,
+            &viewport,
+            (content_x * scale).round() as i32,
+            (content_y * scale).round() as i32,
+            1.0,
+        );
+    }
     let scrollbar_alpha = state.scrollbar_alpha(now);
     if layout.max_scroll > 0.0 && scrollbar_alpha > 0.001 {
         let mut painter = Painter::new(main_pix, scale, fonts, icons);

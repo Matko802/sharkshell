@@ -1,17 +1,26 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 
-use fontdue::{Font, FontSettings};
+use fontdue::{Font, FontSettings, Metrics};
 use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
 const MATERIAL_FONT_BYTES: &[u8] = include_bytes!("../../fonts/material-icons.ttf");
 
+pub(crate) struct CachedGlyph {
+    pub(crate) metrics: Metrics,
+    pub(crate) bitmap: Vec<u8>,
+    pub(crate) advance: f32,
+}
+
 pub struct Fonts {
     pub text: Option<Font>,
     pub material: Option<Font>,
+    glyphs: RefCell<HashMap<(u8, u32, u32), Rc<CachedGlyph>>>,
 }
 
 impl Fonts {
@@ -22,7 +31,35 @@ impl Fonts {
         let text = load_text_font().or_else(|| {
             load_material_font().and_then(|bytes| Font::from_bytes(bytes, FontSettings::default()).ok())
         });
-        Fonts { text, material }
+        Fonts {
+            text,
+            material,
+            glyphs: RefCell::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn glyph(&self, material: bool, ch: char, px: f32) -> Option<Rc<CachedGlyph>> {
+        let key = (material as u8, ch as u32, px.to_bits());
+        if let Some(cached) = self.glyphs.borrow().get(&key) {
+            return Some(cached.clone());
+        }
+        let font = if material {
+            self.material.as_ref()?
+        } else {
+            self.text.as_ref()?
+        };
+        let (metrics, bitmap) = font.rasterize(ch, px);
+        let glyph = Rc::new(CachedGlyph {
+            metrics,
+            bitmap,
+            advance: metrics.advance_width,
+        });
+        let mut cache = self.glyphs.borrow_mut();
+        if cache.len() > 4096 {
+            cache.clear();
+        }
+        cache.insert(key, glyph.clone());
+        Some(glyph)
     }
 }
 
@@ -185,8 +222,8 @@ pub struct TrayIconSource {
 }
 
 pub struct IconCache {
-    by_name: HashMap<(String, u32, String), Option<Pixmap>>,
-    by_path: HashMap<(String, u32), Option<Pixmap>>,
+    by_name: HashMap<(String, u32, String), Option<Rc<Pixmap>>>,
+    by_path: HashMap<(String, u32), Option<Rc<Pixmap>>>,
     theme_index: HashMap<String, HashMap<String, PathBuf>>,
     desktop_icon: HashMap<String, Option<String>>,
     theme_name: String,
@@ -215,7 +252,7 @@ impl IconCache {
         self.by_path.clear();
     }
 
-    pub fn themed_pixmap(&mut self, name: &str, px: u32) -> Option<Pixmap> {
+    pub fn themed_pixmap(&mut self, name: &str, px: u32) -> Option<Rc<Pixmap>> {
         if name.is_empty() {
             return None;
         }
@@ -223,17 +260,17 @@ impl IconCache {
         if let Some(cached) = self.by_name.get(&key) {
             return cached.clone();
         }
-        let rendered = self.resolve_themed(name, px);
+        let rendered = self.resolve_themed(name, px).map(Rc::new);
         self.by_name.insert(key, rendered.clone());
         rendered
     }
 
-    pub fn file_pixmap(&mut self, path: &Path, px: u32) -> Option<Pixmap> {
+    pub fn file_pixmap(&mut self, path: &Path, px: u32) -> Option<Rc<Pixmap>> {
         let key = (path.to_string_lossy().to_string(), px);
         if let Some(cached) = self.by_path.get(&key) {
             return cached.clone();
         }
-        let rendered = render_icon_file(path, px);
+        let rendered = render_icon_file(path, px).map(Rc::new);
         self.by_path.insert(key, rendered.clone());
         rendered
     }
@@ -316,7 +353,7 @@ impl IconCache {
             .cloned()
     }
 
-    pub fn app_icon_pixmap(&mut self, app_id: &str, px: u32) -> Option<Pixmap> {
+    pub fn app_icon_pixmap(&mut self, app_id: &str, px: u32) -> Option<Rc<Pixmap>> {
         let icon_name = self.app_icon_name(app_id);
         if let Some(name) = icon_name {
             if let Some(pix) = self.themed_pixmap(&name, px) {
@@ -409,7 +446,7 @@ impl IconCache {
         result
     }
 
-    pub fn tray_pixmap(&mut self, source: &TrayIconSource, px: u32) -> Option<Pixmap> {
+    pub fn tray_pixmap(&mut self, source: &TrayIconSource, px: u32) -> Option<Rc<Pixmap>> {
         if !source.name.is_empty() {
             if !source.theme_path.is_empty() {
                 for ext in ["svg", "png"] {
@@ -426,7 +463,7 @@ impl IconCache {
             }
         }
         if let Some(pix) = pixmaps_to_pixmap(&source.pixmaps, px) {
-            return Some(pix);
+            return Some(Rc::new(pix));
         }
         if let Some(pix) = self.themed_pixmap("application-x-executable", px) {
             return Some(pix);
