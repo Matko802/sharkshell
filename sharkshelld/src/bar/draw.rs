@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use tiny_skia::{
-    FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Rect, Stroke,
-    Transform,
+    FillRule, LineCap, LineJoin, Mask, Paint, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Rect,
+    Stroke, Transform,
 };
 
 use crate::bar::icons::{material_codepoint, Fonts, IconCache};
@@ -79,6 +79,19 @@ pub struct Painter<'a> {
 }
 
 impl<'a> Painter<'a> {
+    pub(crate) fn new(pixmap: Pixmap, scale: f32, fonts: &'a Fonts, icons: &'a mut IconCache) -> Self {
+        Painter {
+            pixmap,
+            scale,
+            fonts,
+            icons,
+        }
+    }
+
+    pub(crate) fn into_pixmap(self) -> Pixmap {
+        self.pixmap
+    }
+
     fn paint(&self, color: Color) -> Paint<'static> {
         let mut paint = Paint::default();
         paint.anti_alias = true;
@@ -86,7 +99,7 @@ impl<'a> Painter<'a> {
         paint
     }
 
-    fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color) {
+    pub(crate) fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color) {
         if color.a == 0 || w <= 0.0 || h <= 0.0 {
             return;
         }
@@ -100,7 +113,7 @@ impl<'a> Painter<'a> {
             .fill_rect(rect, &paint, Transform::identity(), None);
     }
 
-    fn fill_rrect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Color) {
+    pub(crate) fn fill_rrect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Color) {
         if color.a == 0 || w <= 0.0 || h <= 0.0 {
             return;
         }
@@ -133,6 +146,54 @@ impl<'a> Painter<'a> {
         );
     }
 
+    pub(crate) fn fill_circle_clipped(
+        &mut self,
+        clip_x: f32,
+        clip_y: f32,
+        clip_w: f32,
+        clip_h: f32,
+        clip_radius: f32,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        color: Color,
+    ) {
+        if color.a == 0 || radius <= 0.0 || clip_w <= 0.0 || clip_h <= 0.0 {
+            return;
+        }
+        let s = self.scale;
+        let (x, y, w, h) = (clip_x * s, clip_y * s, clip_w * s, clip_h * s);
+        let r = (clip_radius * s).max(0.0).min(w / 2.0).min(h / 2.0);
+        let mut clip = PathBuilder::new();
+        clip.move_to(x + r, y);
+        clip.line_to(x + w - r, y);
+        clip.quad_to(x + w, y, x + w, y + r);
+        clip.line_to(x + w, y + h - r);
+        clip.quad_to(x + w, y + h, x + w - r, y + h);
+        clip.line_to(x + r, y + h);
+        clip.quad_to(x, y + h, x, y + h - r);
+        clip.line_to(x, y + r);
+        clip.quad_to(x, y, x + r, y);
+        clip.close();
+        let Some(clip_path) = clip.finish() else { return };
+        let mut mask = match Mask::new(self.pixmap.width(), self.pixmap.height()) {
+            Some(mask) => mask,
+            None => return,
+        };
+        mask.fill_path(&clip_path, FillRule::Winding, true, Transform::identity());
+        let mut circle = PathBuilder::new();
+        circle.push_circle(cx * s, cy * s, radius * s);
+        let Some(circle_path) = circle.finish() else { return };
+        let paint = self.paint(color);
+        self.pixmap.as_mut().fill_path(
+            &circle_path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            Some(&mask),
+        );
+    }
+
     fn text_font(&self) -> Option<&'a fontdue::Font> {
         self.fonts.text.as_ref()
     }
@@ -141,7 +202,7 @@ impl<'a> Painter<'a> {
         self.fonts.material.as_ref()
     }
 
-    fn text_width(&self, text: &str, size: f32) -> f32 {
+    pub(crate) fn text_width(&self, text: &str, size: f32) -> f32 {
         let Some(font) = self.text_font() else {
             return 0.0;
         };
@@ -199,7 +260,7 @@ impl<'a> Painter<'a> {
         }
     }
 
-    fn draw_text_left(&mut self, text: &str, x: f32, mid_y: f32, size: f32, color: Color) -> f32 {
+    pub(crate) fn draw_text_left(&mut self, text: &str, x: f32, mid_y: f32, size: f32, color: Color) -> f32 {
         let Some(font) = self.text_font() else {
             return 0.0;
         };
@@ -224,12 +285,12 @@ impl<'a> Painter<'a> {
         (cursor - x * self.scale) / self.scale
     }
 
-    fn draw_text_centered(&mut self, text: &str, center_x: f32, mid_y: f32, size: f32, color: Color) {
+    pub(crate) fn draw_text_centered(&mut self, text: &str, center_x: f32, mid_y: f32, size: f32, color: Color) {
         let w = self.text_width(text, size);
         self.draw_text_left(text, center_x - w / 2.0, mid_y, size, color);
     }
 
-    fn draw_text_elided(
+    pub(crate) fn draw_text_elided(
         &mut self,
         text: &str,
         x: f32,
@@ -278,7 +339,7 @@ impl<'a> Painter<'a> {
         true
     }
 
-    fn draw_material_icon(&mut self, name: &str, cx: f32, cy: f32, size: f32, color: Color) {
+    pub(crate) fn draw_material_icon(&mut self, name: &str, cx: f32, cy: f32, size: f32, color: Color) {
         if let Some(cp) = material_codepoint(name) {
             if let Some(ch) = char::from_u32(cp) {
                 if self.draw_glyph_centered(ch, cx, cy, size, color) {
@@ -292,7 +353,7 @@ impl<'a> Painter<'a> {
         }
     }
 
-    fn draw_pixmap_centered(&mut self, pix: &Pixmap, cx: f32, cy: f32, w: f32, h: f32) {
+    pub(crate) fn draw_pixmap_centered(&mut self, pix: &Pixmap, cx: f32, cy: f32, w: f32, h: f32) {
         let s = self.scale;
         let dw = (w * s).round() as i32;
         let dh = (h * s).round() as i32;
@@ -313,16 +374,16 @@ impl<'a> Painter<'a> {
         let (w0, h0) = (self.pixmap.width(), self.pixmap.height());
         let mut canvas = PixmapMut::from_bytes(self.pixmap.data_mut(), w0, h0).unwrap();
         canvas.draw_pixmap(
-            x,
-            y,
+            0,
+            0,
             pix.as_ref(),
             &paint,
-            Transform::from_row(k, 0.0, 0.0, k, ox - x as f32, oy - y as f32),
+            Transform::from_row(k, 0.0, 0.0, k, ox, oy),
             None,
         );
     }
 
-    fn draw_pixmap_at(&mut self, pix: &Pixmap, x: f32, y: f32) {
+    pub(crate) fn draw_pixmap_at(&mut self, pix: &Pixmap, x: f32, y: f32) {
         let px = (x * self.scale).round() as i32;
         let py = (y * self.scale).round() as i32;
         let (w0, h0) = (self.pixmap.width(), self.pixmap.height());
@@ -336,7 +397,7 @@ impl<'a> Painter<'a> {
         canvas.draw_pixmap(px, py, pix.as_ref(), &paint, Transform::identity(), None);
     }
 
-    fn stroke_rrect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, width: f32, color: Color) {
+    pub(crate) fn stroke_rrect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, width: f32, color: Color) {
         if color.a == 0 || w <= 0.0 || h <= 0.0 || width <= 0.0 {
             return;
         }
@@ -387,14 +448,14 @@ impl<'a> Painter<'a> {
         );
     }
 
-    fn stroke_rect(&mut self, x: f32, y: f32, w: f32, h: f32, width: f32, color: Color) {
+    pub(crate) fn stroke_rect(&mut self, x: f32, y: f32, w: f32, h: f32, width: f32, color: Color) {
         self.fill_rect(x, y, w, width, color);
         self.fill_rect(x, y + h - width, w, width, color);
         self.fill_rect(x, y + width, width, (h - width * 2.0).max(0.0), color);
         self.fill_rect(x + w - width, y + width, width, (h - width * 2.0).max(0.0), color);
     }
 
-    fn stroke_polyline(&mut self, points: &[(f32, f32)], width: f32, color: Color) {
+    pub(crate) fn stroke_polyline(&mut self, points: &[(f32, f32)], width: f32, color: Color) {
         if points.len() < 2 || color.a == 0 {
             return;
         }

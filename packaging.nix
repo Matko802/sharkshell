@@ -11,8 +11,6 @@ let
     chmod -R u+w $out/quickshell/shaders
     qsb --qt6 -o $out/quickshell/shaders/liquid.frag.qsb $out/quickshell/shaders/liquid.frag
     test -s $out/quickshell/shaders/liquid.frag.qsb
-    substituteInPlace $out/quickshell/modules/SettingsMenu.qml \
-      --replace-fail '@SHARKSHELL_VERSION@' '${version}'
   '';
 
   matugenConfig = pkgs.runCommand "sharkshell-matugen-config-${version}" { src = ./matugen; } ''

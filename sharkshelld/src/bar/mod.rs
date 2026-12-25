@@ -1,6 +1,7 @@
 mod draw;
 mod icons;
 mod model;
+mod settings_menu;
 mod tray;
 
 use std::collections::HashSet;
@@ -62,6 +63,10 @@ use draw::{
     TrayMenuData, TrayMenuLayout,
 };
 use icons::{Fonts, IconCache};
+use settings_menu::{
+    blit_pixmap, draw_settings_menu, send_daemon, spawn_ipc, SettingsHit, SettingsHub,
+    SettingsLayout, SettingsOutcome, CARD_HEIGHT, CARD_WIDTH,
+};
 use model::{
     clamp_pct, write_cava_conf, AudioState, BatteryState, DaemonState, VisMode, VisSettings,
 };
@@ -87,6 +92,9 @@ enum AppEvent {
     VisExit(u64),
     Tray(Vec<TrayItem>),
     TrayMenuResult(u64, Option<Vec<MenuEntry>>),
+    SettingsInfo(settings_menu::InfoData),
+    SettingsAudio(settings_menu::AudioData),
+    SettingsPerf(settings_menu::PerfData),
 }
 
 struct ScaleState {
@@ -187,6 +195,25 @@ struct TrayMenuSurface {
     layout: TrayMenuLayout,
     hover: Option<usize>,
     pointer: (f32, f32),
+}
+
+struct SettingsSurface {
+    output: wl_output::WlOutput,
+    layer: LayerSurface,
+    background: Option<ExtBackgroundEffectSurfaceV1>,
+    blur_applied: bool,
+    pool: SlotPool,
+    buffer: Option<Buffer>,
+    width: u32,
+    height: u32,
+    card_x: f32,
+    card_y: f32,
+    scale: ScaleState,
+    configured: bool,
+    layout: SettingsLayout,
+    pointer: (f32, f32),
+    hover: Option<SettingsHit>,
+    blur_rect: Option<(i32, i32, i32, i32)>,
 }
 
 struct TrayMenuBackdrop {
@@ -298,6 +325,11 @@ struct App {
     menu_surface: Option<TrayMenuSurface>,
     menu_backdrop: Option<TrayMenuBackdrop>,
     menu_request_id: u64,
+    settings: SettingsHub,
+    settings_surface: Option<SettingsSurface>,
+    settings_backdrop: Option<TrayMenuBackdrop>,
+    settings_last_reload: Instant,
+    modifiers: Modifiers,
     state: DaemonState,
     audio: AudioState,
     battery: BatteryState,
@@ -348,6 +380,11 @@ impl App {
             menu_surface: None,
             menu_backdrop: None,
             menu_request_id: 0,
+            settings: SettingsHub::new(),
+            settings_surface: None,
+            settings_backdrop: None,
+            settings_last_reload: Instant::now(),
+            modifiers: Modifiers::default(),
             state: DaemonState::default(),
             audio: AudioState::default(),
             battery: BatteryState::default(),
@@ -436,6 +473,9 @@ impl App {
         if self.menu.is_some() {
             self.redraw_menu_and_refresh();
         }
+        if self.settings_surface.is_some() {
+            self.redraw_settings();
+        }
     }
 
     fn sync_tray_scale(&mut self) -> bool {
@@ -481,6 +521,287 @@ impl App {
         self.menu_surface = None;
         self.menu_backdrop = None;
         self.menu = None;
+    }
+
+    fn pick_settings_output(&self, screen: Option<&str>) -> Option<wl_output::WlOutput> {
+        if let Some(name) = screen.filter(|name| !name.is_empty()) {
+            if let Some(surface) = self.surfaces.iter().find(|s| s.name.as_deref() == Some(name)) {
+                return Some(surface.output.clone());
+            }
+        }
+        self.surfaces
+            .first()
+            .map(|s| s.output.clone())
+            .or_else(|| self.output_state.outputs().next())
+    }
+
+    fn open_settings_menu(
+        &mut self,
+        qh: &QueueHandle<App>,
+        screen: Option<&str>,
+        tab: usize,
+    ) {
+        let Some(output) = self.pick_settings_output(screen) else {
+            return;
+        };
+        let now = Instant::now();
+        if let Some(surface) = self.settings_surface.as_ref() {
+            if surface.output == output {
+                let mut outcome = SettingsOutcome::default();
+                if self.settings.state.closing {
+                    self.settings.state.start_open(now);
+                    outcome.redraw = true;
+                } else if tab != self.settings.state.tab {
+                    self.settings.state.set_tab(tab, now);
+                    outcome.redraw = true;
+                } else if self.settings.reload() {
+                    outcome.redraw = true;
+                }
+                outcome.refresh_audio = tab == 1;
+                outcome.refresh_perf = tab == 4;
+                outcome.refresh_info = tab == 6;
+                self.apply_settings_outcome(outcome);
+                return;
+            }
+        }
+        self.finish_close_settings_menu();
+        self.close_tray_menu();
+        let info = self.output_state.info(&output);
+        let scale_factor = info.as_ref().map(|i| i.scale_factor).unwrap_or(1).max(1);
+        let surface = self.compositor_state.create_surface(qh);
+        let scale = self.create_scale_state(&surface, qh, scale_factor);
+        let background = self.background_effect.get_background_effect(&surface, qh).ok();
+        let layer = self.layer_shell.create_layer_surface(
+            qh,
+            surface,
+            Layer::Overlay,
+            Some("sharkshell-settings-menu"),
+            Some(&output),
+        );
+        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        layer.set_exclusive_zone(-1);
+        layer.set_size(0, 0);
+        layer.commit();
+        let Ok(pool) = SlotPool::new(256, &self.shm) else {
+            return;
+        };
+        self.settings_surface = Some(SettingsSurface {
+            output,
+            layer,
+            background,
+            blur_applied: false,
+            pool,
+            buffer: None,
+            width: 0,
+            height: 0,
+            card_x: 0.0,
+            card_y: 0.0,
+            scale,
+            configured: false,
+            layout: SettingsLayout::default(),
+            pointer: (-1.0, -1.0),
+            hover: None,
+            blur_rect: None,
+        });
+        let outcome = self.settings.open(tab);
+        self.settings.state.fresh_open(now);
+        self.apply_settings_outcome(outcome);
+    }
+
+    fn finish_close_settings_menu(&mut self) {
+        self.settings_surface = None;
+        self.settings_backdrop = None;
+        self.settings.state.reset_closed_card();
+        self.settings.state.dragging = None;
+        self.settings.state.search_focus = false;
+        self.settings.state.hover = None;
+        self.settings.state.end_tab_repeat();
+    }
+
+    fn close_settings_menu(&mut self, notify: bool) {
+        if self.settings_surface.is_none() || self.settings.state.closing {
+            return;
+        }
+        let now = Instant::now();
+        self.settings.state.start_close(now);
+        if notify {
+            send_daemon(serde_json::json!({"op": "settings.set", "open": false}));
+        }
+        self.redraw_settings();
+    }
+
+    fn apply_settings_outcome(&mut self, outcome: SettingsOutcome) {
+        if outcome.refresh_audio {
+            self.spawn_settings_audio();
+        }
+        if outcome.refresh_perf {
+            self.spawn_settings_perf();
+        }
+        if outcome.refresh_info {
+            self.spawn_settings_info();
+        }
+        if outcome.close {
+            self.close_settings_menu(true);
+            if let Some(picker) = outcome.picker {
+                match picker {
+                    "wallpaper" => spawn_ipc("wallpaper", "toggle"),
+                    "avatar" => spawn_ipc("avatar", "toggle"),
+                    _ => {}
+                }
+            }
+        } else if outcome.redraw {
+            self.redraw_settings();
+        }
+    }
+
+    fn spawn_settings_audio(&self) {
+        let tx = self.event_tx.clone();
+        thread::spawn(move || {
+            let data = settings_menu::collect_audio();
+            let _ = tx.send(AppEvent::SettingsAudio(data));
+        });
+    }
+
+    fn spawn_settings_perf(&self) {
+        let tx = self.event_tx.clone();
+        thread::spawn(move || {
+            let data = settings_menu::collect_perf();
+            let _ = tx.send(AppEvent::SettingsPerf(data));
+        });
+    }
+
+    fn spawn_settings_info(&self) {
+        let tx = self.event_tx.clone();
+        thread::spawn(move || {
+            let data = settings_menu::collect_info();
+            let _ = tx.send(AppEvent::SettingsInfo(data));
+        });
+    }
+
+    fn update_settings_blur(&mut self, rect: Option<(i32, i32, i32, i32)>) {
+        let supported = self
+            .background_effect
+            .capabilities()
+            .map(|caps| caps.contains(BackgroundEffectCapability::Blur))
+            .unwrap_or(false);
+        let Some(surface) = self.settings_surface.as_ref() else {
+            return;
+        };
+        let want = supported && rect.is_some();
+        if surface.blur_applied == want && surface.blur_rect == rect {
+            return;
+        }
+        let Some(background) = surface.background.clone() else {
+            return;
+        };
+        if want {
+            let (x, y, w, h) = rect.unwrap();
+            if w > 0 && h > 0 {
+                if let Ok(region) = Region::new(&self.compositor_state) {
+                    region.add(x, y, w, h);
+                    background.set_blur_region(Some(region.wl_region()));
+                }
+            } else {
+                background.set_blur_region(None);
+            }
+        } else {
+            background.set_blur_region(None);
+        }
+        if let Some(surface) = self.settings_surface.as_mut() {
+            surface.blur_applied = want;
+            surface.blur_rect = if want { rect } else { None };
+        }
+    }
+
+    fn redraw_settings(&mut self) {
+        let now = Instant::now();
+        let Some((surface_w, surface_h, scale)) = self.settings_surface.as_ref().and_then(|s| {
+            if !s.configured || s.width == 0 || s.height == 0 {
+                None
+            } else {
+                Some((s.width as f32, s.height as f32, s.scale.render_scale()))
+            }
+        }) else {
+            return;
+        };
+        let offset = self.settings.state.card_offset(now);
+        let card_x = ((surface_w - CARD_WIDTH) / 2.0).round().max(0.0);
+        let card_y = 10.0 - (CARD_HEIGHT + 22.0) * offset;
+        let opacity = if self.state.theme.transparent {
+            1.0
+        } else {
+            (1.0 - offset).clamp(0.0, 1.0)
+        };
+        let blur_rect = if self.state.theme.transparent && !self.state.locked {
+            Some((
+                (card_x + 1.0).round() as i32,
+                (card_y + 1.0).round() as i32,
+                (CARD_WIDTH - 2.0).round() as i32,
+                (CARD_HEIGHT - 2.0).round() as i32,
+            ))
+        } else {
+            None
+        };
+        self.update_settings_blur(blur_rect);
+        let (card_pix, layout) = draw_settings_menu(
+            &self.settings.data,
+            &mut self.settings.state,
+            &self.state.theme,
+            &self.fonts,
+            &mut self.icons,
+            CARD_WIDTH,
+            CARD_HEIGHT,
+            scale,
+            now,
+        );
+        let full_w = (surface_w * scale).round().max(1.0) as u32;
+        let full_h = (surface_h * scale).round().max(1.0) as u32;
+        let mut pixmap = Pixmap::new(full_w, full_h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+        pixmap.fill(tiny_skia::Color::TRANSPARENT);
+        blit_pixmap(
+            &mut pixmap,
+            &card_pix,
+            (card_x * scale).round() as i32,
+            (card_y * scale).round() as i32,
+            opacity,
+        );
+        let Some(surface) = self.settings_surface.as_mut() else {
+            return;
+        };
+        surface.card_x = card_x;
+        surface.card_y = card_y;
+        surface.layout = layout;
+        let px_w = pixmap.width();
+        let px_h = pixmap.height();
+        let stride = (px_w * 4) as i32;
+        let Ok((buffer, canvas)) = surface.pool.create_buffer(
+            px_w as i32,
+            px_h as i32,
+            stride,
+            wl_shm::Format::Argb8888,
+        ) else {
+            return;
+        };
+        let src = pixmap.data();
+        for (dst, px) in canvas.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            dst[0] = px[2];
+            dst[1] = px[1];
+            dst[2] = px[0];
+            dst[3] = px[3];
+        }
+        let wl = surface.layer.wl_surface();
+        if let Some(viewport) = &surface.scale.viewport {
+            viewport.set_destination(surface.width.max(1) as i32, surface.height.max(1) as i32);
+            wl.set_buffer_scale(1);
+        } else {
+            wl.set_buffer_scale(surface.scale.scale_factor.max(1));
+        }
+        wl.set_input_region(None);
+        wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
+        let _ = buffer.attach_to(&wl);
+        surface.layer.commit();
+        surface.buffer = Some(buffer);
     }
 
     fn open_tray_menu(
@@ -661,6 +982,41 @@ impl App {
 
     fn redraw_backdrop(&mut self) {
         let Some(backdrop) = self.menu_backdrop.as_mut() else {
+            return;
+        };
+        if !backdrop.configured {
+            return;
+        }
+        let width = backdrop.width.max(1);
+        let height = backdrop.height.max(1);
+        let (px_w, px_h) = if backdrop.viewport.is_some() {
+            (1, 1)
+        } else {
+            (width, height)
+        };
+        let stride = (px_w * 4) as i32;
+        let Ok((buffer, canvas)) = backdrop.pool.create_buffer(
+            px_w as i32,
+            px_h as i32,
+            stride,
+            wl_shm::Format::Argb8888,
+        ) else {
+            return;
+        };
+        canvas.fill(0);
+        let wl = backdrop.layer.wl_surface();
+        if let Some(viewport) = &backdrop.viewport {
+            viewport.set_destination(width as i32, height as i32);
+        }
+        wl.set_buffer_scale(1);
+        wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
+        let _ = buffer.attach_to(&wl);
+        backdrop.layer.commit();
+        backdrop.buffer = Some(buffer);
+    }
+
+    fn redraw_settings_backdrop(&mut self) {
+        let Some(backdrop) = self.settings_backdrop.as_mut() else {
             return;
         };
         if !backdrop.configured {
@@ -1031,19 +1387,25 @@ impl App {
         self.redraw_all();
     }
 
-    fn handle_event(&mut self, event: AppEvent) {
+    fn handle_event(&mut self, qh: &QueueHandle<App>, event: AppEvent) {
         match event {
             AppEvent::Daemon(value) => {
-                let is_theme = value.get("type").and_then(Value::as_str) == Some("theme");
+                let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
+                let is_theme = kind == "theme";
                 let old_theme = self.state.theme.icon_theme.clone();
                 let old_lock = self.state.locked;
-                if self.state.apply_message(&value) {
+                let settings_changed = self.settings.apply_message(&value);
+                let state_changed = self.state.apply_message(&value);
+                if state_changed {
                     if is_theme || self.state.theme.icon_theme != old_theme {
                         self.icons.clear();
                         self.resolve_tray_views();
                     }
                     if self.state.locked != old_lock {
                         self.update_vis_wanted();
+                        if self.state.locked {
+                            self.close_settings_menu(false);
+                        }
                     }
                     self.update_vis_wanted();
                     if self.menu.is_some() && (!self.state.ui.bar_shown || self.state.locked) {
@@ -1053,6 +1415,22 @@ impl App {
                     if self.menu.is_some() {
                         self.redraw_menu_and_refresh();
                     }
+                }
+                if kind == "settings" {
+                    let open = value.get("open").and_then(Value::as_bool).unwrap_or(false);
+                    if open {
+                        let tab = value.get("tab").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        let screen = value.get("screen").and_then(Value::as_str);
+                        self.open_settings_menu(qh, screen, tab);
+                    } else if self.settings_surface.is_some() || self.settings_backdrop.is_some() {
+                        self.close_settings_menu(false);
+                    }
+                    return;
+                }
+                if self.settings_surface.is_some()
+                    && (settings_changed || state_changed || is_theme)
+                {
+                    self.redraw_settings();
                 }
             }
             AppEvent::Audio(audio) => {
@@ -1096,15 +1474,77 @@ impl App {
                     self.redraw_menu_and_refresh();
                 }
             }
+            AppEvent::SettingsInfo(info) => {
+                self.settings.data.info = info;
+                if self.settings_surface.is_some() {
+                    self.redraw_settings();
+                }
+            }
+            AppEvent::SettingsAudio(audio) => {
+                self.settings.data.audio = audio;
+                if self.settings_surface.is_some() {
+                    self.redraw_settings();
+                }
+            }
+            AppEvent::SettingsPerf(perf) => {
+                self.settings.data.perf = perf;
+                if self.settings_surface.is_some() {
+                    self.redraw_settings();
+                }
+            }
         }
     }
 
-    fn tick(&mut self) {
+    fn tick(&mut self) -> Duration {
         let mut dirty = false;
         if self.update_clock() {
             dirty = true;
         }
         let now = Instant::now();
+        let mut settings_delay = Duration::from_millis(100);
+        if self.settings_surface.is_some() {
+            if self.settings.state.advance_tab_repeat(now) {
+                match self.settings.state.tab {
+                    1 => self.spawn_settings_audio(),
+                    4 => self.spawn_settings_perf(),
+                    6 => self.spawn_settings_info(),
+                    _ => {}
+                }
+                self.redraw_settings();
+            }
+            if let Some(until) = self.settings.state.scroll_active_until {
+                if now >= until {
+                    self.settings.state.release_scrollbar(now);
+                }
+            }
+            if self.settings.state.closing {
+                let done = self.settings.state.close_anim_finished(now);
+                if done {
+                    self.finish_close_settings_menu();
+                } else {
+                    self.redraw_settings();
+                    settings_delay = Duration::from_millis(16);
+                }
+            } else {
+                let active = self.settings.state.animating(now);
+                if active || self.settings.state.anim_active_last {
+                    self.redraw_settings();
+                }
+                let still = self.settings.state.animating(now);
+                self.settings.state.anim_active_last = still;
+                if active || still {
+                    settings_delay = Duration::from_millis(16);
+                }
+            }
+            if self.settings_surface.is_some()
+                && now.duration_since(self.settings_last_reload) >= Duration::from_millis(400)
+            {
+                self.settings_last_reload = now;
+                if self.settings.reload() {
+                    self.redraw_settings();
+                }
+            }
+        }
         if now.duration_since(self.last_settings_check) >= Duration::from_secs(1) {
             self.last_settings_check = now;
             let old_mode = self.vis.settings.mode;
@@ -1205,6 +1645,7 @@ impl App {
         if dirty {
             self.redraw_all();
         }
+        settings_delay
     }
 
     fn redraw_all(&mut self) {
@@ -1496,6 +1937,190 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn handle_settings_backdrop_pointer(&mut self, conn: &Connection, event: &PointerEvent) {
+        match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                let force = matches!(event.kind, PointerEventKind::Enter { .. });
+                self.set_cursor_icon(conn, CursorIcon::Default, force);
+            }
+            PointerEventKind::Press { button, .. } => {
+                if button == 272 {
+                    self.close_settings_menu(true);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn settings_hit_key(hit: &SettingsHit) -> Option<String> {
+        match hit {
+            SettingsHit::Tab(index) => Some(format!("tab:{}", index)),
+            SettingsHit::Close => Some("close".into()),
+            SettingsHit::Reset(id) => Some(format!("reset:{:?}", id)),
+            SettingsHit::Row(action) => Some(format!("row:{:?}", action)),
+            SettingsHit::Option(action) => Some(format!("option:{:?}", action)),
+            SettingsHit::Slider(_) | SettingsHit::Search => None,
+        }
+    }
+
+    fn handle_settings_pointer(&mut self, conn: &Connection, event: &PointerEvent) {
+        let x = event.position.0 as f32;
+        let y = event.position.1 as f32;
+        let (card_x, card_y, layout) = match self.settings_surface.as_ref() {
+            Some(surface) => (surface.card_x, surface.card_y, surface.layout.clone()),
+            None => return,
+        };
+        let inside = x >= card_x
+            && x < card_x + CARD_WIDTH
+            && y >= card_y
+            && y < card_y + CARD_HEIGHT;
+        let cx = x - card_x;
+        let cy = y - card_y;
+        match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                let force = matches!(event.kind, PointerEventKind::Enter { .. });
+                if self.settings.state.closing {
+                    return;
+                }
+                let hit = if inside { layout.hit_at(cx, cy) } else { None };
+                let changed = self.settings.state.hover != hit;
+                self.settings.state.hover = hit.clone();
+                if let Some(surface) = self.settings_surface.as_mut() {
+                    surface.pointer = (x, y);
+                    surface.hover = hit.clone();
+                }
+                if self.settings.state.dragging.is_some() {
+                    let outcome = self.settings.drag_to(cx, &layout);
+                    self.apply_settings_outcome(outcome);
+                } else if changed {
+                    self.redraw_settings();
+                }
+                let cursor = if self.settings.state.dragging.is_some() || hit.is_some() {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                };
+                self.set_cursor_icon(conn, cursor, force);
+            }
+            PointerEventKind::Leave { .. } => {
+                if let Some(surface) = self.settings_surface.as_mut() {
+                    surface.hover = None;
+                    surface.pointer = (-1.0, -1.0);
+                }
+                self.settings.state.hover = None;
+                self.settings.state.pressed = None;
+                self.settings.state.press_pos = None;
+                self.redraw_settings();
+                self.set_cursor_icon(conn, CursorIcon::Default, true);
+            }
+            PointerEventKind::Press { button, .. } => {
+                if button != 272 || self.settings.state.closing {
+                    return;
+                }
+                if !inside {
+                    self.close_settings_menu(true);
+                    return;
+                }
+                let Some(hit) = layout.hit_at(cx, cy) else {
+                    self.settings.state.search_focus = false;
+                    self.redraw_settings();
+                    return;
+                };
+                if matches!(hit, SettingsHit::Slider(_)) {
+                    let outcome = self.settings.handle_hit(hit);
+                    self.apply_settings_outcome(outcome);
+                    if self.settings.state.dragging.is_some() {
+                        let outcome = self.settings.drag_to(cx, &layout);
+                        self.apply_settings_outcome(outcome);
+                    }
+                } else if matches!(hit, SettingsHit::Search) {
+                    let outcome = self.settings.handle_hit(hit);
+                    self.apply_settings_outcome(outcome);
+                } else {
+                    let now = Instant::now();
+                    self.settings.state.pressed = Some(hit.clone());
+                    self.settings.state.press_pos = Some((cx, cy));
+                    if let Some(key) = Self::settings_hit_key(&hit) {
+                        if let Some((_, rx, ry)) = layout.hit_rect_at(cx, cy) {
+                            self.settings.state.start_ripple(&key, cx - rx, cy - ry, now);
+                        }
+                    }
+                    self.redraw_settings();
+                }
+            }
+            PointerEventKind::Release { .. } => {
+                let was_drag = self.settings.end_drag();
+                let pressed = self.settings.state.pressed.take();
+                self.settings.state.press_pos = None;
+                if self.settings.state.closing {
+                    return;
+                }
+                if let Some(hit) = pressed {
+                    if inside && layout.hit_at(cx, cy) == Some(hit.clone()) {
+                        let outcome = self.settings.handle_hit(hit);
+                        self.apply_settings_outcome(outcome);
+                    } else {
+                        self.redraw_settings();
+                    }
+                } else if was_drag {
+                    self.redraw_settings();
+                }
+            }
+            PointerEventKind::Axis { vertical, .. } => {
+                if vertical.is_none() || !inside || self.settings.state.closing {
+                    return;
+                }
+                let notches = if vertical.value120 != 0 {
+                    vertical.value120 as f32 / 120.0
+                } else if vertical.discrete != 0 {
+                    vertical.discrete as f32
+                } else if vertical.absolute != 0.0 {
+                    vertical.absolute as f32 / 10.0
+                } else {
+                    0.0
+                };
+                let delta = notches * 42.0;
+                if delta == 0.0 {
+                    return;
+                }
+                let max_scroll = layout.max_scroll;
+                if max_scroll <= 0.0 {
+                    return;
+                }
+                let next = (self.settings.state.scroll + delta).clamp(0.0, max_scroll);
+                if (next - self.settings.state.scroll).abs() > 0.001 {
+                    self.settings.state.scroll = next;
+                    self.settings.state.activate_scrollbar(Instant::now());
+                    self.redraw_settings();
+                }
+            }
+        }
+    }
+
+    fn handle_settings_key(&mut self, event: &KeyEvent) {
+        if self.settings.state.closing {
+            return;
+        }
+        let layout = self
+            .settings_surface
+            .as_ref()
+            .map(|s| s.layout.clone())
+            .unwrap_or_default();
+        let outcome = self.settings.handle_key(
+            event.keysym,
+            event.utf8.as_deref(),
+            self.modifiers,
+            &layout,
+        );
+        self.apply_settings_outcome(outcome);
+    }
+
+    fn release_settings_key(&mut self, event: &KeyEvent) {
+        if event.keysym == Keysym::Tab || event.keysym == Keysym::ISO_Left_Tab {
+            self.settings.release_key();
         }
     }
 
@@ -1815,6 +2440,35 @@ impl OutputHandler for App {
                     }
                 }
             }
+            if self.settings_surface.as_ref().map_or(false, |s| s.output == output) {
+                if let Some(surface) = self.settings_surface.as_mut() {
+                    if surface.scale.set_output_scale(info.scale_factor) {
+                        changed = true;
+                    }
+                    let logical_w = info.logical_size.map(|(w, _)| w as u32).unwrap_or(1280);
+                    let logical_h = info.logical_size.map(|(_, h)| h as u32).unwrap_or(720);
+                    if surface.width != logical_w.max(1) || surface.height != logical_h.max(1) {
+                        surface.width = logical_w.max(1);
+                        surface.height = logical_h.max(1);
+                        changed = true;
+                    }
+                }
+            }
+            if self.settings_backdrop.as_ref().map_or(false, |b| b.output == output) {
+                if let Some(backdrop) = self.settings_backdrop.as_mut() {
+                    if backdrop.configured {
+                        let logical_w = info.logical_size.map(|(w, _)| w as u32).unwrap_or(1280);
+                        let logical_h = info.logical_size.map(|(_, h)| h as u32).unwrap_or(720);
+                        if backdrop.width != logical_w.max(1)
+                            || backdrop.height != logical_h.max(1)
+                        {
+                            backdrop.width = logical_w.max(1);
+                            backdrop.height = logical_h.max(1);
+                            changed = true;
+                        }
+                    }
+                }
+            }
             if self.menu_backdrop.as_ref().map_or(false, |b| b.output == output) {
                 if let Some(backdrop) = self.menu_backdrop.as_mut() {
                     if backdrop.configured {
@@ -1832,9 +2486,13 @@ impl OutputHandler for App {
             }
             if changed {
                 self.redraw_backdrop();
+                self.redraw_settings_backdrop();
                 self.redraw_all();
                 if self.menu.is_some() {
                     self.redraw_menu_and_refresh();
+                }
+                if self.settings_surface.is_some() {
+                    self.redraw_settings();
                 }
             }
         }
@@ -1846,6 +2504,17 @@ impl OutputHandler for App {
         _qh: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
+        if self
+            .settings_surface
+            .as_ref()
+            .map_or(false, |s| s.output == output)
+            || self
+                .settings_backdrop
+                .as_ref()
+                .map_or(false, |b| b.output == output)
+        {
+            self.finish_close_settings_menu();
+        }
         if self
             .menu_surface
             .as_ref()
@@ -1863,6 +2532,18 @@ impl OutputHandler for App {
 
 impl LayerShellHandler for App {
     fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
+        if self
+            .settings_surface
+            .as_ref()
+            .map_or(false, |s| s.layer.wl_surface() == layer.wl_surface())
+            || self
+                .settings_backdrop
+                .as_ref()
+                .map_or(false, |b| b.layer.wl_surface() == layer.wl_surface())
+        {
+            self.finish_close_settings_menu();
+            return;
+        }
         if self
             .menu_surface
             .as_ref()
@@ -1890,6 +2571,79 @@ impl LayerShellHandler for App {
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
+        if self
+            .settings_backdrop
+            .as_ref()
+            .map_or(false, |b| b.layer.wl_surface() == layer.wl_surface())
+        {
+            let info = self
+                .settings_backdrop
+                .as_ref()
+                .and_then(|b| self.output_state.info(&b.output));
+            let logical = info.as_ref().and_then(|i| i.logical_size);
+            let default_w = logical.map(|(w, _)| w as u32).unwrap_or(1280);
+            let default_h = logical.map(|(_, h)| h as u32).unwrap_or(720);
+            let new_w = if configure.new_size.0 > 0 {
+                configure.new_size.0
+            } else {
+                default_w
+            };
+            let new_h = if configure.new_size.1 > 0 {
+                configure.new_size.1
+            } else {
+                default_h
+            };
+            if let Some(backdrop) = self.settings_backdrop.as_mut() {
+                backdrop.width = new_w.max(1);
+                backdrop.height = new_h.max(1);
+                backdrop.configured = true;
+            }
+            self.redraw_settings_backdrop();
+            return;
+        }
+        if self
+            .settings_surface
+            .as_ref()
+            .map_or(false, |s| s.layer.wl_surface() == layer.wl_surface())
+        {
+            let info = self
+                .settings_surface
+                .as_ref()
+                .and_then(|s| self.output_state.info(&s.output));
+            let output_scale = info
+                .as_ref()
+                .map(|i| i.scale_factor)
+                .unwrap_or(1)
+                .max(1);
+            let logical_w = info
+                .as_ref()
+                .and_then(|i| i.logical_size)
+                .map(|(w, _)| w as u32)
+                .unwrap_or(1280);
+            let logical_h = info
+                .as_ref()
+                .and_then(|i| i.logical_size)
+                .map(|(_, h)| h as u32)
+                .unwrap_or(720);
+            let new_w = if configure.new_size.0 > 0 {
+                configure.new_size.0
+            } else {
+                logical_w
+            };
+            let new_h = if configure.new_size.1 > 0 {
+                configure.new_size.1
+            } else {
+                logical_h
+            };
+            if let Some(surface) = self.settings_surface.as_mut() {
+                surface.scale.set_output_scale(output_scale);
+                surface.width = new_w.max(1);
+                surface.height = new_h.max(1);
+                surface.configured = true;
+            }
+            self.redraw_settings();
+            return;
+        }
         if self
             .menu_backdrop
             .as_ref()
@@ -2056,6 +2810,22 @@ impl PointerHandler for App {
         events: &[PointerEvent],
     ) {
         for event in events {
+            let is_settings_backdrop = self
+                .settings_backdrop
+                .as_ref()
+                .map_or(false, |b| b.layer.wl_surface() == &event.surface);
+            if is_settings_backdrop {
+                self.handle_settings_backdrop_pointer(conn, event);
+                continue;
+            }
+            let is_settings_surface = self
+                .settings_surface
+                .as_ref()
+                .map_or(false, |s| s.layer.wl_surface() == &event.surface);
+            if is_settings_surface {
+                self.handle_settings_pointer(conn, event);
+                continue;
+            }
             let is_backdrop = self
                 .menu_backdrop
                 .as_ref()
@@ -2182,6 +2952,10 @@ impl KeyboardHandler for App {
         _serial: u32,
         event: KeyEvent,
     ) {
+        if self.settings_surface.is_some() {
+            self.handle_settings_key(&event);
+            return;
+        }
         if event.keysym == Keysym::Escape && self.menu.is_some() {
             self.close_tray_menu();
         }
@@ -2203,8 +2977,11 @@ impl KeyboardHandler for App {
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
         _serial: u32,
-        _event: KeyEvent,
+        event: KeyEvent,
     ) {
+        if self.settings_surface.is_some() {
+            self.release_settings_key(&event);
+        }
     }
 
     fn update_modifiers(
@@ -2213,10 +2990,11 @@ impl KeyboardHandler for App {
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
         _serial: u32,
-        _modifiers: Modifiers,
+        modifiers: Modifiers,
         _raw_modifiers: RawModifiers,
         _layout: u32,
     ) {
+        self.modifiers = modifiers;
     }
 }
 
@@ -2512,17 +3290,19 @@ pub fn run() {
         tx.clone(),
     );
 
+    let qh_rx = qh.clone();
     handle
-        .insert_source(rx, |event, _, app: &mut App| {
+        .insert_source(rx, move |event, _, app: &mut App| {
             if let channel::Event::Msg(event) = event {
-                app.handle_event(event);
+                app.handle_event(&qh_rx, event);
             }
         })
         .expect("channel source");
+    let qh_tray = qh.clone();
     handle
-        .insert_source(tray_rx, |event, _, app: &mut App| {
+        .insert_source(tray_rx, move |event, _, app: &mut App| {
             if let channel::Event::Msg(items) = event {
-                app.handle_event(AppEvent::Tray(items));
+                app.handle_event(&qh_tray, AppEvent::Tray(items));
             }
         })
         .expect("tray channel source");
@@ -2544,8 +3324,8 @@ pub fn run() {
     let timer = Timer::from_duration(Duration::from_millis(100));
     handle
         .insert_source(timer, |_, _, app: &mut App| {
-            app.tick();
-            TimeoutAction::ToDuration(Duration::from_millis(100))
+            let delay = app.tick();
+            TimeoutAction::ToDuration(delay)
         })
         .expect("timer source");
 

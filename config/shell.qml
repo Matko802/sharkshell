@@ -23,7 +23,11 @@ ShellRoot {
     || emojiPicker.open || clipboard.open)
 
   function screenName(s) {
-    return s && s.name !== undefined ? String(s.name) : ""
+    if (!s)
+      return ""
+    if (typeof s === "string")
+      return s
+    return s.name !== undefined ? String(s.name) : ""
   }
 
   function sendBarUi() {
@@ -161,7 +165,7 @@ ShellRoot {
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "quickshell"
         WlrLayershell.layer: WlrLayer.Top
-        WlrLayershell.keyboardFocus: (ClockState.open || SettingsState.open) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+        WlrLayershell.keyboardFocus: ClockState.open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
         visible: menuBox.shown
         mask: Region { item: menuBox.shown ? inputMenu : null }
         BackgroundEffect.blurRegion: Region {
@@ -186,12 +190,6 @@ ShellRoot {
           MenuBox {
             id: menuBox
             targetScreen: modelData
-            onChoose: action => {
-              if (action === "wallpaper")
-                wallpaperPicker.toggle()
-              else if (action === "avatar")
-                avatarPicker.toggle()
-            }
           }
         }
       }

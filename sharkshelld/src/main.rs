@@ -635,6 +635,26 @@ fn handle_command(ctx: &Ctx, routes: &Routes, message: Value) {
             ctx.publish(json!({"type": "bar_notif", "meaningful_count": count}));
             return;
         }
+        "settings.set" | "settings.open" | "settings.close" => {
+            let open = match op.as_str() {
+                "settings.open" => true,
+                "settings.close" => false,
+                _ => message.get("open").and_then(Value::as_bool).unwrap_or(false),
+            };
+            let mut out = json!({"type": "settings", "open": open});
+            if let Some(obj) = out.as_object_mut() {
+                if let Some(tab) = message.get("tab").and_then(Value::as_u64) {
+                    obj.insert("tab".into(), json!(tab));
+                }
+                if let Some(screen) = message.get("screen") {
+                    if screen.is_string() {
+                        obj.insert("screen".into(), screen.clone());
+                    }
+                }
+            }
+            ctx.publish(out);
+            return;
+        }
         _ => {}
     }
     if let Some(sender) = route(routes, &op) {

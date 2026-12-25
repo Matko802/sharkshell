@@ -12,17 +12,13 @@ Item {
   readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
 
   property var targetScreen: null
-  signal choose(string action)
 
   readonly property bool clockOpen: ClockState.open && (!ClockState.screen || ClockState.screen === root.targetScreen)
-  readonly property bool settingsOpen: SettingsState.open && (!SettingsState.screen || SettingsState.screen === root.targetScreen)
-  readonly property bool open: root.clockOpen || root.settingsOpen
+  readonly property bool open: root.clockOpen
   readonly property Item blurItem: cardBlur
 
   property bool shown: false
-  property bool handingOver: false
   property bool closing: false
-  property int mode: 0
 
   property real offsetScale: (root.shown && !root.closing) ? 0 : 1
   Behavior on offsetScale {
@@ -38,94 +34,22 @@ Item {
   function syncOpen() {
     if (root.open) {
       root.closing = false
-      if (!root.shown) {
-        if (root.clockOpen) {
-          root.mode = 1
-          clockContent.x = 0
-        } else if (root.settingsOpen) {
-          root.mode = 2
-          settingsContent.x = 0
-        }
+      if (!root.shown)
         root.shown = true
-      }
-    } else if (root.shown && !root.handingOver) {
+    } else if (root.shown) {
       root.closing = true
     }
   }
 
-  function syncContent() {
-    if (root.handingOver)
-      return
-    if (root.settingsOpen && root.clockOpen) {
-      if (SettingsState.enterFromRight)
-        root.startHandover()
-      else {
-        root.mode = 2
-        settingsContent.x = 0
-      }
-    } else if (root.settingsOpen) {
-      root.mode = 2
-      settingsContent.x = 0
-    } else if (root.clockOpen) {
-      root.mode = 1
-      clockContent.x = 0
-    }
-  }
-
-  function startHandover() {
-    if (root.handingOver)
-      return
-    SettingsState.enterFromRight = false
-    root.handingOver = true
-    root.mode = 1
-    settingsContent.prepareOpen()
-    settingsContent.x = card.width + 8
-    clockContent.x = 0
-    handoverIn.restart()
-    handoverOut.restart()
-  }
-
   Connections {
     target: ClockState
-    function onOpenChanged() {
-      root.syncOpen()
-      root.syncContent()
-    }
-    function onScreenChanged() { root.syncOpen() }
-  }
-  Connections {
-    target: SettingsState
-    function onOpenChanged() {
-      if (root.settingsOpen)
-        settingsContent.prepareOpen()
-      root.syncOpen()
-      root.syncContent()
-    }
+    function onOpenChanged() { root.syncOpen() }
     function onScreenChanged() { root.syncOpen() }
   }
 
   onShownChanged: {
-    if (!shown) {
+    if (!shown)
       clockContent.loading = false
-      settingsContent.loading = false
-    }
-  }
-
-  Anim { id: handoverIn; target: settingsContent; property: "x"; to: 0; type: Anim.FastSpatial }
-  Anim {
-    id: handoverOut
-    target: clockContent
-    property: "x"
-    to: -card.width
-    type: Anim.FastSpatial
-    onFinished: {
-      ClockState.open = false
-      root.handingOver = false
-      root.mode = 2
-      clockContent.x = 0
-      settingsContent.x = 0
-      settingsContent.grabFocus()
-    }
   }
 
   MouseArea {
@@ -134,7 +58,6 @@ Item {
       if (mouse.x >= card.x && mouse.x < card.x + card.width && mouse.y >= card.y && mouse.y < card.y + card.height)
         return
       ClockState.close()
-      SettingsState.close()
     }
   }
 
@@ -168,8 +91,7 @@ Item {
       height: card.height
       property bool loading: false
       property var targetScreen: root.targetScreen
-      readonly property bool shown: root.shown && (root.mode === 1 || root.handingOver)
-      visible: root.shown && (root.mode === 1 || root.handingOver)
+      readonly property bool shown: root.shown
 
       function prepareOpen() {
         loading = true
@@ -203,54 +125,6 @@ Item {
         }
         onLoaded: {
           if (item && clockContent.shown)
-            item.grabFocus()
-        }
-      }
-    }
-    Item {
-      id: settingsContent
-      width: card.width
-      height: card.height
-      property bool loading: false
-      property bool pendingPrepare: false
-      property var targetScreen: root.targetScreen
-      readonly property bool shown: root.shown && (root.mode === 2 || root.handingOver)
-      visible: root.shown && (root.mode === 2 || root.handingOver)
-      signal choose(string action)
-
-      function prepareOpen() {
-        loading = true
-        pendingPrepare = true
-        if (settingsLoader.item) {
-          settingsLoader.item.prepareOpen()
-          pendingPrepare = false
-        }
-      }
-
-      function grabFocus() {
-        loading = true
-        if (settingsLoader.item)
-          settingsLoader.item.grabFocus()
-      }
-
-      Loader {
-        id: settingsLoader
-        anchors.fill: parent
-        active: settingsContent.loading || settingsContent.visible
-        sourceComponent: Component {
-          SettingsMenu {
-            anchors.fill: parent
-            visible: true
-            shown: settingsContent.shown
-            onChoose: action => root.choose(action)
-          }
-        }
-        onLoaded: {
-          if (item && settingsContent.pendingPrepare) {
-            item.prepareOpen()
-            settingsContent.pendingPrepare = false
-          }
-          if (item && settingsContent.shown)
             item.grabFocus()
         }
       }

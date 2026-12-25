@@ -54,6 +54,8 @@ pub struct Theme {
     pub muted: Color,
     pub muted2: Color,
     pub surface_container_low: Color,
+    pub surface_container: Color,
+    pub surface_container_high: Color,
     pub surface_container_highest: Color,
     pub on_surface: Color,
     pub on_surface_variant: Color,
@@ -82,6 +84,8 @@ impl Default for Theme {
             muted: Color::rgba(0x88, 0x88, 0x88, 255),
             muted2: Color::rgba(0x88, 0x88, 0x88, 255),
             surface_container_low: Color::rgba(0x1c, 0x1b, 0x1c, 255),
+            surface_container: Color::rgba(0x20, 0x1f, 0x20, 255),
+            surface_container_high: Color::rgba(0x2b, 0x2a, 0x2a, 255),
             surface_container_highest: Color::rgba(0x36, 0x34, 0x35, 255),
             on_surface: Color::rgba(0xe6, 0xe1, 0xe1, 255),
             on_surface_variant: Color::rgba(0xcb, 0xc5, 0xca, 255),
@@ -124,6 +128,10 @@ impl Theme {
 
     pub fn shape_medium(&self) -> f32 {
         (self.corner * 0.75).round() as f32
+    }
+
+    pub fn shape_large(&self) -> f32 {
+        self.corner.round() as f32
     }
 
     pub fn shape_full(&self) -> f32 {
@@ -499,6 +507,10 @@ impl DaemonState {
         self.theme.muted2 = Color::from_hex(&role("outline", "#888888"), 1.0);
         self.theme.surface_container_low =
             Color::from_hex(&role("surface_container_low", "#1c1b1c"), 1.0);
+        self.theme.surface_container =
+            Color::from_hex(&role("surface_container", "#201f20"), 1.0);
+        self.theme.surface_container_high =
+            Color::from_hex(&role("surface_container_high", "#2b2a2a"), 1.0);
         self.theme.surface_container_highest =
             Color::from_hex(&role("surface_container_highest", "#363435"), 1.0);
         self.theme.on_surface = Color::from_hex(&role("on_surface", "#e6e1e1"), 1.0);
