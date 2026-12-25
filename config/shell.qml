@@ -159,8 +159,7 @@ ShellRoot {
         anchors.right: true
         implicitHeight: menuBox.shown ? modelData.height : Theme.barHeight
         color: "transparent"
-        exclusionMode: ExclusionMode.Auto
-        exclusiveZone: 0
+        exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "quickshell"
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.keyboardFocus: (ClockState.open || SettingsState.open) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
