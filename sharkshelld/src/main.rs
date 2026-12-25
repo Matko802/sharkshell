@@ -390,6 +390,9 @@ fn prepare_runtime() {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.get(1).map(String::as_str) == Some("spawn-detached") {
+        spawn_detached_guard(&args);
+    }
     if args
         .first()
         .and_then(|arg| Path::new(arg).file_name())
@@ -597,6 +600,34 @@ fn handle_command(ctx: &Ctx, routes: &Routes, message: Value) {
     if op.is_empty() {
         return;
     }
+    match op.as_str() {
+        "ui.bar" => {
+            let mut out = message.clone();
+            if let Some(obj) = out.as_object_mut() {
+                obj.remove("op");
+                obj.insert("type".to_string(), Value::String("bar_ui".to_string()));
+            }
+            ctx.publish(out);
+            return;
+        }
+        "ui.lock" => {
+            let locked = message
+                .get("locked")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            ctx.publish(json!({"type": "bar_lock", "locked": locked}));
+            return;
+        }
+        "ui.notif" => {
+            let count = message
+                .get("meaningful_count")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            ctx.publish(json!({"type": "bar_notif", "meaningful_count": count}));
+            return;
+        }
+        _ => {}
+    }
     if let Some(sender) = route(routes, &op) {
         let _ = sender.send(message);
         return;
@@ -651,6 +682,76 @@ fn spawn_guard(args: &[String]) -> ! {
     let error = Command::new(&args[index]).args(&args[index + 1..]).exec();
     eprintln!("sharkshelld: spawn failed: {}", error);
     std::process::exit(127);
+}
+
+fn spawn_detached_guard(args: &[String]) -> ! {
+    let mut index = 2;
+    if args.get(index).map(String::as_str) == Some("--") {
+        index += 1;
+    }
+    if index >= args.len() {
+        eprintln!("sharkshelld: spawn-detached requires a command");
+        std::process::exit(2);
+    }
+    let mut fds = [0i32; 2];
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        std::process::exit(1);
+    }
+    let first = unsafe { libc::fork() };
+    if first < 0 {
+        std::process::exit(1);
+    }
+    if first > 0 {
+        unsafe {
+            libc::close(fds[1]);
+        }
+        let mut status = 0;
+        unsafe {
+            libc::waitpid(first, &mut status, 0);
+        }
+        let mut buf = [0u8; 4];
+        let read = unsafe {
+            libc::read(
+                fds[0],
+                buf.as_mut_ptr() as *mut libc::c_void,
+                buf.len(),
+            )
+        };
+        let ok = read == 0
+            && libc::WIFEXITED(status)
+            && libc::WEXITSTATUS(status) == 0;
+        unsafe {
+            libc::close(fds[0]);
+        }
+        std::process::exit(if ok { 0 } else { 1 });
+    }
+    unsafe {
+        libc::close(fds[0]);
+    }
+    if unsafe { libc::setsid() } < 0 {
+        unsafe {
+            libc::_exit(1);
+        }
+    }
+    let second = unsafe { libc::fork() };
+    if second < 0 {
+        unsafe {
+            libc::_exit(1);
+        }
+    }
+    if second > 0 {
+        unsafe {
+            libc::_exit(0);
+        }
+    }
+    let error = Command::new(&args[index]).args(&args[index + 1..]).exec();
+    let code = error.raw_os_error().unwrap_or(1);
+    unsafe {
+        let bytes = code.to_ne_bytes();
+        libc::write(fds[1], bytes.as_ptr() as *const libc::c_void, bytes.len());
+        libc::close(fds[1]);
+        libc::_exit(127);
+    }
 }
 
 fn socket_path() -> PathBuf {

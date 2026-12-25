@@ -1,0 +1,608 @@
+use std::collections::{HashMap, HashSet};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use fontdue::{Font, FontSettings};
+use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
+
+const MATERIAL_FONT_BYTES: &[u8] = include_bytes!("../../fonts/material-icons.ttf");
+
+pub struct Fonts {
+    pub text: Option<Font>,
+    pub material: Option<Font>,
+}
+
+impl Fonts {
+    pub fn load() -> Self {
+        let material = load_material_font().and_then(|bytes| {
+            Font::from_bytes(bytes, FontSettings::default()).ok()
+        });
+        let text = load_text_font().or_else(|| {
+            load_material_font().and_then(|bytes| Font::from_bytes(bytes, FontSettings::default()).ok())
+        });
+        Fonts { text, material }
+    }
+}
+
+fn load_material_font() -> Option<Vec<u8>> {
+    if let Ok(path) = env::var("SHARKSHELL_MATERIAL_ICON_FONT") {
+        if !path.is_empty() {
+            if let Ok(bytes) = fs::read(path) {
+                return Some(bytes);
+            }
+        }
+    }
+    let home = env::var("HOME").unwrap_or_default();
+    let candidates = [
+        format!("{}/.config/quickshell/fonts/material-icons.ttf", home),
+        format!("{}/.local/share/fonts/material-icons.ttf", home),
+    ];
+    for path in candidates {
+        if let Ok(bytes) = fs::read(path) {
+            return Some(bytes);
+        }
+    }
+    Some(MATERIAL_FONT_BYTES.to_vec())
+}
+
+fn load_text_font() -> Option<Font> {
+    if let Ok(path) = env::var("SHARKSHELL_TEXT_FONT") {
+        if !path.is_empty() {
+            if let Ok(bytes) = fs::read(path) {
+                if let Ok(font) = Font::from_bytes(bytes, FontSettings::default()) {
+                    return Some(font);
+                }
+            }
+        }
+    }
+    let family = env::var("QUICKSHELL_FONT").unwrap_or_else(|_| "DepartureMono Nerd Font".to_string());
+    if let Ok(output) = Command::new("fc-match").args(["-f", "%{file}", &family]).output() {
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !path.is_empty() {
+            if let Ok(bytes) = fs::read(&path) {
+                if let Ok(font) = Font::from_bytes(bytes, FontSettings::default()) {
+                    return Some(font);
+                }
+            }
+        }
+    }
+    let dirs = [
+        env::var("HOME").map(|h| format!("{}/.local/share/fonts", h)).unwrap_or_default(),
+        "/usr/share/fonts".to_string(),
+        "/run/current-system/sw/share/fonts".to_string(),
+    ];
+    for dir in dirs {
+        if dir.is_empty() {
+            continue;
+        }
+        if let Some(path) = find_font_file(Path::new(&dir), 0) {
+            if let Ok(bytes) = fs::read(path) {
+                if let Ok(font) = Font::from_bytes(bytes, FontSettings::default()) {
+                    return Some(font);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_font_file(dir: &Path, depth: usize) -> Option<PathBuf> {
+    if depth > 5 {
+        return None;
+    }
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(found) = find_font_file(&path, depth + 1) {
+                return Some(found);
+            }
+        } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            if ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf") {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+pub fn material_codepoint(name: &str) -> Option<u32> {
+    let cp = match name {
+        "audio-volume-muted" => 0xE04F,
+        "audio-volume-low" => 0xE04E,
+        "audio-volume-medium" => 0xE04D,
+        "audio-volume-high" => 0xE050,
+        "network-wired" => 0xE8BE,
+        "wifi-none" => 0xE4CA,
+        "wifi-weak" => 0xE4CA,
+        "wifi-ok" => 0xE4D9,
+        "wifi-good" => 0xE63E,
+        "wifi-excellent" => 0xE63E,
+        "wifi-off" => 0xE648,
+        "bat-0" => 0xEBDC,
+        "bat-0-chg" => 0xE1A3,
+        "bat-10" => 0xEBD9,
+        "bat-10-chg" => 0xE1A3,
+        "bat-20" => 0xEBE0,
+        "bat-20-chg" => 0xE1A3,
+        "bat-30" => 0xEBDD,
+        "bat-30-chg" => 0xE1A3,
+        "bat-40" => 0xEBE2,
+        "bat-40-chg" => 0xE1A3,
+        "bat-50" => 0xEBD4,
+        "bat-50-chg" => 0xE1A3,
+        "bat-60" | "bat-70" | "bat-80" | "bat-90" => 0xEBD2,
+        "bat-60-chg" | "bat-70-chg" | "bat-80-chg" | "bat-90-chg" => 0xE1A3,
+        "bat-100" => 0xE1A4,
+        "bat-100-chg" | "bat-charged" => 0xE1A3,
+        "bat-caution" => 0xE19C,
+        "application-x-executable" => 0xEB8E,
+        _ => return None,
+    };
+    Some(cp)
+}
+
+#[derive(Clone, Debug)]
+pub struct TrayIconSource {
+    pub name: String,
+    pub theme_path: String,
+    pub pixmaps: Vec<(i32, i32, Vec<u8>)>,
+}
+
+pub struct IconCache {
+    by_name: HashMap<(String, u32, String), Option<Pixmap>>,
+    by_path: HashMap<(String, u32), Option<Pixmap>>,
+    theme_index: HashMap<String, HashMap<String, PathBuf>>,
+    desktop_icon: HashMap<String, Option<String>>,
+    theme_name: String,
+}
+
+impl IconCache {
+    pub fn new(theme_name: String) -> Self {
+        IconCache {
+            by_name: HashMap::new(),
+            by_path: HashMap::new(),
+            theme_index: HashMap::new(),
+            desktop_icon: HashMap::new(),
+            theme_name,
+        }
+    }
+
+    pub fn set_theme(&mut self, theme: String) {
+        if self.theme_name != theme {
+            self.theme_name = theme;
+        }
+    }
+
+    pub fn themed_pixmap(&mut self, name: &str, px: u32) -> Option<Pixmap> {
+        if name.is_empty() {
+            return None;
+        }
+        let key = (name.to_string(), px, self.theme_name.clone());
+        if let Some(cached) = self.by_name.get(&key) {
+            return cached.clone();
+        }
+        let rendered = self.resolve_themed(name, px);
+        self.by_name.insert(key, rendered.clone());
+        rendered
+    }
+
+    pub fn file_pixmap(&mut self, path: &Path, px: u32) -> Option<Pixmap> {
+        let key = (path.to_string_lossy().to_string(), px);
+        if let Some(cached) = self.by_path.get(&key) {
+            return cached.clone();
+        }
+        let rendered = render_icon_file(path, px);
+        self.by_path.insert(key, rendered.clone());
+        rendered
+    }
+
+    fn resolve_themed(&mut self, name: &str, px: u32) -> Option<Pixmap> {
+        if name.starts_with('/') {
+            let path = PathBuf::from(name);
+            if path.is_file() {
+                return render_icon_file(&path, px);
+            }
+        }
+        let themes = self.icon_themes();
+        for theme in &themes {
+            if let Some(path) = self.lookup_in_theme(theme, name) {
+                if let Some(pix) = render_icon_file(&path, px) {
+                    return Some(pix);
+                }
+            }
+        }
+        None
+    }
+
+    fn icon_themes(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut queue: Vec<String> = vec![self.theme_name.clone()];
+        queue.extend(["sharkshell-material", "Adwaita", "hicolor"].map(str::to_string));
+        while let Some(theme) = queue.pop() {
+            if !seen.insert(theme.clone()) {
+                continue;
+            }
+            out.push(theme.clone());
+            for base in icon_base_dirs() {
+                let index = base.join(&theme).join("index.theme");
+                if let Ok(text) = fs::read_to_string(&index) {
+                    for line in text.lines() {
+                        let Some(rest) = line.strip_prefix("Inherits=") else {
+                            continue;
+                        };
+                        for inherited in rest.split(',') {
+                            let inherited = inherited.trim();
+                            if !inherited.is_empty() && !seen.contains(inherited) {
+                                queue.push(inherited.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn lookup_in_theme(&mut self, theme: &str, name: &str) -> Option<PathBuf> {
+        if !self.theme_index.contains_key(theme) {
+            let mut index = HashMap::new();
+            for base in icon_base_dirs() {
+                let root = base.join(theme);
+                if root.is_dir() {
+                    walk_icons(&root, name, &mut index, 0);
+                }
+            }
+            self.theme_index.insert(theme.to_string(), index);
+        }
+        self.theme_index
+            .get(theme)
+            .and_then(|map| map.get(name))
+            .cloned()
+    }
+
+    pub fn app_icon_pixmap(&mut self, app_id: &str, px: u32) -> Option<Pixmap> {
+        let icon_name = self.app_icon_name(app_id);
+        if let Some(name) = icon_name {
+            if let Some(pix) = self.themed_pixmap(&name, px) {
+                return Some(pix);
+            }
+        }
+        if let Some(pix) = self.themed_pixmap(app_id, px) {
+            return Some(pix);
+        }
+        self.themed_pixmap("application-x-executable", px)
+    }
+
+    fn app_icon_name(&mut self, app_id: &str) -> Option<String> {
+        if let Some(cached) = self.desktop_icon.get(app_id) {
+            return cached.clone();
+        }
+        let key = app_id.to_lowercase();
+        let mut best: Option<(i32, String)> = None;
+        for dir in application_dirs() {
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(_) => continue,
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if !name.ends_with(".desktop") {
+                    continue;
+                }
+                let stem = name.trim_end_matches(".desktop").to_lowercase();
+                let text = match fs::read_to_string(&path) {
+                    Ok(text) => text,
+                    Err(_) => continue,
+                };
+                let mut desktop_name = String::new();
+                let mut exec = String::new();
+                let mut icon = String::new();
+                for line in text.lines() {
+                    if let Some(value) = line.strip_prefix("Name=") {
+                        if desktop_name.is_empty() {
+                            desktop_name = value.trim().to_string();
+                        }
+                    } else if let Some(value) = line.strip_prefix("Exec=") {
+                        if exec.is_empty() {
+                            exec = value.trim().to_string();
+                        }
+                    } else if let Some(value) = line.strip_prefix("Icon=") {
+                        if icon.is_empty() {
+                            icon = value.trim().to_string();
+                        }
+                    }
+                }
+                if icon.is_empty() {
+                    continue;
+                }
+                let exec_bin = exec
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_matches('"')
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("")
+                    .to_lowercase();
+                let name_lower = desktop_name.to_lowercase();
+                let score = if stem == key {
+                    100
+                } else if exec_bin == key {
+                    90
+                } else if name_lower == key {
+                    80
+                } else if stem.contains(&key) || key.contains(&stem) {
+                    50
+                } else if !name_lower.is_empty() && key.contains(&name_lower) {
+                    40
+                } else if !exec_bin.is_empty() && key.contains(&exec_bin) {
+                    35
+                } else {
+                    0
+                };
+                if score > 0 && best.as_ref().map_or(true, |(s, _)| score > *s) {
+                    best = Some((score, icon));
+                }
+            }
+        }
+        let result = best.map(|(_, icon)| icon);
+        self.desktop_icon.insert(app_id.to_string(), result.clone());
+        result
+    }
+
+    pub fn tray_pixmap(&mut self, source: &TrayIconSource, px: u32) -> Option<Pixmap> {
+        if !source.name.is_empty() {
+            if !source.theme_path.is_empty() {
+                for ext in ["svg", "png"] {
+                    let path = PathBuf::from(format!("{}/{}.{}", source.theme_path, source.name, ext));
+                    if path.is_file() {
+                        if let Some(pix) = self.file_pixmap(&path, px) {
+                            return Some(pix);
+                        }
+                    }
+                }
+            }
+            if let Some(pix) = self.themed_pixmap(&source.name, px) {
+                return Some(pix);
+            }
+        }
+        if let Some(pix) = pixmaps_to_pixmap(&source.pixmaps, px) {
+            return Some(pix);
+        }
+        if let Some(pix) = self.themed_pixmap("application-x-executable", px) {
+            return Some(pix);
+        }
+        None
+    }
+}
+
+fn icon_base_dirs() -> Vec<PathBuf> {
+    let home = env::var("HOME").unwrap_or_default();
+    let mut dirs = Vec::new();
+    if !home.is_empty() {
+        dirs.push(PathBuf::from(&home).join(".local/share/icons"));
+        dirs.push(PathBuf::from(&home).join(".icons"));
+    }
+    if let Ok(data_home) = env::var("XDG_DATA_HOME") {
+        if !data_home.is_empty() {
+            dirs.push(PathBuf::from(data_home).join("icons"));
+        }
+    }
+    if let Ok(data_dirs) = env::var("XDG_DATA_DIRS") {
+        for entry in data_dirs.split(':') {
+            if !entry.is_empty() {
+                dirs.push(PathBuf::from(entry).join("icons"));
+            }
+        }
+    }
+    for path in ["/usr/share/icons", "/usr/local/share/icons", "/run/current-system/sw/share/icons"] {
+        let p = PathBuf::from(path);
+        if !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    }
+    dirs
+}
+
+fn application_dirs() -> Vec<PathBuf> {
+    let home = env::var("HOME").unwrap_or_default();
+    let mut dirs = Vec::new();
+    if !home.is_empty() {
+        dirs.push(PathBuf::from(&home).join(".local/share/applications"));
+    }
+    if let Ok(data_home) = env::var("XDG_DATA_HOME") {
+        if !data_home.is_empty() {
+            dirs.push(PathBuf::from(data_home).join("applications"));
+        }
+    }
+    if let Ok(data_dirs) = env::var("XDG_DATA_DIRS") {
+        for entry in data_dirs.split(':') {
+            if !entry.is_empty() {
+                dirs.push(PathBuf::from(entry).join("applications"));
+            }
+        }
+    }
+    for path in ["/usr/share/applications", "/run/current-system/sw/share/applications"] {
+        let p = PathBuf::from(path);
+        if !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    }
+    dirs
+}
+
+fn walk_icons(dir: &Path, target: &str, index: &mut HashMap<String, PathBuf>, depth: usize) {
+    if depth > 6 {
+        return;
+    }
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        if path.is_dir() {
+            walk_icons(&path, target, index, depth + 1);
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(stem) = name
+            .strip_suffix(".svg")
+            .or_else(|| name.strip_suffix(".png"))
+        else {
+            continue;
+        };
+        if stem != target {
+            continue;
+        }
+        let is_svg = name.ends_with(".svg");
+        let better = match index.get(stem) {
+            None => true,
+            Some(existing) => {
+                let existing_svg = existing.extension().and_then(|e| e.to_str()) == Some("svg");
+                match (existing_svg, is_svg) {
+                    (false, true) => true,
+                    (true, false) => false,
+                    _ => {
+                        let score = |p: &Path| {
+                            let s = p.to_string_lossy();
+                            let size = s
+                                .split('/')
+                                .filter_map(|part| {
+                                    let n = part.trim_end_matches("x@2");
+                                    let n = n.split('x').next().unwrap_or(n);
+                                    n.parse::<u32>().ok()
+                                })
+                                .max()
+                                .unwrap_or(0);
+                            size
+                        };
+                        score(&path) > score(existing)
+                    }
+                }
+            }
+        };
+        if better {
+            index.insert(stem.to_string(), path);
+        }
+    }
+}
+
+fn render_icon_file(path: &Path, px: u32) -> Option<Pixmap> {
+    if px == 0 {
+        return None;
+    }
+    let data = fs::read(path).ok()?;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if ext.eq_ignore_ascii_case("svg") {
+        return render_svg(&data, px);
+    }
+    if ext.eq_ignore_ascii_case("png") || ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") || ext.eq_ignore_ascii_case("webp") {
+        let img = image::load_from_memory(&data).ok()?.to_rgba8();
+        return rgba_to_fitted_pixmap(img.width(), img.height(), img.as_raw(), px);
+    }
+    render_svg(&data, px).or_else(|| {
+        let img = image::load_from_memory(&data).ok()?.to_rgba8();
+        rgba_to_fitted_pixmap(img.width(), img.height(), img.as_raw(), px)
+    })
+}
+
+fn render_svg(data: &[u8], px: u32) -> Option<Pixmap> {
+    let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default()).ok()?;
+    let size = tree.size();
+    let w = size.width().max(1.0);
+    let h = size.height().max(1.0);
+    let scale = px as f32 / w.max(h);
+    let dw = (w * scale).max(1.0).round() as u32;
+    let dh = (h * scale).max(1.0).round() as u32;
+    let mut pix = Pixmap::new(px, px)?;
+    let dx = (px as f32 - dw as f32) / 2.0;
+    let dy = (px as f32 - dh as f32) / 2.0;
+    let ts = tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, dx, dy);
+    resvg::render(&tree, ts, &mut pix.as_mut());
+    Some(pix)
+}
+
+fn rgba_to_fitted_pixmap(w: u32, h: u32, data: &[u8], px: u32) -> Option<Pixmap> {
+    if w == 0 || h == 0 || data.len() < (w as usize) * (h as usize) * 4 {
+        return None;
+    }
+    let mut src = Pixmap::new(w, h)?;
+    for (dst, src_px) in src.data_mut().chunks_exact_mut(4).zip(data.chunks_exact(4)) {
+        let a = src_px[3] as u32;
+        dst[0] = (src_px[0] as u32 * a / 255) as u8;
+        dst[1] = (src_px[1] as u32 * a / 255) as u8;
+        dst[2] = (src_px[2] as u32 * a / 255) as u8;
+        dst[3] = src_px[3];
+    }
+    if w == px && h == px {
+        return Some(src);
+    }
+    let mut out = Pixmap::new(px, px)?;
+    let k = px as f32 / w.max(h) as f32;
+    let (dx, dy) = ((px as f32 - w as f32 * k) / 2.0, (px as f32 - h as f32 * k) / 2.0);
+    out.draw_pixmap(
+        0,
+        0,
+        src.as_ref(),
+        &PixmapPaint {
+            quality: FilterQuality::Bicubic,
+            ..Default::default()
+        },
+        Transform::from_row(k, 0.0, 0.0, k, dx, dy),
+        None,
+    );
+    Some(out)
+}
+
+fn pixmaps_to_pixmap(list: &[(i32, i32, Vec<u8>)], px: u32) -> Option<Pixmap> {
+    let (w, h, data) = list
+        .iter()
+        .filter(|(w, h, d)| {
+            (1..=1024).contains(w)
+                && (1..=1024).contains(h)
+                && d.len() as u64 >= (*w as u64) * (*h as u64) * 4
+        })
+        .min_by_key(|(w, _, _)| ((*w as i64) - px as i64).abs() + if (*w as u32) < px { 1000 } else { 0 })?;
+    let w = *w as u32;
+    let h = *h as u32;
+    let mut src = Pixmap::new(w, h)?;
+    for (i, dst) in src.data_mut().chunks_exact_mut(4).enumerate() {
+        let a = data[i * 4] as u32;
+        let r = data[i * 4 + 1] as u32;
+        let g = data[i * 4 + 2] as u32;
+        let b = data[i * 4 + 3] as u32;
+        dst[0] = (r * a / 255) as u8;
+        dst[1] = (g * a / 255) as u8;
+        dst[2] = (b * a / 255) as u8;
+        dst[3] = a as u8;
+    }
+    if w == px && h == px {
+        return Some(src);
+    }
+    let mut out = Pixmap::new(px, px)?;
+    let k = px as f32 / w.max(h) as f32;
+    let (dx, dy) = ((px as f32 - w as f32 * k) / 2.0, (px as f32 - h as f32 * k) / 2.0);
+    out.draw_pixmap(
+        0,
+        0,
+        src.as_ref(),
+        &PixmapPaint {
+            quality: FilterQuality::Bicubic,
+            ..Default::default()
+        },
+        Transform::from_row(k, 0.0, 0.0, k, dx, dy),
+        None,
+    );
+    Some(out)
+}

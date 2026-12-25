@@ -1,0 +1,892 @@
+use serde_json::Value;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Color {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+impl Color {
+    pub const TRANSPARENT: Color = Color { r: 0, g: 0, b: 0, a: 0 };
+
+    pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Color { r, g, b, a }
+    }
+
+    pub fn from_hex(text: &str, alpha: f32) -> Self {
+        let s = text.trim().trim_start_matches('#');
+        let parse = |slice: &str| u8::from_str_radix(slice, 16).unwrap_or(0);
+        let (r, g, b) = if s.len() >= 6 {
+            (parse(&s[0..2]), parse(&s[2..4]), parse(&s[4..6]))
+        } else if s.len() == 3 {
+            let r = parse(&s[0..1]);
+            let g = parse(&s[1..2]);
+            let b = parse(&s[2..3]);
+            (r * 17, g * 17, b * 17)
+        } else {
+            (255, 255, 255)
+        };
+        Color {
+            r,
+            g,
+            b,
+            a: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+        }
+    }
+
+    pub fn with_alpha(self, alpha: f32) -> Self {
+        Color {
+            a: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+            ..self
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Theme {
+    pub bg: Color,
+    pub fg: Color,
+    pub outline: Color,
+    pub border: Color,
+    pub border_strong: Color,
+    pub muted: Color,
+    pub muted2: Color,
+    pub error: Color,
+    pub dark: bool,
+    pub icon_theme: String,
+    pub transparent: bool,
+    pub transparency_amount: f64,
+    pub corner: f64,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Theme {
+            bg: Color::rgba(17, 17, 17, 255),
+            fg: Color::rgba(255, 255, 255, 255),
+            outline: Color::rgba(255, 255, 255, 255),
+            border: Color::rgba(0x44, 0x44, 0x44, 255),
+            border_strong: Color::rgba(0x88, 0x88, 0x88, 255),
+            muted: Color::rgba(0x88, 0x88, 0x88, 255),
+            muted2: Color::rgba(0x88, 0x88, 0x88, 255),
+            error: Color::rgba(0xff, 0x55, 0x55, 255),
+            dark: true,
+            icon_theme: "sharkshell-material".to_string(),
+            transparent: false,
+            transparency_amount: 0.15,
+            corner: 16.0,
+        }
+    }
+}
+
+impl Theme {
+    pub fn surface_alpha(&self) -> f32 {
+        if !self.transparent {
+            return 1.0;
+        }
+        let alpha = 1.0 - self.transparency_amount;
+        if self.dark {
+            alpha as f32
+        } else {
+            alpha.max(0.9) as f32
+        }
+    }
+
+    pub fn bar_bg(&self) -> Color {
+        self.bg.with_alpha(self.surface_alpha())
+    }
+
+    pub fn shape_small(&self) -> f32 {
+        (self.corner / 2.0).round() as f32
+    }
+
+    pub fn shape_medium(&self) -> f32 {
+        (self.corner * 0.75).round() as f32
+    }
+
+    pub fn shape_full(&self) -> f32 {
+        (self.corner * 2.0).round() as f32
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct BarUi {
+    pub bar_enabled: bool,
+    pub bar_shown: bool,
+    pub overview: bool,
+    pub clock_open: bool,
+    pub clock_tab: i64,
+    pub clock_screen: Option<String>,
+    pub control_open: bool,
+    pub control_screen: Option<String>,
+    pub settings_open: bool,
+    pub settings_screen: Option<String>,
+    pub menu_open: bool,
+}
+
+impl Default for BarUi {
+    fn default() -> Self {
+        BarUi {
+            bar_enabled: true,
+            bar_shown: true,
+            overview: false,
+            clock_open: false,
+            clock_tab: 0,
+            clock_screen: None,
+            control_open: false,
+            control_screen: None,
+            settings_open: false,
+            settings_screen: None,
+            menu_open: false,
+        }
+    }
+}
+
+impl BarUi {
+    pub fn menu_on_screen(&self, screen: Option<&str>) -> bool {
+        let matches = |target: &Option<String>| match (target.as_deref(), screen) {
+            (None, _) | (_, None) => true,
+            (Some(a), Some(b)) => a == b,
+        };
+        (self.clock_open && matches(&self.clock_screen))
+            || (self.control_open && matches(&self.control_screen))
+            || (self.settings_open && matches(&self.settings_screen))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Workspace {
+    pub idx: i64,
+    pub id: i64,
+    pub is_focused: bool,
+    pub is_urgent: bool,
+    pub active_window_id: Option<i64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Window {
+    pub id: i64,
+    pub title: String,
+    pub app_id: String,
+    pub is_focused: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioState {
+    pub vol: i32,
+    pub muted: bool,
+    pub has_streams: bool,
+}
+
+impl Default for AudioState {
+    fn default() -> Self {
+        AudioState {
+            vol: -1,
+            muted: false,
+            has_streams: false,
+        }
+    }
+}
+
+impl AudioState {
+    pub fn icon(&self) -> &'static str {
+        if self.muted {
+            "audio-volume-muted"
+        } else if self.vol <= 30 {
+            "audio-volume-low"
+        } else if self.vol < 65 {
+            "audio-volume-medium"
+        } else {
+            "audio-volume-high"
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BatteryState {
+    pub present: bool,
+    pub percent: i32,
+    pub status: String,
+}
+
+impl BatteryState {
+    pub fn icon(&self) -> Option<String> {
+        if !self.present {
+            return None;
+        }
+        let p = self.percent.clamp(0, 100);
+        let lv = (p / 10) * 10;
+        if self.status.eq_ignore_ascii_case("Charging") && lv < 100 {
+            return Some(format!("bat-{}-chg", lv));
+        }
+        if self.status.eq_ignore_ascii_case("Full") {
+            return Some("bat-charged".to_string());
+        }
+        Some(format!("bat-{}", lv))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DaemonState {
+    pub theme: Theme,
+    pub ui: BarUi,
+    pub locked: bool,
+    pub notif_count: i64,
+    pub net_kind: String,
+    pub net_sig: i32,
+    pub workspaces: Vec<Workspace>,
+    pub windows: Vec<Window>,
+    pub layout_names: Vec<String>,
+    pub layout_current: usize,
+    pub overview_open: bool,
+    pub niri_available: bool,
+}
+
+impl Default for DaemonState {
+    fn default() -> Self {
+        DaemonState {
+            theme: Theme::default(),
+            ui: BarUi::default(),
+            locked: false,
+            notif_count: 0,
+            net_kind: "off".to_string(),
+            net_sig: 0,
+            workspaces: Vec::new(),
+            windows: Vec::new(),
+            layout_names: Vec::new(),
+            layout_current: 0,
+            overview_open: false,
+            niri_available: false,
+        }
+    }
+}
+
+impl DaemonState {
+    pub fn focused_window(&self) -> Option<&Window> {
+        self.windows.iter().find(|w| w.is_focused)
+    }
+
+    pub fn language_label(&self) -> String {
+        let current = self
+            .layout_names
+            .get(self.layout_current)
+            .map(|s| s.to_lowercase())
+            .unwrap_or_default();
+        if current.starts_with("slovak") {
+            return "sk".to_string();
+        }
+        if current.starts_with("english") {
+            return "us".to_string();
+        }
+        if current.is_empty() {
+            return "?".to_string();
+        }
+        let token = current
+            .split(|c: char| c.is_whitespace() || c == '(')
+            .next()
+            .unwrap_or("");
+        if token.is_empty() {
+            "?".to_string()
+        } else {
+            token.to_string()
+        }
+    }
+
+    pub fn network_icon(&self) -> &'static str {
+        if self.net_kind == "eth" {
+            return "network-wired";
+        }
+        if self.net_kind == "wifi" {
+            return wifi_icon(self.net_sig);
+        }
+        "wifi-off"
+    }
+
+    pub fn network_online(&self) -> bool {
+        self.net_kind == "eth" || self.net_kind == "wifi"
+    }
+
+    pub fn apply_message(&mut self, msg: &Value) -> bool {
+        let kind = msg.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "snapshot" => {
+                self.niri_available = true;
+                self.workspaces = parse_workspaces(msg.get("workspaces"));
+                self.windows = parse_windows(msg.get("windows"));
+                let layouts = msg.get("keyboard_layouts");
+                self.layout_names = layouts
+                    .and_then(|l| l.get("names"))
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.layout_current = layouts
+                    .and_then(|l| l.get("current_idx"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                self.overview_open = msg
+                    .get("overview")
+                    .and_then(|o| o.get("is_open"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                true
+            }
+            "niri_status" => {
+                let connected = msg.get("connected").and_then(Value::as_bool).unwrap_or(false);
+                self.niri_available = connected;
+                if !connected {
+                    self.workspaces.clear();
+                    self.windows.clear();
+                    self.overview_open = false;
+                }
+                true
+            }
+            "niri" => {
+                if let Some(event) = msg.get("event") {
+                    self.apply_niri_event(event);
+                }
+                true
+            }
+            "theme" => {
+                self.apply_theme(msg);
+                true
+            }
+            "transparency" => {
+                self.theme.transparent = msg
+                    .get("transparent")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(self.theme.transparent);
+                if let Some(amount) = msg.get("amount").and_then(Value::as_f64) {
+                    self.theme.transparency_amount = amount;
+                }
+                self.refresh_bg_alpha();
+                true
+            }
+            "corner" => {
+                if let Some(radius) = msg.get("radius").and_then(Value::as_f64) {
+                    self.theme.corner = radius;
+                }
+                true
+            }
+            "net" => {
+                self.net_kind = msg
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("off")
+                    .to_string();
+                self.net_sig = msg.get("sig").and_then(Value::as_i64).unwrap_or(0) as i32;
+                true
+            }
+            "bar_ui" => {
+                self.ui.bar_enabled = msg
+                    .get("bar_enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(self.ui.bar_enabled);
+                self.ui.bar_shown = msg
+                    .get("bar_shown")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(self.ui.bar_shown);
+                self.ui.overview = msg
+                    .get("overview")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(self.ui.overview);
+                self.ui.clock_open = msg
+                    .get("clock_open")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(self.ui.clock_open);
+                self.ui.clock_tab = msg
+                    .get("clock_tab")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(self.ui.clock_tab);
+                if msg.get("clock_screen").is_some() {
+                    self.ui.clock_screen = parse_screen(msg.get("clock_screen"));
+                }
+                self.ui.control_open = msg
+                    .get("control_open")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(self.ui.control_open);
+                if msg.get("control_screen").is_some() {
+                    self.ui.control_screen = parse_screen(msg.get("control_screen"));
+                }
+                self.ui.settings_open = msg
+                    .get("settings_open")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(self.ui.settings_open);
+                if msg.get("settings_screen").is_some() {
+                    self.ui.settings_screen = parse_screen(msg.get("settings_screen"));
+                }
+                self.ui.menu_open = msg
+                    .get("menu_open")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(self.ui.menu_open);
+                true
+            }
+            "bar_lock" => {
+                self.locked = msg.get("locked").and_then(Value::as_bool).unwrap_or(false);
+                true
+            }
+            "bar_notif" => {
+                self.notif_count = msg
+                    .get("meaningful_count")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn apply_theme(&mut self, msg: &Value) {
+        let roles = msg.get("roles");
+        let role = |key: &str, fallback: &str| -> String {
+            roles
+                .and_then(|r| r.get(key))
+                .and_then(Value::as_str)
+                .unwrap_or(fallback)
+                .to_string()
+        };
+        self.theme.dark = msg
+            .get("darkMode")
+            .and_then(Value::as_bool)
+            .unwrap_or(self.theme.dark);
+        let bg = role("background", "#111111");
+        self.theme.bg = Color::from_hex(&bg, 1.0);
+        self.theme.fg = Color::from_hex(&role("on_surface", "#ffffff"), 1.0);
+        self.theme.outline = Color::from_hex(&role("primary", "#ffffff"), 1.0);
+        self.theme.border = Color::from_hex(&role("outline_variant", "#444444"), 1.0);
+        self.theme.border_strong = Color::from_hex(&role("outline", "#888888"), 1.0);
+        self.theme.muted = Color::from_hex(&role("on_surface_variant", "#888888"), 1.0);
+        self.theme.muted2 = Color::from_hex(&role("outline", "#888888"), 1.0);
+        self.theme.error = Color::from_hex("#ff5555", 1.0);
+        if let Some(theme) = msg.get("iconTheme").and_then(Value::as_str) {
+            if !theme.is_empty() {
+                self.theme.icon_theme = theme.to_string();
+            }
+        }
+        self.refresh_bg_alpha();
+    }
+
+    fn refresh_bg_alpha(&mut self) {
+        let alpha = self.theme.surface_alpha();
+        let base = Color {
+            a: 255,
+            ..self.theme.bg
+        };
+        self.theme.bg = base.with_alpha(alpha);
+    }
+
+    fn apply_niri_event(&mut self, event: &Value) {
+        self.niri_available = true;
+        if let Some(changed) = event.get("WorkspacesChanged") {
+            self.workspaces = parse_workspaces(changed.get("workspaces"));
+            return;
+        }
+        if let Some(activated) = event.get("WorkspaceActivated") {
+            let id = activated.get("id").and_then(Value::as_i64).unwrap_or(-1);
+            let focused = activated
+                .get("focused")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if focused {
+                for ws in &mut self.workspaces {
+                    ws.is_focused = ws.id == id;
+                }
+            }
+            return;
+        }
+        if let Some(changed) = event.get("WorkspaceActiveWindowChanged") {
+            let ws_id = changed
+                .get("workspace_id")
+                .and_then(Value::as_i64)
+                .unwrap_or(-1);
+            let active = changed.get("active_window_id").and_then(Value::as_i64);
+            if let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == ws_id) {
+                ws.active_window_id = active;
+            }
+            return;
+        }
+        if let Some(urgency) = event.get("WorkspaceUrgencyChanged") {
+            let id = urgency.get("id").and_then(Value::as_i64).unwrap_or(-1);
+            let urgent = urgency
+                .get("urgent")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == id) {
+                ws.is_urgent = urgent;
+            }
+            return;
+        }
+        if let Some(changed) = event.get("WindowsChanged") {
+            self.windows = parse_windows(changed.get("windows"));
+            return;
+        }
+        if let Some(changed) = event.get("WindowOpenedOrChanged") {
+            if let Some(window) = changed.get("window") {
+                if let Some(parsed) = parse_window(window) {
+                    if let Some(existing) = self.windows.iter_mut().find(|w| w.id == parsed.id) {
+                        *existing = parsed.clone();
+                    } else {
+                        self.windows.push(parsed.clone());
+                    }
+                    if parsed.is_focused {
+                        for w in &mut self.windows {
+                            if w.id != parsed.id {
+                                w.is_focused = false;
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(changed) = event.get("WindowClosed") {
+            let id = changed.get("id").and_then(Value::as_i64).unwrap_or(-1);
+            self.windows.retain(|w| w.id != id);
+            return;
+        }
+        if let Some(changed) = event.get("WindowFocusChanged") {
+            let id = changed.get("id").and_then(Value::as_i64);
+            for w in &mut self.windows {
+                w.is_focused = Some(w.id) == id;
+            }
+            return;
+        }
+        if event.get("WindowUrgencyChanged").is_some() {
+            return;
+        }
+        if let Some(changed) = event.get("KeyboardLayoutsChanged") {
+            if let Some(layouts) = changed.get("keyboard_layouts") {
+                self.layout_names = layouts
+                    .get("names")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.layout_current = layouts
+                    .get("current_idx")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+            }
+            return;
+        }
+        if let Some(changed) = event.get("KeyboardLayoutSwitched") {
+            self.layout_current = changed
+                .get("idx")
+                .and_then(Value::as_u64)
+                .unwrap_or(self.layout_current as u64) as usize;
+            return;
+        }
+        if let Some(changed) = event.get("OverviewOpenedOrClosed") {
+            self.overview_open = changed
+                .get("is_open")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        }
+    }
+}
+
+fn parse_screen(value: Option<&Value>) -> Option<String> {
+    match value {
+        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        _ => None,
+    }
+}
+
+fn parse_workspaces(value: Option<&Value>) -> Vec<Workspace> {
+    value
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| {
+                    Some(Workspace {
+                        idx: item.get("idx").and_then(Value::as_i64)?,
+                        id: item.get("id").and_then(Value::as_i64)?,
+                        is_focused: item
+                            .get("is_focused")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        is_urgent: item
+                            .get("is_urgent")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        active_window_id: item.get("active_window_id").and_then(Value::as_i64),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_windows(value: Option<&Value>) -> Vec<Window> {
+    value
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(parse_window).collect())
+        .unwrap_or_default()
+}
+
+fn parse_window(item: &Value) -> Option<Window> {
+    Some(Window {
+        id: item.get("id").and_then(Value::as_i64)?,
+        title: item
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        app_id: item
+            .get("app_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        is_focused: item
+            .get("is_focused")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+pub fn wifi_icon(sig: i32) -> &'static str {
+    const NAMES: [&str; 5] = [
+        "wifi-none",
+        "wifi-weak",
+        "wifi-ok",
+        "wifi-good",
+        "wifi-excellent",
+    ];
+    let mut idx = (sig / 20).clamp(0, 4) as usize;
+    if sig >= 100 {
+        idx = 4;
+    } else if sig == 0 {
+        idx = 0;
+    }
+    NAMES[idx]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisMode {
+    Bars,
+    Wave,
+    Oscilloscope,
+}
+
+impl VisMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            VisMode::Bars => "bars",
+            VisMode::Wave => "wave",
+            VisMode::Oscilloscope => "oscilloscope",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "bars" => Some(VisMode::Bars),
+            "wave" => Some(VisMode::Wave),
+            "oscilloscope" => Some(VisMode::Oscilloscope),
+            _ => None,
+        }
+    }
+
+    pub fn next(&self) -> Self {
+        match self {
+            VisMode::Bars => VisMode::Wave,
+            VisMode::Wave => VisMode::Oscilloscope,
+            VisMode::Oscilloscope => VisMode::Bars,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct VisSettings {
+    pub mode: VisMode,
+    pub bars: i64,
+    pub width: i64,
+    pub thickness: i64,
+    pub fps: i64,
+    pub wave_smoothing: f64,
+    pub topbar: bool,
+    pub follow_music: bool,
+}
+
+impl Default for VisSettings {
+    fn default() -> Self {
+        VisSettings {
+            mode: VisMode::Bars,
+            bars: 48,
+            width: 140,
+            thickness: 1,
+            fps: 15,
+            wave_smoothing: 0.5,
+            topbar: false,
+            follow_music: false,
+        }
+    }
+}
+
+impl VisSettings {
+    pub fn render_fps(&self) -> i64 {
+        let effective = self.fps.clamp(1, 60);
+        effective.min(30)
+    }
+
+    pub fn bar_pixel_width(&self) -> f32 {
+        (self.bars * (self.thickness + 1) - 1) as f32
+    }
+
+    pub fn display_width(&self) -> f32 {
+        match self.mode {
+            VisMode::Bars => self.bar_pixel_width(),
+            VisMode::Oscilloscope => 30.0,
+            VisMode::Wave => self.width as f32,
+        }
+    }
+
+    pub fn load_from_settings(&mut self) -> bool {
+        let doc = crate::settings::load();
+        let mut changed = false;
+        if let Some(mode) = crate::settings::get_str(&doc, "visualizer", "mode") {
+            if let Some(parsed) = VisMode::parse(mode) {
+                if self.mode != parsed {
+                    self.mode = parsed;
+                    changed = true;
+                }
+            }
+        }
+        if let Some(bars) = crate::settings::get_i64(&doc, "visualizer", "bars") {
+            if [24, 32, 48, 64].contains(&bars) && self.bars != bars {
+                self.bars = bars;
+                changed = true;
+            }
+        }
+        if let Some(width) = crate::settings::get_i64(&doc, "visualizer", "width") {
+            if [80, 100, 120, 140, 160, 180, 200, 240].contains(&width) && self.width != width {
+                self.width = width;
+                changed = true;
+            }
+        }
+        if let Some(thickness) = crate::settings::get_i64(&doc, "visualizer", "thickness") {
+            if [1, 2, 3, 4].contains(&thickness) && self.thickness != thickness {
+                self.thickness = thickness;
+                changed = true;
+            }
+        }
+        if let Some(fps) = crate::settings::get_i64(&doc, "visualizer", "fps") {
+            let clamped = fps.clamp(1, 60);
+            if self.fps != clamped {
+                self.fps = clamped;
+                changed = true;
+            }
+        }
+        if let Some(smoothing) = crate::settings::get_f64(&doc, "visualizer", "waveSmoothing") {
+            if (0.0..=0.95).contains(&smoothing) && (self.wave_smoothing - smoothing).abs() > 1e-6 {
+                self.wave_smoothing = smoothing;
+                changed = true;
+            }
+        }
+        if let Some(topbar) = crate::settings::get_bool(&doc, "visualizer", "topbar") {
+            if self.topbar != topbar {
+                self.topbar = topbar;
+                changed = true;
+            }
+        }
+        if let Some(follow) = crate::settings::get_bool(&doc, "visualizer", "followMusic") {
+            if self.follow_music != follow {
+                self.follow_music = follow;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn persist(&self, key: &str) {
+        match key {
+            "mode" => {
+                crate::settings::set_str("visualizer", "mode", self.mode.as_str());
+            }
+            "bars" => {
+                crate::settings::set_i64("visualizer", "bars", self.bars);
+            }
+            "width" => {
+                crate::settings::set_i64("visualizer", "width", self.width);
+            }
+            "thickness" => {
+                crate::settings::set_i64("visualizer", "thickness", self.thickness);
+            }
+            "fps" => {
+                crate::settings::set_i64("visualizer", "fps", self.fps);
+            }
+            "waveSmoothing" => {
+                crate::settings::set_f64("visualizer", "waveSmoothing", self.wave_smoothing);
+            }
+            "topbar" => {
+                crate::settings::set_bool("visualizer", "topbar", self.topbar);
+            }
+            "followMusic" => {
+                crate::settings::set_bool("visualizer", "followMusic", self.follow_music);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn cava_conf_text(&self) -> String {
+        format!(
+            "[general]\nbars = {}\nframerate = {}\n[input]\nmethod = pulse\nsource = auto\n[output]\nmethod = raw\nraw_target = /dev/stdout\ndata_format = ascii\nascii_max_range = 100\nbar_delimiter = 59\nframe_delimiter = 10\n",
+            self.bars,
+            self.render_fps()
+        )
+    }
+
+    pub fn command(&self) -> String {
+        let cfg = crate::cache_dir().join("sharkshell/cava.conf");
+        let cfg = cfg.to_string_lossy();
+        let mode = self.mode.as_str();
+        let fps = self.render_fps();
+        let bars = self.bars;
+        format!(
+            "if [ -x \"/mnt/ssd/My-Files/Projects/linux stuff/sharkvis/target/release/sharkvis\" ]; then exec \"/mnt/ssd/My-Files/Projects/linux stuff/sharkvis/target/release/sharkvis\" --raw --raw-mode \"{mode}\" --bars {bars} --fps {fps}; elif command -v sharkvis >/dev/null 2>&1; then exec sharkvis --raw --raw-mode \"{mode}\" --bars {bars} --fps {fps}; fi; if command -v cava >/dev/null 2>&1; then exec cava -p \"{cfg}\"; fi; exit 0"
+        )
+    }
+
+    pub fn stabilize(&self, prev: &[f64], next: &[f64]) -> Vec<f64> {
+        if next.is_empty() {
+            return next.to_vec();
+        }
+        let s = self.wave_smoothing.clamp(0.0, 0.95);
+        if s <= 0.0 {
+            return next.to_vec();
+        }
+        let k = s.powf(60.0 / self.render_fps() as f64);
+        let same = prev.len() == next.len();
+        next.iter()
+            .enumerate()
+            .map(|(i, &target)| {
+                let base = if same { prev[i] } else { target };
+                base + (target - base) * (1.0 - k)
+            })
+            .collect()
+    }
+
+    pub fn cycle_mode(&mut self) {
+        self.mode = self.mode.next();
+        self.persist("mode");
+    }
+}
+
+pub fn write_cava_conf(settings: &VisSettings) -> std::io::Result<()> {
+    let dir = crate::cache_dir().join("sharkshell");
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("cava.conf"), settings.cava_conf_text())
+}
+
+pub fn clamp_pct(value: i64) -> i64 {
+    value.clamp(0, 100)
+}

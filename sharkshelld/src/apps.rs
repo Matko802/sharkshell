@@ -1342,25 +1342,22 @@ fn spawn_detached(program: &str, args: &[String]) -> bool {
     if program.is_empty() {
         return false;
     }
-    let mut command = Command::new(program);
+    let executable = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(_) => return false,
+    };
+    let mut command = Command::new(executable);
     command
+        .arg0("sharkshelld")
+        .arg("spawn-detached")
+        .arg("--")
+        .arg(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    unsafe {
-        command.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
-    match command.spawn() {
-        Ok(mut child) => {
-            thread::spawn(move || {
-                let _ = child.wait();
-            });
-            true
-        }
+    match command.status() {
+        Ok(status) => status.success(),
         Err(_) => false,
     }
 }

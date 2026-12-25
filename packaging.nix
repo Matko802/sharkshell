@@ -23,6 +23,9 @@ let
 
   sharkshelld = pkgs.callPackage ./sharkshelld.nix { };
 
+  departureFont = pkgs.nerd-fonts.departure-mono;
+  departureFontFile = "${departureFont}/share/fonts/opentype/NerdFonts/DepartureMono/DepartureMonoNerdFont-Regular.otf";
+
   lowmem = pkgs.runCommand "sharkshell-lowmem-${version}" {} ''
     mkdir -p $out/lib
     ${pkgs.rustc}/bin/rustc --edition 2024 --crate-type cdylib -C opt-level=2 -C panic=abort -C strip=symbols -C linker=${pkgs.stdenv.cc}/bin/cc -o $out/lib/libsharkshell-lowmem.so ${./lowmem.rs}
@@ -59,6 +62,9 @@ let
       makeWrapper "$out/libexec/sharkshell-qs" "$out/libexec/sharkshell-ui" \
         --argv0 sharkshell \
         --set SHARKSHELL_DAEMON 1 \
+        --set SHARKSHELL_NATIVE_BAR 1 \
+        --set SHARKSHELL_TEXT_FONT "${departureFontFile}" \
+        --set SHARKSHELL_MATERIAL_ICON_FONT "${qsConfig}/quickshell/fonts/material-icons.ttf" \
         --prefix LD_PRELOAD : "${lowmem}/lib/libsharkshell-lowmem.so" \
         --set LOWMEM_PERIOD_MS 1000 \
         --set LIBVA_MESSAGING_LEVEL 1 \
@@ -67,7 +73,7 @@ let
         --set QSG_RHI_BACKEND vulkan \
         --set QSG_NO_DEPTH_BUFFER 1 \
         --set QSG_NO_STENCIL_BUFFER 1 \
-        --prefix PATH : "${lib.makeBinPath [ pkgs.imagemagick pkgs.ffmpeg-headless pkgs.networkmanager pkgs.cliphist pkgs.coreutils pkgs.gnugrep pkgs.grim pkgs.xdg-utils pkgs.xclip pkgs.iproute2 pkgs.openrgb-with-all-plugins sharkshelld ]}" \
+        --prefix PATH : "${lib.makeBinPath [ pkgs.imagemagick pkgs.ffmpeg-headless pkgs.networkmanager pkgs.cliphist pkgs.coreutils pkgs.gnugrep pkgs.grim pkgs.xdg-utils pkgs.xclip pkgs.iproute2 pkgs.openrgb-with-all-plugins sharkshelld ]}:$out/bin" \
         --prefix XDG_DATA_DIRS : "$out/share" \
         --prefix QT_PLUGIN_PATH : "${pkgs.qt6.qtbase}/${pkgs.qt6.qtbase.qtPluginPrefix}" \
         --prefix QT_PLUGIN_PATH : "${pkgs.qt6Packages.qtdeclarative}/${pkgs.qt6.qtbase.qtPluginPrefix}" \

@@ -22,12 +22,56 @@ ShellRoot {
   readonly property bool barShown: barEnabled && (!root.fsActive
     || launcher.open || ControlState.open || ClockState.open || SettingsState.open
     || emojiPicker.open || clipboard.open)
+  readonly property bool nativeBar: Quickshell.env("SHARKSHELL_NATIVE_BAR") === "1"
+
+  function screenName(s) {
+    return s && s.name !== undefined ? String(s.name) : ""
+  }
+
+  function sendBarUi() {
+    Daemon.send({
+      op: "ui.bar",
+      bar_enabled: root.barEnabled,
+      bar_shown: root.barShown,
+      overview: OverviewState.open,
+      clock_open: ClockState.open,
+      clock_tab: ClockState.tab,
+      clock_screen: root.screenName(ClockState.screen),
+      control_open: ControlState.open,
+      control_screen: root.screenName(ControlState.screen),
+      settings_open: SettingsState.open,
+      settings_screen: root.screenName(SettingsState.screen),
+      menu_open: ClockState.open || SettingsState.open
+    })
+  }
+
+  onBarEnabledChanged: root.sendBarUi()
+  onBarShownChanged: root.sendBarUi()
 
   IpcHandler {
     target: "bar"
     function toggle(): void { root.barEnabled = !root.barEnabled }
     function show(): void { root.barEnabled = true }
     function hide(): void { root.barEnabled = false }
+    function menu(section: string, screenName: string, tab: int): void {
+      let s = null
+      const screens = Quickshell.screens || []
+      for (let i = 0; i < screens.length; i++) {
+        if (screens[i] && String(screens[i].name) === screenName) {
+          s = screens[i]
+          break
+        }
+      }
+      if (!s && screens.length > 0)
+        s = screens[0]
+      const win = s ? ({ screen: s }) : null
+      if (section === "clock")
+        ClockState.toggle(win)
+      else if (section === "control" || section === "quick")
+        ControlState.toggle(win)
+      else if (section === "settings")
+        SettingsState.openTab(Number(tab) || 0, win)
+    }
   }
 
   IpcHandler {
@@ -54,6 +98,58 @@ ShellRoot {
     target: LockState
     function onLockedChanged() {
       NotificationServer.setDnd(LockState.locked)
+      Daemon.send({ op: "ui.lock", locked: LockState.locked })
+    }
+  }
+
+  Connections {
+    target: NotificationServer
+    function onMeaningfulCountChanged() {
+      Daemon.send({ op: "ui.notif", meaningful_count: NotificationServer.meaningfulCount })
+    }
+  }
+
+  Connections {
+    target: OverviewState
+    function onOpenChanged() { root.sendBarUi() }
+  }
+
+  Connections {
+    target: ClockState
+    function onOpenChanged() { root.sendBarUi() }
+    function onTabChanged() { root.sendBarUi() }
+    function onScreenChanged() { root.sendBarUi() }
+  }
+
+  Connections {
+    target: ControlState
+    function onOpenChanged() { root.sendBarUi() }
+    function onScreenChanged() { root.sendBarUi() }
+  }
+
+  Connections {
+    target: SettingsState
+    function onOpenChanged() { root.sendBarUi() }
+    function onScreenChanged() { root.sendBarUi() }
+  }
+
+  Process {
+    id: nativeBarProc
+    running: root.nativeBar
+    command: ["sharkshell-bar"]
+    onExited: {
+      if (root.nativeBar)
+        nativeBarRestart.restart()
+    }
+  }
+
+  Timer {
+    id: nativeBarRestart
+    interval: 1000
+    repeat: false
+    onTriggered: {
+      if (root.nativeBar)
+        nativeBarProc.running = true
     }
   }
 
@@ -70,15 +166,15 @@ ShellRoot {
         implicitHeight: barWindow.menuOpen ? modelData.height : Theme.barHeight
         color: "transparent"
         exclusionMode: ExclusionMode.Auto
-        exclusiveZone: root.barShown && !OverviewState.open ? 31 : 0
+        exclusiveZone: root.nativeBar ? 0 : (root.barShown && !OverviewState.open ? 31 : 0)
         WlrLayershell.namespace: "quickshell"
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.keyboardFocus: (ClockState.open || SettingsState.open) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
-        readonly property bool blurWanted: root.barShown && TransparencyState.transparent && !IdleManager.gaming
+        readonly property bool blurWanted: !root.nativeBar && root.barShown && TransparencyState.transparent && !IdleManager.gaming
         readonly property bool barVisible: root.barShown || menuBox.shown
         readonly property bool menuOpen: menuBox.shown
-        visible: barVisible
-        mask: Region { item: barWindow.menuOpen ? inputFull : (root.barShown ? barBg : null) }
+        visible: root.nativeBar ? menuBox.shown : barVisible
+        mask: Region { item: barWindow.menuOpen ? (root.nativeBar ? inputMenu : inputFull) : (root.nativeBar ? null : (root.barShown ? barLoader : null)) }
         BackgroundEffect.blurRegion: Region {
           Region { item: blurTracker }
           Region {
@@ -89,6 +185,14 @@ ShellRoot {
         Item {
           id: inputFull
           anchors.fill: parent
+        }
+        Item {
+          id: inputMenu
+          anchors.top: parent.top
+          anchors.topMargin: Theme.barHeight
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
         }
         Item {
           anchors.top: parent.top
@@ -108,23 +212,29 @@ ShellRoot {
             }
           }
         }
-        Rectangle {
-          id: barBg
+        Loader {
+          id: barLoader
           anchors.top: parent.top
           anchors.left: parent.left
           anchors.right: parent.right
           height: Theme.barHeight
-          color: Theme.bg
-          opacity: root.barShown ? 1 : 0
-          visible: opacity > 0.01
-          Bar { anchors.fill: parent }
+          active: !root.nativeBar
+          sourceComponent: Component {
+            Rectangle {
+              anchors.fill: parent
+              color: Theme.bg
+              opacity: root.barShown ? 1 : 0
+              visible: opacity > 0.01
+              Bar { anchors.fill: parent }
+            }
+          }
         }
         Rectangle {
           id: blurTracker
           anchors.top: parent.top
           anchors.left: parent.left
           width: barWindow.blurWanted ? Math.ceil(parent.width) : 0
-          height: barWindow.blurWanted ? Math.ceil(barBg.height) : 0
+          height: barWindow.blurWanted ? Math.ceil(Theme.barHeight) : 0
           color: "transparent"
         }
       }
@@ -357,7 +467,12 @@ ShellRoot {
     function onLockedChanged() { root.syncLockLoaded() }
   }
 
-  Component.onCompleted: root.syncLockLoaded()
+  Component.onCompleted: {
+    root.syncLockLoaded()
+    root.sendBarUi()
+    Daemon.send({ op: "ui.lock", locked: LockState.locked })
+    Daemon.send({ op: "ui.notif", meaningful_count: NotificationServer.meaningfulCount })
+  }
 
   Loader {
     id: lockLoader
