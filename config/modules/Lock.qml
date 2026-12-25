@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Window
 import QtQuick.Layouts
+import QtMultimedia
 import Qt5Compat.GraphicalEffects
 import Quickshell
 import Quickshell.Io
@@ -120,7 +121,7 @@ Scope {
             Behavior on radius { NumberAnimation { duration: 400; easing.type: Easing.OutCubic } }
           }
 
-          WallpaperBackground {
+          LockWallpaper {
             anchors.fill: parent
             filePath: WallpaperState.effectiveLockPath
             positionX: WallpaperState.lockPositionX
@@ -518,6 +519,142 @@ Scope {
             onWheel: function(wheel) {
               wheel.accepted = true
               IdleManager.wake()
+            }
+          }
+        }
+      }
+    }
+  }
+
+  component LockWallpaper: Item {
+    id: wallpaper
+
+    clip: true
+
+    property string filePath: ""
+    property real positionX: 0.5
+    property real positionY: 0.5
+    property bool paused: false
+    property real sourceWidth: 0
+    property real sourceHeight: 0
+
+    readonly property string kind: probe.kind
+    readonly property real coverScale: sourceWidth > 0 && sourceHeight > 0 && width > 0 && height > 0
+      ? Math.max(width / sourceWidth, height / sourceHeight)
+      : 1
+    readonly property real contentWidth: sourceWidth * coverScale
+    readonly property real contentHeight: sourceHeight * coverScale
+    readonly property real contentX: (width - contentWidth) * clamp01(positionX)
+    readonly property real contentY: (height - contentHeight) * clamp01(positionY)
+
+    function clamp01(value) {
+      return Math.min(1, Math.max(0, value))
+    }
+
+    function syncVideo() {
+      if (videoLoader.item)
+        videoLoader.item.syncPlayback()
+    }
+
+    onFilePathChanged: {
+      sourceWidth = 0
+      sourceHeight = 0
+    }
+    onPausedChanged: syncVideo()
+    onVisibleChanged: syncVideo()
+
+    MediaKindProbe {
+      id: probe
+      path: wallpaper.filePath
+    }
+
+    Image {
+      id: still
+      x: wallpaper.contentX
+      y: wallpaper.contentY
+      width: wallpaper.contentWidth
+      height: wallpaper.contentHeight
+      visible: wallpaper.kind === "image"
+      asynchronous: true
+      cache: false
+      fillMode: Image.Stretch
+      source: wallpaper.kind === "image" ? Util.fileUrl(wallpaper.filePath) : ""
+      sourceSize: {
+        const w = Math.max(1, wallpaper.width || 1920)
+        const h = Math.max(1, wallpaper.height || 1080)
+        const scale = Math.min(1, 1920 / w, 1080 / h)
+        return Qt.size(Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)))
+      }
+      onStatusChanged: {
+        if (status === Image.Ready) {
+          wallpaper.sourceWidth = implicitWidth
+          wallpaper.sourceHeight = implicitHeight
+        }
+      }
+    }
+
+    AnimatedImage {
+      id: animated
+      x: wallpaper.contentX
+      y: wallpaper.contentY
+      width: wallpaper.contentWidth
+      height: wallpaper.contentHeight
+      visible: wallpaper.kind === "animated"
+      asynchronous: true
+      cache: false
+      fillMode: Image.Stretch
+      playing: !wallpaper.paused
+      source: wallpaper.kind === "animated" ? Util.fileUrl(wallpaper.filePath) : ""
+      onStatusChanged: {
+        if (status === Image.Ready) {
+          wallpaper.sourceWidth = implicitWidth
+          wallpaper.sourceHeight = implicitHeight
+        }
+      }
+    }
+
+    Loader {
+      id: videoLoader
+      anchors.fill: parent
+      active: wallpaper.kind === "video"
+      visible: wallpaper.kind === "video"
+      onLoaded: wallpaper.syncVideo()
+      sourceComponent: Component {
+        Item {
+          id: videoItem
+          anchors.fill: parent
+
+          function syncPlayback() {
+            if (!wallpaper.paused && wallpaper.visible && wallpaper.kind === "video")
+              player.play()
+            else
+              player.pause()
+          }
+
+          MediaPlayer {
+            id: player
+            source: wallpaper.filePath !== "" ? Util.fileUrl(wallpaper.filePath) : ""
+            loops: MediaPlayer.Infinite
+            videoOutput: videoOut
+            audioOutput: AudioOutput {
+              muted: true
+              volume: 0
+            }
+            onSourceChanged: videoItem.syncPlayback()
+          }
+
+          VideoOutput {
+            id: videoOut
+            x: wallpaper.contentX
+            y: wallpaper.contentY
+            width: wallpaper.contentWidth
+            height: wallpaper.contentHeight
+            fillMode: VideoOutput.Stretch
+            onSourceRectChanged: {
+              if (sourceRect.width > 0 && sourceRect.height > 0) {
+                wallpaper.sourceWidth = sourceRect.width
+                wallpaper.sourceHeight = sourceRect.height
+              }
             }
           }
         }

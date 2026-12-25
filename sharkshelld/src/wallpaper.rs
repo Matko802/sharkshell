@@ -1,0 +1,1371 @@
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use calloop::channel;
+use calloop::timer::{TimeoutAction, Timer};
+use calloop::EventLoop;
+use calloop_wayland_source::WaylandSource;
+use image::codecs::gif::GifDecoder;
+use image::codecs::webp::WebPDecoder;
+use image::imageops::FilterType;
+use image::{AnimationDecoder, RgbaImage};
+use serde_json::Value;
+use smithay_client_toolkit::compositor::{
+    CompositorHandler, CompositorState, Region,
+};
+use smithay_client_toolkit::delegate_dispatch2;
+use smithay_client_toolkit::delegate_registry;
+use smithay_client_toolkit::output::{OutputHandler, OutputState};
+use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
+use smithay_client_toolkit::registry_handlers;
+use smithay_client_toolkit::shell::wlr_layer::{
+    Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+    LayerSurfaceConfigure,
+};
+use smithay_client_toolkit::shell::WaylandSurface;
+use smithay_client_toolkit::shm::slot::{Buffer, SlotPool};
+use smithay_client_toolkit::shm::{Shm, ShmHandler};
+use tiny_skia::{BlendMode, Color as SkColor, FilterQuality, IntSize, Pixmap, PixmapPaint, Transform};
+use wayland_client::globals::registry_queue_init;
+use wayland_client::protocol::{wl_output, wl_shm, wl_surface};
+use wayland_client::{Connection, QueueHandle};
+
+const MAX_WIDTH: u32 = 1920;
+const MAX_HEIGHT: u32 = 1080;
+const SETTINGS_INTERVAL: Duration = Duration::from_millis(500);
+const MAX_TICK: Duration = Duration::from_millis(100);
+const MAX_VIDEO_FPS: u32 = 30;
+
+fn socket_path() -> PathBuf {
+    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir).join("sharkshell.sock");
+        }
+    }
+    let uid = unsafe { libc::getuid() };
+    PathBuf::from(format!("/tmp/sharkshell-{}.sock", uid))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BgColor {
+    r: u8,
+    g: u8,
+    b: u8,
+}
+
+impl Default for BgColor {
+    fn default() -> Self {
+        BgColor {
+            r: 0x14,
+            g: 0x13,
+            b: 0x13,
+        }
+    }
+}
+
+impl BgColor {
+    fn from_hex(text: &str) -> Self {
+        let s = text.trim().trim_start_matches('#');
+        let parse = |slice: &str| u8::from_str_radix(slice, 16).unwrap_or(0);
+        let (r, g, b) = if s.len() >= 6 {
+            (parse(&s[0..2]), parse(&s[2..4]), parse(&s[4..6]))
+        } else if s.len() == 3 {
+            let r = parse(&s[0..1]);
+            let g = parse(&s[1..2]);
+            let b = parse(&s[2..3]);
+            (r * 17, g * 17, b * 17)
+        } else {
+            (255, 255, 255)
+        };
+        BgColor { r, g, b }
+    }
+
+    fn skia(self) -> SkColor {
+        SkColor::from_rgba8(self.r, self.g, self.b, 255)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct WallpaperSettings {
+    path: String,
+    pos_x: f32,
+    pos_y: f32,
+    pause_mode: String,
+    follow_music: bool,
+}
+
+impl Default for WallpaperSettings {
+    fn default() -> Self {
+        WallpaperSettings {
+            path: String::new(),
+            pos_x: 0.5,
+            pos_y: 0.5,
+            pause_mode: "off".to_string(),
+            follow_music: false,
+        }
+    }
+}
+
+impl WallpaperSettings {
+    fn load() -> Self {
+        let doc = crate::settings::load();
+        let path = crate::settings::get_str(&doc, "appearance", "wallpaper")
+            .unwrap_or("")
+            .to_string();
+        let position = crate::settings::value(&doc, "appearance", "wallpaperPosition");
+        let coord = |key: &str| {
+            position
+                .and_then(|value| value.get(key))
+                .and_then(Value::as_f64)
+                .map(|value| value.clamp(0.0, 1.0) as f32)
+                .unwrap_or(0.5)
+        };
+        let pos_x = coord("x");
+        let pos_y = coord("y");
+        let pause_mode = match crate::settings::get_str(&doc, "appearance", "pauseWallpaper") {
+            Some("fullscreen") => "fullscreen",
+            Some("window") => "window",
+            _ => "off",
+        }
+        .to_string();
+        let follow_music =
+            crate::settings::get_bool(&doc, "visualizer", "followMusic").unwrap_or(false);
+        WallpaperSettings {
+            path,
+            pos_x,
+            pos_y,
+            pause_mode,
+            follow_music,
+        }
+    }
+}
+
+#[derive(Default)]
+struct UiState {
+    locked: bool,
+    overview: bool,
+    gaming: bool,
+    fullscreen: bool,
+    focused_id: Option<i64>,
+}
+
+enum LoadedMedia {
+    Static(Pixmap),
+    Animated {
+        frames: Vec<Pixmap>,
+        delays: Vec<Duration>,
+    },
+    Video {
+        width: u32,
+        height: u32,
+    },
+}
+
+enum MediaKind {
+    Static(Pixmap),
+    Animated {
+        frames: Vec<Pixmap>,
+        delays: Vec<Duration>,
+        index: usize,
+        next_at: Instant,
+    },
+    Video {
+        frame: Option<Pixmap>,
+    },
+}
+
+struct Media {
+    kind: MediaKind,
+}
+
+struct VideoControl {
+    generation: u64,
+    child: Child,
+    paused: Arc<AtomicBool>,
+    kill: Arc<AtomicBool>,
+}
+
+struct WallpaperSurface {
+    output: wl_output::WlOutput,
+    layer: LayerSurface,
+    pool: SlotPool,
+    buffer: Option<Buffer>,
+    width: u32,
+    height: u32,
+    scale: i32,
+    configured: bool,
+}
+
+enum AppEvent {
+    Daemon(Value),
+    Loaded(u64, Result<LoadedMedia, String>),
+    VideoFrame(u64, u32, u32, Vec<u8>),
+    VideoExit(u64),
+}
+
+struct App {
+    registry_state: RegistryState,
+    output_state: OutputState,
+    compositor_state: CompositorState,
+    layer_shell: LayerShell,
+    shm: Shm,
+    surfaces: Vec<WallpaperSurface>,
+    settings: WallpaperSettings,
+    ui: UiState,
+    bg: BgColor,
+    cover_path: String,
+    media: Option<Media>,
+    video: Option<VideoControl>,
+    load_generation: u64,
+    media_generation: u64,
+    last_settings_check: Instant,
+    exit: bool,
+    event_tx: channel::Sender<AppEvent>,
+}
+
+impl App {
+    fn new(
+        registry_state: RegistryState,
+        output_state: OutputState,
+        compositor_state: CompositorState,
+        layer_shell: LayerShell,
+        shm: Shm,
+        event_tx: channel::Sender<AppEvent>,
+    ) -> Self {
+        App {
+            registry_state,
+            output_state,
+            compositor_state,
+            layer_shell,
+            shm,
+            surfaces: Vec::new(),
+            settings: WallpaperSettings::load(),
+            ui: UiState::default(),
+            bg: BgColor::default(),
+            cover_path: String::new(),
+            media: None,
+            video: None,
+            load_generation: 0,
+            media_generation: 0,
+            last_settings_check: Instant::now(),
+            exit: false,
+            event_tx,
+        }
+    }
+
+    fn paused(&self) -> bool {
+        if self.ui.gaming || self.ui.locked || self.ui.overview {
+            return true;
+        }
+        match self.settings.pause_mode.as_str() {
+            "fullscreen" => self.ui.fullscreen,
+            "window" => self.ui.focused_id.is_some(),
+            _ => false,
+        }
+    }
+
+    fn liquid_active(&self) -> bool {
+        self.settings.follow_music && !self.cover_path.is_empty()
+    }
+
+    fn effective_paused(&self) -> bool {
+        self.paused() || self.liquid_active()
+    }
+
+    fn update_video_pause(&self) {
+        if let Some(video) = self.video.as_ref() {
+            video
+                .paused
+                .store(self.effective_paused(), Ordering::Relaxed);
+        }
+    }
+
+    fn stop_video(&mut self) {
+        if let Some(mut video) = self.video.take() {
+            video.kill.store(true, Ordering::Relaxed);
+            let _ = video.child.kill();
+            let _ = video.child.wait();
+        }
+    }
+
+    fn start_video(&mut self, generation: u64, path: &str, width: u32, height: u32) {
+        let paused = Arc::new(AtomicBool::new(self.effective_paused()));
+        let kill = Arc::new(AtomicBool::new(false));
+        let tx = self.event_tx.clone();
+        match spawn_video(
+            path,
+            width,
+            height,
+            generation,
+            tx,
+            paused.clone(),
+            kill.clone(),
+        ) {
+            Ok(child) => {
+                self.video = Some(VideoControl {
+                    generation,
+                    child,
+                    paused,
+                    kill,
+                });
+            }
+            Err(err) => {
+                eprintln!("sharkshelld: wallpaper video failed: {}", err);
+            }
+        }
+    }
+
+    fn clear_media(&mut self) {
+        self.media_generation += 1;
+        self.stop_video();
+        self.media = None;
+        self.redraw_all();
+    }
+
+    fn request_load(&mut self) {
+        self.load_generation += 1;
+        let generation = self.load_generation;
+        let path = self.settings.path.clone();
+        if path.is_empty() {
+            self.clear_media();
+            return;
+        }
+        let tx = self.event_tx.clone();
+        thread::spawn(move || {
+            let result = load_media(&path);
+            let _ = tx.send(AppEvent::Loaded(generation, result));
+        });
+    }
+
+    fn refresh_settings(&mut self) -> bool {
+        let next = WallpaperSettings::load();
+        if next == self.settings {
+            return false;
+        }
+        let old = std::mem::replace(&mut self.settings, next);
+        let mut dirty = false;
+        if self.settings.path != old.path {
+            self.request_load();
+        }
+        if self.settings.pos_x != old.pos_x
+            || self.settings.pos_y != old.pos_y
+            || self.settings.path != old.path
+        {
+            dirty = true;
+        }
+        if self.settings.follow_music != old.follow_music
+            || self.settings.pause_mode != old.pause_mode
+        {
+            self.update_video_pause();
+        }
+        dirty
+    }
+
+    fn apply_theme(&mut self, msg: &Value) {
+        if let Some(roles) = msg.get("roles") {
+            let value = roles
+                .get("surface")
+                .or_else(|| roles.get("background"))
+                .and_then(Value::as_str);
+            if let Some(value) = value {
+                let next = BgColor::from_hex(value);
+                if next != self.bg {
+                    self.bg = next;
+                    self.redraw_all();
+                }
+            }
+        }
+        if let Some(path) = msg.get("coverPath").and_then(Value::as_str) {
+            let next = path.to_string();
+            if next != self.cover_path {
+                self.cover_path = next;
+                self.update_video_pause();
+            }
+        }
+    }
+
+    fn apply_daemon(&mut self, msg: &Value) {
+        let kind = msg.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "theme" => self.apply_theme(msg),
+            "bar_lock" => {
+                if let Some(locked) = msg.get("locked").and_then(Value::as_bool) {
+                    self.ui.locked = locked;
+                    self.update_video_pause();
+                }
+            }
+            "bar_ui" => {
+                if let Some(overview) = msg.get("overview").and_then(Value::as_bool) {
+                    self.ui.overview = overview;
+                    self.update_video_pause();
+                }
+            }
+            "idle" => {
+                let fullscreen = msg
+                    .get("fullscreen_active")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(self.ui.fullscreen);
+                let game_mode = msg
+                    .get("game_mode")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let gaming = msg
+                    .get("gaming")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(game_mode || fullscreen);
+                self.ui.fullscreen = fullscreen;
+                self.ui.gaming = gaming;
+                self.update_video_pause();
+            }
+            "snapshot" => {
+                if let Some(overview) = msg.get("overview") {
+                    self.ui.overview = overview
+                        .get("is_open")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                }
+                self.ui.focused_id = focused_from_windows(msg.get("windows"));
+                self.update_video_pause();
+            }
+            "niri_status" => {
+                let connected = msg
+                    .get("connected")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !connected {
+                    self.ui.focused_id = None;
+                    self.ui.overview = false;
+                    self.update_video_pause();
+                }
+            }
+            "niri" => {
+                if let Some(event) = msg.get("event") {
+                    let changed = apply_niri_event(&mut self.ui, event);
+                    if changed {
+                        self.update_video_pause();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn ensure_surface(&mut self, qh: &QueueHandle<App>, output: &wl_output::WlOutput) {
+        if self.surfaces.iter().any(|s| &s.output == output) {
+            if let Some(info) = self.output_state.info(output) {
+                let scale = info.scale_factor.max(1);
+                let mut changed = false;
+                for s in &mut self.surfaces {
+                    if &s.output == output && s.scale != scale {
+                        s.scale = scale;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.redraw_all();
+                }
+            }
+            return;
+        }
+        let info = self.output_state.info(output);
+        let scale = info.as_ref().map(|i| i.scale_factor).unwrap_or(1).max(1);
+        let surface = self.compositor_state.create_surface(qh);
+        surface.set_buffer_scale(scale);
+        if let Ok(region) = Region::new(&self.compositor_state) {
+            surface.set_input_region(Some(region.wl_region()));
+        }
+        let layer = self.layer_shell.create_layer_surface(
+            qh,
+            surface,
+            Layer::Background,
+            Some("sharkshell-wallpaper"),
+            Some(output),
+        );
+        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        layer.set_exclusive_zone(-1);
+        layer.set_size(0, 0);
+        layer.commit();
+        let Ok(pool) = SlotPool::new(256, &self.shm) else {
+            return;
+        };
+        self.surfaces.push(WallpaperSurface {
+            output: output.clone(),
+            layer,
+            pool,
+            buffer: None,
+            width: 0,
+            height: 0,
+            scale,
+            configured: false,
+        });
+    }
+
+    fn sync_outputs(&mut self, qh: &QueueHandle<App>) {
+        let outputs: Vec<wl_output::WlOutput> = self.output_state.outputs().collect();
+        for output in outputs {
+            self.ensure_surface(qh, &output);
+        }
+        let existing: Vec<wl_output::WlOutput> =
+            self.surfaces.iter().map(|s| s.output.clone()).collect();
+        let alive: Vec<wl_output::WlOutput> = existing
+            .into_iter()
+            .filter(|output| self.output_state.info(output).is_some())
+            .collect();
+        self.surfaces.retain(|s| alive.contains(&s.output));
+    }
+
+    fn redraw_all(&mut self) {
+        for index in 0..self.surfaces.len() {
+            self.redraw_surface(index);
+        }
+    }
+
+    fn redraw_surface(&mut self, index: usize) {
+        let Some(surface) = self.surfaces.get(index) else {
+            return;
+        };
+        if !surface.configured || surface.width == 0 || surface.height == 0 {
+            return;
+        }
+        let pixmap = render_pixmap(
+            self.media.as_ref(),
+            self.bg,
+            self.settings.pos_x,
+            self.settings.pos_y,
+            surface,
+        );
+        let surface = &mut self.surfaces[index];
+        let px_w = pixmap.width();
+        let px_h = pixmap.height();
+        let stride = (px_w * 4) as i32;
+        let Ok((buffer, canvas)) = surface.pool.create_buffer(
+            px_w as i32,
+            px_h as i32,
+            stride,
+            wl_shm::Format::Argb8888,
+        ) else {
+            return;
+        };
+        let src = pixmap.data();
+        for (dst, px) in canvas.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            dst[0] = px[2];
+            dst[1] = px[1];
+            dst[2] = px[0];
+            dst[3] = px[3];
+        }
+        let wl = surface.layer.wl_surface();
+        wl.set_buffer_scale(surface.scale.max(1));
+        wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
+        let _ = buffer.attach_to(&wl);
+        surface.layer.commit();
+        surface.buffer = Some(buffer);
+    }
+
+    fn handle_event(&mut self, event: AppEvent) {
+        match event {
+            AppEvent::Daemon(value) => self.apply_daemon(&value),
+            AppEvent::Loaded(generation, result) => {
+                if generation != self.load_generation {
+                    return;
+                }
+                let loaded = match result {
+                    Ok(loaded) => loaded,
+                    Err(err) => {
+                        eprintln!("sharkshelld: wallpaper load failed: {}", err);
+                        return;
+                    }
+                };
+                self.media_generation += 1;
+                let media_generation = self.media_generation;
+                self.stop_video();
+                match loaded {
+                    LoadedMedia::Static(pixmap) => {
+                        self.media = Some(Media {
+                            kind: MediaKind::Static(pixmap),
+                        });
+                    }
+                    LoadedMedia::Animated { frames, delays } => {
+                        let next_at = Instant::now()
+                            + delays
+                                .first()
+                                .copied()
+                                .unwrap_or(Duration::from_millis(100))
+                                .max(Duration::from_millis(10));
+                        self.media = Some(Media {
+                            kind: MediaKind::Animated {
+                                frames,
+                                delays,
+                                index: 0,
+                                next_at,
+                            },
+                        });
+                    }
+                    LoadedMedia::Video { width, height } => {
+                        let (decode_w, decode_h) = video_decode_size(width, height);
+                        let path = self.settings.path.clone();
+                        self.media = Some(Media {
+                            kind: MediaKind::Video { frame: None },
+                        });
+                        self.start_video(media_generation, &path, decode_w, decode_h);
+                    }
+                }
+                self.update_video_pause();
+                self.redraw_all();
+            }
+            AppEvent::VideoFrame(generation, width, height, data) => {
+                if generation != self.media_generation || self.effective_paused() {
+                    return;
+                }
+                let Some(size) = IntSize::from_wh(width, height) else {
+                    return;
+                };
+                let Some(pixmap) = Pixmap::from_vec(data, size) else {
+                    return;
+                };
+                let mut accepted = false;
+                if let Some(media) = self.media.as_mut() {
+                    if let MediaKind::Video { frame, .. } = &mut media.kind {
+                        *frame = Some(pixmap);
+                        accepted = true;
+                    }
+                }
+                if accepted {
+                    self.redraw_all();
+                }
+            }
+            AppEvent::VideoExit(generation) => {
+                if generation != self.media_generation {
+                    return;
+                }
+                if let Some(video) = self.video.as_ref() {
+                    if video.generation == generation && !video.kill.load(Ordering::Relaxed) {
+                        self.update_video_pause();
+                    }
+                }
+            }
+        }
+    }
+
+    fn tick(&mut self) -> Duration {
+        let now = Instant::now();
+        let mut dirty = false;
+        if now.duration_since(self.last_settings_check) >= SETTINGS_INTERVAL {
+            self.last_settings_check = now;
+            if self.refresh_settings() {
+                dirty = true;
+            }
+        }
+        if !self.effective_paused() {
+            if let Some(media) = self.media.as_mut() {
+                if let MediaKind::Animated {
+                    frames,
+                    delays,
+                    index,
+                    next_at,
+                } = &mut media.kind
+                {
+                    if !frames.is_empty() && now >= *next_at {
+                        *index = (*index + 1) % frames.len();
+                        let delay = delays
+                            .get(*index)
+                            .copied()
+                            .unwrap_or(Duration::from_millis(100))
+                            .max(Duration::from_millis(10));
+                        *next_at = now + delay;
+                        dirty = true;
+                    }
+                }
+            }
+        }
+        if dirty {
+            self.redraw_all();
+        }
+        let mut delay = MAX_TICK;
+        if !self.effective_paused() {
+            if let Some(media) = self.media.as_ref() {
+                if let MediaKind::Animated { next_at, .. } = &media.kind {
+                    let until = next_at.saturating_duration_since(now);
+                    delay = delay.min(until.max(Duration::from_millis(5)));
+                }
+            }
+        }
+        delay.max(Duration::from_millis(5))
+    }
+}
+
+fn apply_niri_event(ui: &mut UiState, event: &Value) -> bool {
+    if let Some(changed) = event.get("WindowsChanged") {
+        let before = ui.focused_id;
+        ui.focused_id = focused_from_windows(changed.get("windows"));
+        return ui.focused_id != before;
+    }
+    if let Some(changed) = event.get("WindowOpenedOrChanged") {
+        if let Some(window) = changed.get("window") {
+            if window.get("is_focused").and_then(Value::as_bool) == Some(true) {
+                let id = window.get("id").and_then(Value::as_i64);
+                let before = ui.focused_id;
+                ui.focused_id = id;
+                return ui.focused_id != before;
+            }
+        }
+        return false;
+    }
+    if let Some(changed) = event.get("WindowClosed") {
+        let id = changed.get("id").and_then(Value::as_i64);
+        if id.is_some() && ui.focused_id == id {
+            ui.focused_id = None;
+            return true;
+        }
+        return false;
+    }
+    if let Some(changed) = event.get("WindowFocusChanged") {
+        let id = changed.get("id").and_then(Value::as_i64);
+        let before = ui.focused_id;
+        ui.focused_id = id;
+        return ui.focused_id != before;
+    }
+    if let Some(changed) = event.get("OverviewOpenedOrClosed") {
+        let open = changed
+            .get("is_open")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let before = ui.overview;
+        ui.overview = open;
+        return ui.overview != before;
+    }
+    false
+}
+
+fn focused_from_windows(value: Option<&Value>) -> Option<i64> {
+    value
+        .and_then(Value::as_array)
+        .and_then(|list| {
+            list.iter().find_map(|window| {
+                if window.get("is_focused").and_then(Value::as_bool) == Some(true) {
+                    window.get("id").and_then(Value::as_i64)
+                } else {
+                    None
+                }
+            })
+        })
+}
+
+fn current_source(media: &Media) -> Option<&Pixmap> {
+    match &media.kind {
+        MediaKind::Static(pixmap) => Some(pixmap),
+        MediaKind::Animated { frames, index, .. } => frames.get(*index),
+        MediaKind::Video { frame, .. } => frame.as_ref(),
+    }
+}
+
+fn render_pixmap(
+    media: Option<&Media>,
+    bg: BgColor,
+    pos_x: f32,
+    pos_y: f32,
+    surface: &WallpaperSurface,
+) -> Pixmap {
+    let scale = surface.scale.max(1) as f32;
+    let pw = ((surface.width.max(1) as f32) * scale).round().max(1.0) as u32;
+    let ph = ((surface.height.max(1) as f32) * scale).round().max(1.0) as u32;
+    let mut pixmap = Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+    pixmap.fill(bg.skia());
+    let Some(source) = media.and_then(current_source) else {
+        return pixmap;
+    };
+    if source.width() == 0 || source.height() == 0 {
+        return pixmap;
+    }
+    let src_w = source.width() as f32;
+    let src_h = source.height() as f32;
+    let cover = (pw as f32 / src_w).max(ph as f32 / src_h);
+    let draw_w = src_w * cover;
+    let draw_h = src_h * cover;
+    let dx = (pw as f32 - draw_w) * pos_x.clamp(0.0, 1.0);
+    let dy = (ph as f32 - draw_h) * pos_y.clamp(0.0, 1.0);
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bilinear,
+        opacity: 1.0,
+        blend_mode: BlendMode::SourceOver,
+    };
+    let transform = Transform::from_row(cover, 0.0, 0.0, cover, dx, dy);
+    pixmap
+        .as_mut()
+        .draw_pixmap(0, 0, source.as_ref(), &paint, transform, None);
+    pixmap
+}
+
+fn wallpaper_extension(path: &Path) -> String {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_lowercase()
+}
+
+fn is_video_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "mp4"
+            | "m4v"
+            | "mkv"
+            | "webm"
+            | "mov"
+            | "avi"
+            | "ogv"
+            | "mpg"
+            | "mpeg"
+            | "m2ts"
+            | "mts"
+            | "ts"
+            | "3gp"
+            | "3g2"
+            | "flv"
+            | "wmv"
+            | "asf"
+            | "vob"
+            | "divx"
+            | "f4v"
+            | "rm"
+            | "rmvb"
+            | "mxf"
+            | "m2v"
+            | "m1v"
+            | "apng"
+    )
+}
+
+fn load_media(path: &str) -> Result<LoadedMedia, String> {
+    let file_path = Path::new(path);
+    if !file_path.is_file() {
+        return Err(format!("not a file: {}", path));
+    }
+    let ext = wallpaper_extension(file_path);
+    if is_video_extension(&ext) {
+        let (width, height) = probe_video(file_path)?;
+        return Ok(LoadedMedia::Video { width, height });
+    }
+    if ext == "gif" {
+        return load_animation(file_path, &ext);
+    }
+    if ext == "webp" {
+        let file = File::open(file_path).map_err(|err| err.to_string())?;
+        let decoder = WebPDecoder::new(BufReader::new(file)).map_err(|err| err.to_string())?;
+        if decoder.has_animation() {
+            return load_animation(file_path, &ext);
+        }
+    }
+    let image = image::ImageReader::open(file_path)
+        .map_err(|err| err.to_string())?
+        .with_guessed_format()
+        .map_err(|err| err.to_string())?
+        .decode()
+        .map_err(|err| err.to_string())?
+        .to_rgba8();
+    let image = maybe_downscale(image);
+    let pixmap = rgba_into_pixmap(image).ok_or_else(|| "invalid image".to_string())?;
+    Ok(LoadedMedia::Static(pixmap))
+}
+
+fn load_animation(path: &Path, ext: &str) -> Result<LoadedMedia, String> {
+    let file = File::open(path).map_err(|err| err.to_string())?;
+    let reader = BufReader::new(file);
+    let frames = if ext == "gif" {
+        let decoder = GifDecoder::new(reader).map_err(|err| err.to_string())?;
+        decoder
+            .into_frames()
+            .collect_frames()
+            .map_err(|err| err.to_string())?
+    } else {
+        let decoder = WebPDecoder::new(reader).map_err(|err| err.to_string())?;
+        decoder
+            .into_frames()
+            .collect_frames()
+            .map_err(|err| err.to_string())?
+    };
+    if frames.is_empty() {
+        return Err("animation has no frames".to_string());
+    }
+    let (width, height) = frames[0].buffer().dimensions();
+    let (target_w, target_h) = fit_size(width, height);
+    let mut pixmaps = Vec::with_capacity(frames.len());
+    let mut delays = Vec::with_capacity(frames.len());
+    for frame in frames {
+        let delay: Duration = frame.delay().into();
+        let delay = if delay.is_zero() {
+            Duration::from_millis(100)
+        } else {
+            delay.max(Duration::from_millis(10))
+        };
+        let mut buffer = frame.into_buffer();
+        if target_w != width || target_h != height {
+            buffer = image::imageops::resize(&buffer, target_w, target_h, FilterType::Triangle);
+        }
+        let pixmap = rgba_into_pixmap(buffer).ok_or_else(|| "invalid frame".to_string())?;
+        pixmaps.push(pixmap);
+        delays.push(delay);
+    }
+    if pixmaps.len() == 1 {
+        let pixmap = pixmaps.pop().unwrap();
+        return Ok(LoadedMedia::Static(pixmap));
+    }
+    Ok(LoadedMedia::Animated {
+        frames: pixmaps,
+        delays,
+    })
+}
+
+fn fit_size(width: u32, height: u32) -> (u32, u32) {
+    if width <= MAX_WIDTH && height <= MAX_HEIGHT {
+        return (width.max(1), height.max(1));
+    }
+    let scale = (MAX_WIDTH as f64 / width as f64).min(MAX_HEIGHT as f64 / height as f64);
+    (
+        ((width as f64 * scale).round() as u32).max(1),
+        ((height as f64 * scale).round() as u32).max(1),
+    )
+}
+
+fn maybe_downscale(image: RgbaImage) -> RgbaImage {
+    let (width, height) = image.dimensions();
+    let (target_w, target_h) = fit_size(width, height);
+    if target_w == width && target_h == height {
+        return image;
+    }
+    image::imageops::resize(&image, target_w, target_h, FilterType::Triangle)
+}
+
+fn rgba_into_pixmap(image: RgbaImage) -> Option<Pixmap> {
+    let (width, height) = image.dimensions();
+    let mut raw = image.into_raw();
+    let has_alpha = raw.chunks_exact(4).any(|px| px[3] != 255);
+    if has_alpha {
+        for px in raw.chunks_exact_mut(4) {
+            let alpha = px[3] as u32;
+            if alpha == 255 {
+                continue;
+            }
+            px[0] = ((px[0] as u32 * alpha + 127) / 255) as u8;
+            px[1] = ((px[1] as u32 * alpha + 127) / 255) as u8;
+            px[2] = ((px[2] as u32 * alpha + 127) / 255) as u8;
+        }
+    }
+    let size = IntSize::from_wh(width, height)?;
+    Pixmap::from_vec(raw, size)
+}
+
+fn probe_video(path: &Path) -> Result<(u32, u32), String> {
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=p=0:s=x",
+        ])
+        .arg(path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        return Err("ffprobe failed".to_string());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        let line = line.trim();
+        let mut parts = line.split('x');
+        let width = parts.next().and_then(|v| v.parse::<u32>().ok());
+        let height = parts.next().and_then(|v| v.parse::<u32>().ok());
+        if let (Some(width), Some(height)) = (width, height) {
+            if width > 0 && height > 0 {
+                return Ok((width, height));
+            }
+        }
+    }
+    Err("could not determine video size".to_string())
+}
+
+fn video_decode_size(width: u32, height: u32) -> (u32, u32) {
+    let (width, height) = fit_size(width, height);
+    let even = |value: u32| (value.max(2) & !1).max(2);
+    (even(width), even(height))
+}
+
+fn spawn_video(
+    path: &str,
+    width: u32,
+    height: u32,
+    generation: u64,
+    tx: channel::Sender<AppEvent>,
+    paused: Arc<AtomicBool>,
+    kill: Arc<AtomicBool>,
+) -> Result<Child, String> {
+    let filter = format!(
+        "scale={}:{}:flags=bilinear,fps={}",
+        width, height, MAX_VIDEO_FPS
+    );
+    let mut child = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-re",
+            "-stream_loop",
+            "-1",
+            "-noautorotate",
+            "-i",
+            path,
+            "-an",
+            "-sn",
+            "-dn",
+            "-vf",
+            &filter,
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "pipe:1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("ffmpeg stdout unavailable".to_string());
+    };
+    thread::spawn(move || {
+        let frame_len = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4);
+        if frame_len == 0 {
+            let _ = tx.send(AppEvent::VideoExit(generation));
+            return;
+        }
+        let mut reader = BufReader::with_capacity(frame_len.min(1 << 20).max(64 * 1024), stdout);
+        loop {
+            while paused.load(Ordering::Relaxed) {
+                if kill.load(Ordering::Relaxed) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            if kill.load(Ordering::Relaxed) {
+                return;
+            }
+            let mut data = vec![0u8; frame_len];
+            if reader.read_exact(&mut data).is_err() {
+                break;
+            }
+            if kill.load(Ordering::Relaxed) {
+                break;
+            }
+            if tx
+                .send(AppEvent::VideoFrame(generation, width, height, data))
+                .is_err()
+            {
+                return;
+            }
+        }
+        let _ = tx.send(AppEvent::VideoExit(generation));
+    });
+    Ok(child)
+}
+
+fn daemon_thread(tx: channel::Sender<AppEvent>) {
+    let path = socket_path();
+    loop {
+        match std::os::unix::net::UnixStream::connect(&path) {
+            Ok(stream) => {
+                let reader = BufReader::new(stream);
+                for line in reader.lines() {
+                    match line {
+                        Ok(line) => {
+                            if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                                if tx.send(AppEvent::Daemon(value)).is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
+impl CompositorHandler for App {
+    fn scale_factor_changed(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _surface: &wl_surface::WlSurface,
+        _new_factor: i32,
+    ) {
+    }
+
+    fn transform_changed(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _surface: &wl_surface::WlSurface,
+        _new_transform: wl_output::Transform,
+    ) {
+    }
+
+    fn frame(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _surface: &wl_surface::WlSurface,
+        _time: u32,
+    ) {
+    }
+
+    fn surface_enter(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _surface: &wl_surface::WlSurface,
+        _output: &wl_output::WlOutput,
+    ) {
+    }
+
+    fn surface_leave(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _surface: &wl_surface::WlSurface,
+        _output: &wl_output::WlOutput,
+    ) {
+    }
+}
+
+impl OutputHandler for App {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output_state
+    }
+
+    fn new_output(
+        &mut self,
+        _conn: &Connection,
+        qh: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        self.ensure_surface(qh, &output);
+    }
+
+    fn update_output(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        if let Some(info) = self.output_state.info(&output) {
+            let scale = info.scale_factor.max(1);
+            let mut changed = false;
+            for surface in &mut self.surfaces {
+                if surface.output == output && surface.scale != scale {
+                    surface.scale = scale;
+                    changed = true;
+                }
+            }
+            if changed {
+                self.redraw_all();
+            }
+        }
+    }
+
+    fn output_destroyed(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        self.surfaces.retain(|s| s.output != output);
+    }
+}
+
+impl LayerShellHandler for App {
+    fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
+        self.surfaces
+            .retain(|s| s.layer.wl_surface() != layer.wl_surface());
+    }
+
+    fn configure(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        layer: &LayerSurface,
+        configure: LayerSurfaceConfigure,
+        _serial: u32,
+    ) {
+        let Some(index) = self
+            .surfaces
+            .iter()
+            .position(|s| s.layer.wl_surface() == layer.wl_surface())
+        else {
+            return;
+        };
+        let info = self.output_state.info(&self.surfaces[index].output);
+        let logical_w = info
+            .as_ref()
+            .and_then(|i| i.logical_size)
+            .map(|(w, _)| w as u32)
+            .unwrap_or(1920);
+        let logical_h = info
+            .as_ref()
+            .and_then(|i| i.logical_size)
+            .map(|(_, h)| h as u32)
+            .unwrap_or(1080);
+        let new_w = if configure.new_size.0 > 0 {
+            configure.new_size.0
+        } else {
+            logical_w
+        };
+        let new_h = if configure.new_size.1 > 0 {
+            configure.new_size.1
+        } else {
+            logical_h
+        };
+        let surface = &mut self.surfaces[index];
+        surface.width = new_w.max(1);
+        surface.height = new_h.max(1);
+        if let Some(info) = info {
+            surface.scale = info.scale_factor.max(1);
+        }
+        surface.configured = true;
+        self.redraw_surface(index);
+    }
+}
+
+impl ShmHandler for App {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
+delegate_registry!(App);
+
+impl ProvidesRegistryState for App {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry_state
+    }
+    registry_handlers![OutputState];
+}
+
+delegate_dispatch2!(App);
+
+pub fn run() {
+    let conn = match Connection::connect_to_env() {
+        Ok(conn) => conn,
+        Err(err) => {
+            eprintln!("sharkshelld: wallpaper cannot connect to wayland: {}", err);
+            return;
+        }
+    };
+    let (globals, mut event_queue) = match registry_queue_init::<App>(&conn) {
+        Ok(parts) => parts,
+        Err(err) => {
+            eprintln!("sharkshelld: wallpaper registry init failed: {}", err);
+            return;
+        }
+    };
+    let qh = event_queue.handle();
+    let compositor_state = match CompositorState::bind(&globals, &qh) {
+        Ok(state) => state,
+        Err(err) => {
+            eprintln!("sharkshelld: wallpaper wl_compositor unavailable: {}", err);
+            return;
+        }
+    };
+    let layer_shell = match LayerShell::bind(&globals, &qh) {
+        Ok(state) => state,
+        Err(err) => {
+            eprintln!("sharkshelld: wallpaper wlr-layer-shell unavailable: {}", err);
+            return;
+        }
+    };
+    let shm = match Shm::bind(&globals, &qh) {
+        Ok(state) => state,
+        Err(err) => {
+            eprintln!("sharkshelld: wallpaper wl_shm unavailable: {}", err);
+            return;
+        }
+    };
+    let registry_state = RegistryState::new(&globals);
+    let output_state = OutputState::new(&globals, &qh);
+
+    let mut event_loop: EventLoop<App> = match EventLoop::try_new() {
+        Ok(event_loop) => event_loop,
+        Err(err) => {
+            eprintln!("sharkshelld: wallpaper event loop failed: {}", err);
+            return;
+        }
+    };
+    let handle = event_loop.handle();
+    let (tx, rx) = channel::channel::<AppEvent>();
+
+    let mut app = App::new(
+        registry_state,
+        output_state,
+        compositor_state,
+        layer_shell,
+        shm,
+        tx.clone(),
+    );
+
+    handle
+        .insert_source(rx, |event, _, app: &mut App| {
+            if let channel::Event::Msg(event) = event {
+                app.handle_event(event);
+            }
+        })
+        .expect("wallpaper channel source");
+
+    {
+        let tx = tx.clone();
+        thread::spawn(move || daemon_thread(tx));
+    }
+
+    let timer = Timer::from_duration(Duration::from_millis(100));
+    handle
+        .insert_source(timer, |_, _, app: &mut App| {
+            let delay = app.tick();
+            TimeoutAction::ToDuration(delay)
+        })
+        .expect("wallpaper timer source");
+
+    let _ = event_queue.roundtrip(&mut app);
+    app.sync_outputs(&qh);
+    app.request_load();
+    WaylandSource::new(conn, event_queue)
+        .insert(handle)
+        .expect("wallpaper wayland source");
+
+    loop {
+        if let Err(err) = event_loop.dispatch(None, &mut app) {
+            eprintln!("sharkshelld: wallpaper event loop error: {}", err);
+            break;
+        }
+        if app.exit {
+            break;
+        }
+    }
+    app.stop_video();
+}

@@ -29,6 +29,7 @@ mod idle;
 mod look;
 mod media;
 mod settings;
+mod wallpaper;
 
 pub type Clients = Arc<Mutex<Vec<UnixStream>>>;
 
@@ -453,6 +454,7 @@ fn serve(child: Option<Child>) -> ! {
     let _inhibitor = hold_power_key_inhibitor();
 
     thread::spawn(bar::run);
+    thread::spawn(wallpaper::run);
 
     let (idle_tx, idle_rx) = mpsc::channel::<Value>();
     let (look_tx, look_rx) = mpsc::channel::<Value>();

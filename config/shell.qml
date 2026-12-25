@@ -161,7 +161,7 @@ ShellRoot {
         color: "transparent"
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "quickshell"
-        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.layer: WlrLayer.Top
         WlrLayershell.keyboardFocus: (ClockState.open || SettingsState.open) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
         visible: menuBox.shown
         mask: Region { item: menuBox.shown ? inputMenu : null }
@@ -813,9 +813,9 @@ ShellRoot {
     anchors.left: true
     anchors.right: true
     exclusionMode: ExclusionMode.Ignore
-    color: M3.surface
+    color: "transparent"
     WlrLayershell.namespace: "quickshell-wallpaper"
-    WlrLayershell.layer: WlrLayer.Background
+    WlrLayershell.layer: WlrLayer.Bottom
 
     Item {
       id: bg
@@ -831,15 +831,6 @@ ShellRoot {
         blurMultiplier: 1.2
         brightness: -0.1
         blur: 0.8
-      }
-
-      WallpaperBackground {
-        anchors.fill: parent
-        filePath: WallpaperState.path
-        positionX: WallpaperState.positionX
-        positionY: WallpaperState.positionY
-        visible: !(window.liquidCover && window.liquidReady)
-        paused: window.wallpaperPaused || (window.liquidCover && window.liquidReady)
       }
 
       Loader {
