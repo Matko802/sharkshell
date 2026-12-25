@@ -451,8 +451,12 @@ fn serve(child: Option<Child>) -> ! {
         state: state.clone(),
     };
 
-    let _inhibitor = hold_power_key_inhibitor();
-
+    thread::spawn(|| {
+        let _inhibitor = hold_power_key_inhibitor();
+        loop {
+            thread::park();
+        }
+    });
     thread::spawn(bar::run);
     thread::spawn(wallpaper::run);
 
@@ -492,7 +496,7 @@ fn serve(child: Option<Child>) -> ! {
     }
     {
         let ctx = ctx.clone();
-        thread::spawn(move || idle::run(ctx, idle_rx));
+        thread::spawn(move || idle::run(ctx, idle_rx, idle_tx));
     }
     {
         let ctx = ctx.clone();

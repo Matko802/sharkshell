@@ -746,28 +746,22 @@ fn niri_borders_text(state: &LookState) -> String {
     )
 }
 
-fn niri_transparency_text(transparent: bool) -> String {
+fn niri_transparency_text(transparent: bool, radius: f64) -> String {
     if !transparent {
         return String::new();
     }
-    [
-        "window-rule {",
-        "  match app-id=\"^(kitty|btop)$\"",
-        "  background-effect {",
-        "    blur true",
-        "    xray true",
-        "  }",
-        "}",
-        "window-rule {",
-        "  match app-id=\"^foot$\"",
-        "  background-effect {",
-        "    blur true",
-        "    xray true",
-        "  }",
-        "}",
-    ]
-    .join("\n")
-        + "\n"
+    let mut text = String::new();
+    for app_id in ["^(kitty|btop)$", "^foot$"] {
+        text.push_str(&format!(
+            "window-rule {{\n  match app-id=\"{}\"\n  background-effect {{\n    blur true\n    xray true\n  }}\n}}\n",
+            app_id
+        ));
+    }
+    text.push_str(&format!(
+        "layer-rule {{\n  match namespace=\"^sharkshell-tray-menu$\"\n  geometry-corner-radius {}\n  background-effect {{\n    blur true\n    xray true\n  }}\n}}\n",
+        fmt_num(radius, 1)
+    ));
+    text
 }
 
 fn niri_blur_text(radius: f64) -> String {
@@ -2446,7 +2440,10 @@ fn apply_outputs(ctx: &Ctx, state: &mut LookState) {
         niri_changed = true;
     }
 
-    if write_file(&trans_file, &niri_transparency_text(state.transparency)) {
+    if write_file(
+        &trans_file,
+        &niri_transparency_text(state.transparency, state.corner_radius),
+    ) {
         niri_changed = true;
     }
     if write_file(&blur_file, &niri_blur_text(state.blur_radius)) {
@@ -2588,6 +2585,10 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                                 regenerate(&mut state, &gen_tx);
                             }
                             refresh_rgb_palette(&mut state);
+                            ctx.broadcast(&json!({
+                                "type": "wallpaper",
+                                "path": state.wallpaper,
+                            }));
                             changed = true;
                         }
                     }

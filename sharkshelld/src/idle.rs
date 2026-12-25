@@ -1,14 +1,27 @@
 use std::fs;
 use std::process::Command;
 use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use wayland_client::globals::{registry_queue_init, GlobalListContents};
+use wayland_client::protocol::{wl_registry, wl_seat};
+use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_protocols::ext::idle_notify::v1::client::{
+    ext_idle_notification_v1, ext_idle_notifier_v1,
+};
 
 use crate::{read_backlight, settings, Ctx};
 
 const DIM_TIMEOUT: i64 = 30;
 const DIM_RATIO: f64 = 0.3;
+const LOCK_DEF: i64 = 300;
+const SCREEN_OFF_DEF: i64 = 300;
+const LOCKED_SCREEN_OFF_DEF: i64 = 60;
+const SUSPEND_DEF: i64 = 900;
+const WAKE_HOLD: Duration = Duration::from_secs(2);
+const NATIVE_IDLE_TIMEOUT_MS: u32 = 1000;
 
 fn clamp(v: i64, min: i64, max: i64) -> i64 {
     v.max(min).min(max)
@@ -153,6 +166,8 @@ struct IdleState {
     fullscreen: bool,
     locked: bool,
     native_idle: bool,
+    wake_held: bool,
+    wake_until: Option<Instant>,
     lock_timeout: i64,
     screen_off_delay: i64,
     locked_screen_off_delay: i64,
@@ -184,22 +199,24 @@ impl IdleState {
         let doc = settings::load();
         let lock_timeout = settings::get_i64(&doc, "power", "lockTimeout")
             .map(|v| clamp(v, 0, 1800))
-            .unwrap_or(300);
+            .unwrap_or(LOCK_DEF);
         let screen_off_delay = settings::get_i64(&doc, "power", "screenOffDelay")
             .map(|v| clamp(v, 0, 1800))
-            .unwrap_or(300);
+            .unwrap_or(SCREEN_OFF_DEF);
         let locked_screen_off_delay = settings::get_i64(&doc, "power", "lockedScreenOffDelay")
             .map(|v| clamp(v, -1, 3600))
-            .unwrap_or(60);
+            .unwrap_or(LOCKED_SCREEN_OFF_DEF);
         let suspend_timeout = settings::get_i64(&doc, "power", "suspendTimeout")
             .map(|v| clamp(v, 0, 3600))
-            .unwrap_or(900);
+            .unwrap_or(SUSPEND_DEF);
         Self {
             enabled: true,
             stay_awake: false,
             fullscreen: false,
             locked: false,
             native_idle: false,
+            wake_held: false,
+            wake_until: None,
             lock_timeout,
             screen_off_delay,
             locked_screen_off_delay,
@@ -270,6 +287,32 @@ impl IdleState {
         set_monitors(off);
     }
 
+    fn wake_guard(&self) -> bool {
+        self.screen_is_off || self.wake_held
+    }
+
+    fn wake(&mut self) {
+        self.wake_held = true;
+        self.wake_until = Some(Instant::now() + WAKE_HOLD);
+        if self.enabled {
+            self.mark_active();
+        }
+    }
+
+    fn wake_release(&mut self) {
+        self.wake_held = false;
+        self.wake_until = None;
+    }
+
+    fn expire_wake(&mut self, now: Instant) -> bool {
+        if self.wake_held && self.wake_until.map(|at| now >= at).unwrap_or(false) {
+            self.wake_held = false;
+            self.wake_until = None;
+            return true;
+        }
+        false
+    }
+
     fn mark_active(&mut self) {
         self.restart_timers();
         self.set_screen(false);
@@ -316,14 +359,21 @@ impl IdleState {
         json!({
             "type": "idle",
             "enabled": self.enabled,
+            "native_idle": self.native_idle,
             "lock_timeout": self.lock_timeout,
             "screen_off_delay": self.screen_off_delay,
             "locked_screen_off_delay": self.locked_screen_off_delay,
             "suspend_timeout": self.suspend_timeout,
+            "lock_def": LOCK_DEF,
+            "screen_off_def": SCREEN_OFF_DEF,
+            "locked_screen_off_def": LOCKED_SCREEN_OFF_DEF,
+            "suspend_def": SUSPEND_DEF,
             "dim_timeout": DIM_TIMEOUT,
             "dim_ratio": DIM_RATIO,
             "dimmed": self.dimmed,
             "screen_is_off": self.screen_is_off,
+            "wake_held": self.wake_held,
+            "wake_guard": self.wake_guard(),
             "audio_active": self.audio_active,
             "game_mode": self.game_mode,
             "fullscreen_active": self.fullscreen,
@@ -457,7 +507,8 @@ impl IdleState {
     }
 }
 
-pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
+pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>, tx: mpsc::Sender<Value>) {
+    spawn_idle_monitor(tx);
     let mut state = IdleState::load();
     state.publish(&ctx);
     state.poll(&ctx);
@@ -497,6 +548,56 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                                 state.mark_active();
                                 state.publish(&ctx);
                             }
+                        }
+                        "idle.wake" => {
+                            state.wake();
+                            state.publish(&ctx);
+                        }
+                        "idle.wakeRelease" => {
+                            state.wake_release();
+                            state.publish(&ctx);
+                        }
+                        "idle.setStayAwake" => {
+                            let value = message
+                                .get("value")
+                                .or_else(|| message.get("stay_awake"))
+                                .or_else(|| message.get("stayAwake"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(state.stay_awake);
+                            if value != state.stay_awake {
+                                state.stay_awake = value;
+                                state.check_inhibitors(&ctx);
+                            }
+                            state.publish(&ctx);
+                        }
+                        "idle.setFullscreen" => {
+                            let value = message
+                                .get("value")
+                                .or_else(|| message.get("fullscreen_active"))
+                                .or_else(|| message.get("fullscreenActive"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(state.fullscreen);
+                            if value != state.fullscreen {
+                                state.fullscreen = value;
+                                state.check_inhibitors(&ctx);
+                            }
+                            state.publish(&ctx);
+                        }
+                        "idle.setEnabled" => {
+                            let value = message
+                                .get("value")
+                                .or_else(|| message.get("enabled"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(state.enabled);
+                            if value != state.enabled {
+                                state.enabled = value;
+                                if !value {
+                                    state.restart_timers();
+                                    state.set_screen(false);
+                                    state.undim();
+                                }
+                            }
+                            state.publish(&ctx);
                         }
                         "idle.locked" => {
                             let locked = message
@@ -655,6 +756,9 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
         }
 
         let now = Instant::now();
+        if state.expire_wake(now) {
+            state.publish(&ctx);
+        }
         if now >= state.next_poll {
             state.poll(&ctx);
         }
@@ -663,5 +767,95 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
             state.tick(&ctx);
             state.check_inhibitors(&ctx);
         }
+    }
+}
+
+struct IdleMonitor {
+    tx: mpsc::Sender<Value>,
+}
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for IdleMonitor {
+    fn event(
+        _state: &mut Self,
+        _proxy: &wl_registry::WlRegistry,
+        _event: wl_registry::Event,
+        _data: &GlobalListContents,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_seat::WlSeat, ()> for IdleMonitor {
+    fn event(
+        _state: &mut Self,
+        _proxy: &wl_seat::WlSeat,
+        _event: wl_seat::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ext_idle_notifier_v1::ExtIdleNotifierV1, ()> for IdleMonitor {
+    fn event(
+        _state: &mut Self,
+        _proxy: &ext_idle_notifier_v1::ExtIdleNotifierV1,
+        _event: ext_idle_notifier_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ext_idle_notification_v1::ExtIdleNotificationV1, ()> for IdleMonitor {
+    fn event(
+        state: &mut Self,
+        _proxy: &ext_idle_notification_v1::ExtIdleNotificationV1,
+        event: ext_idle_notification_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        let idle = match event {
+            ext_idle_notification_v1::Event::Idled => true,
+            ext_idle_notification_v1::Event::Resumed => false,
+            _ => return,
+        };
+        let _ = state.tx.send(json!({"op": "idle.state", "idle": idle}));
+    }
+}
+
+fn spawn_idle_monitor(tx: mpsc::Sender<Value>) {
+    thread::spawn(move || loop {
+        if idle_monitor_once(&tx).is_err() {
+            let _ = tx.send(json!({"op": "idle.state", "idle": false}));
+            thread::sleep(Duration::from_secs(2));
+        }
+    });
+}
+
+fn idle_monitor_once(tx: &mpsc::Sender<Value>) -> Result<(), String> {
+    let conn = Connection::connect_to_env().map_err(|err| err.to_string())?;
+    let (globals, mut event_queue) =
+        registry_queue_init::<IdleMonitor>(&conn).map_err(|err| err.to_string())?;
+    let qh = event_queue.handle();
+    let manager: ext_idle_notifier_v1::ExtIdleNotifierV1 = globals
+        .bind(&qh, 1..=2, ())
+        .map_err(|err| err.to_string())?;
+    let seat: wl_seat::WlSeat = globals
+        .bind(&qh, 1..=1, ())
+        .map_err(|err| err.to_string())?;
+    let _notification = manager.get_idle_notification(NATIVE_IDLE_TIMEOUT_MS, &seat, &qh, ());
+    let mut state = IdleMonitor { tx: tx.clone() };
+    event_queue
+        .roundtrip(&mut state)
+        .map_err(|err| err.to_string())?;
+    loop {
+        event_queue
+            .blocking_dispatch(&mut state)
+            .map_err(|err| err.to_string())?;
     }
 }

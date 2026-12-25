@@ -8,7 +8,6 @@ import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Services.Pam
 import qs.components
-import qs.daemons
 import qs.services
 import qs.utils
 
@@ -56,7 +55,7 @@ Scope {
         function wake() {
           surf.uiVisible = true
           idleTimer.restart()
-          if (!IdleManager.wakeGuard)
+          if (!IdleState.wakeGuard)
             passwordBox.forceActiveFocus()
         }
 
@@ -470,7 +469,7 @@ Scope {
         Rectangle {
           anchors.fill: parent
           color: "black"
-          opacity: IdleManager.dimmed ? (1 - IdleManager.dimRatio) : 0
+          opacity: IdleState.dimmed ? (1 - IdleState.dimRatio) : 0
           visible: opacity > 0.001
           Behavior on opacity { NumberAnimation { duration: 350 } }
         }
@@ -478,8 +477,8 @@ Scope {
         Item {
           id: wakeGuard
           anchors.fill: parent
-          visible: IdleManager.wakeGuard
-          focus: IdleManager.wakeGuard
+          visible: IdleState.wakeGuard
+          focus: IdleState.wakeGuard
 
           onVisibleChanged: {
             if (visible) {
@@ -492,14 +491,14 @@ Scope {
 
           Keys.onPressed: function(event) {
             event.accepted = true
-            IdleManager.wake()
+            IdleState.wake()
             if (LockState.locked)
               surf.wake()
           }
 
           Keys.onReleased: function(event) {
             event.accepted = true
-            IdleManager.wakeRelease()
+            IdleState.wakeRelease()
           }
 
           MouseArea {
@@ -508,17 +507,17 @@ Scope {
             hoverEnabled: false
             onPressed: function(mouse) {
               mouse.accepted = true
-              IdleManager.wake()
+              IdleState.wake()
               if (LockState.locked)
                 surf.wake()
             }
             onReleased: function(mouse) {
               mouse.accepted = true
-              IdleManager.wakeRelease()
+              IdleState.wakeRelease()
             }
             onWheel: function(wheel) {
               wheel.accepted = true
-              IdleManager.wake()
+              IdleState.wake()
             }
           }
         }

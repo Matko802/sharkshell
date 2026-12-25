@@ -7,7 +7,6 @@ import QtQuick.Layouts
 import QtQuick.Effects
 import Quickshell.Services.Polkit
 import qs.components
-import qs.daemons
 import qs.modules
 import qs.services
 import qs.utils
@@ -88,7 +87,7 @@ ShellRoot {
   }
 
   Binding {
-    target: IdleManager
+    target: IdleState
     property: "fullscreenActive"
     value: root.fsActive
   }
@@ -337,7 +336,7 @@ ShellRoot {
       Loader {
         id: wakeGuardLoader
         required property var modelData
-        active: IdleManager.wakeGuard && !LockState.locked
+        active: IdleState.wakeGuard && !LockState.locked
 
         sourceComponent: Component {
           PanelWindow {
@@ -371,12 +370,12 @@ ShellRoot {
 
               Keys.onPressed: function(event) {
                 event.accepted = true
-                IdleManager.wake()
+                IdleState.wake()
               }
 
               Keys.onReleased: function(event) {
                 event.accepted = true
-                IdleManager.wakeRelease()
+                IdleState.wakeRelease()
               }
 
               MouseArea {
@@ -385,15 +384,15 @@ ShellRoot {
                 hoverEnabled: false
                 onPressed: function(mouse) {
                   mouse.accepted = true
-                  IdleManager.wake()
+                  IdleState.wake()
                 }
                 onReleased: function(mouse) {
                   mouse.accepted = true
-                  IdleManager.wakeRelease()
+                  IdleState.wakeRelease()
                 }
                 onWheel: function(wheel) {
                   wheel.accepted = true
-                  IdleManager.wake()
+                  IdleState.wake()
                 }
               }
             }
@@ -796,7 +795,7 @@ ShellRoot {
     id: window
 
     readonly property bool wallpaperPaused: {
-      if (IdleManager.gaming || LockState.locked || OverviewState.open)
+      if (IdleState.gaming || LockState.locked || OverviewState.open)
         return true
       const mode = WallpaperState.pauseMode
       if (mode === "fullscreen")

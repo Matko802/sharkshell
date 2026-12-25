@@ -20,6 +20,9 @@ use calloop::timer::{TimeoutAction, Timer};
 use calloop::EventLoop;
 use calloop_wayland_source::WaylandSource;
 use serde_json::Value;
+use smithay_client_toolkit::background_effect::{
+    BackgroundEffectHandler, BackgroundEffectState,
+};
 use smithay_client_toolkit::compositor::{
     CompositorHandler, CompositorState, Region,
 };
@@ -47,13 +50,16 @@ use tiny_skia::Pixmap;
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
 use wayland_client::{Connection, QueueHandle};
+use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::Capability as BackgroundEffectCapability;
+use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::{self, WpFractionalScaleV1};
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use draw::{
-    draw_bar, draw_tray_menu, BarData, HitKind, Layout, TrayEntry, TrayMenuData, TrayMenuLayout,
+    draw_bar, draw_tray_menu, tray_menu_card_size, BarData, HitKind, Layout, TrayEntry,
+    TrayMenuData, TrayMenuLayout,
 };
 use icons::{Fonts, IconCache};
 use model::{
@@ -140,6 +146,8 @@ struct BarSurface {
     output: wl_output::WlOutput,
     name: Option<String>,
     layer: LayerSurface,
+    background: Option<ExtBackgroundEffectSurfaceV1>,
+    blur_applied: bool,
     pool: SlotPool,
     buffer: Option<Buffer>,
     width: u32,
@@ -170,11 +178,26 @@ struct TrayMenuSurface {
     buffer: Option<Buffer>,
     width: u32,
     height: u32,
+    requested_width: u32,
+    requested_height: u32,
+    requested_x: i32,
+    requested_y: i32,
     scale: ScaleState,
     configured: bool,
     layout: TrayMenuLayout,
     hover: Option<usize>,
     pointer: (f32, f32),
+}
+
+struct TrayMenuBackdrop {
+    output: wl_output::WlOutput,
+    layer: LayerSurface,
+    pool: SlotPool,
+    buffer: Option<Buffer>,
+    viewport: Option<WpViewport>,
+    width: u32,
+    height: u32,
+    configured: bool,
 }
 
 struct VisRuntime {
@@ -262,6 +285,7 @@ struct App {
     output_state: OutputState,
     seat_state: SeatState,
     compositor_state: CompositorState,
+    background_effect: BackgroundEffectState,
     layer_shell: LayerShell,
     shm: Shm,
     viewporter: Option<WpViewporter>,
@@ -272,6 +296,7 @@ struct App {
     surfaces: Vec<BarSurface>,
     menu: Option<TrayMenuState>,
     menu_surface: Option<TrayMenuSurface>,
+    menu_backdrop: Option<TrayMenuBackdrop>,
     menu_request_id: u64,
     state: DaemonState,
     audio: AudioState,
@@ -297,6 +322,7 @@ impl App {
         output_state: OutputState,
         seat_state: SeatState,
         compositor_state: CompositorState,
+        background_effect: BackgroundEffectState,
         layer_shell: LayerShell,
         shm: Shm,
         viewporter: Option<WpViewporter>,
@@ -309,6 +335,7 @@ impl App {
             output_state,
             seat_state,
             compositor_state,
+            background_effect,
             layer_shell,
             shm,
             viewporter,
@@ -319,6 +346,7 @@ impl App {
             surfaces: Vec::new(),
             menu: None,
             menu_surface: None,
+            menu_backdrop: None,
             menu_request_id: 0,
             state: DaemonState::default(),
             audio: AudioState::default(),
@@ -451,6 +479,7 @@ impl App {
 
     fn close_tray_menu(&mut self) {
         self.menu_surface = None;
+        self.menu_backdrop = None;
         self.menu = None;
     }
 
@@ -470,14 +499,59 @@ impl App {
         };
         let output = bar.output.clone();
         let bar_scale = bar.scale.scale_factor;
-        let output_scale = self
-            .output_state
-            .info(&output)
+        let output_info = self.output_state.info(&output);
+        let output_scale = output_info
+            .as_ref()
             .map(|i| i.scale_factor)
             .unwrap_or(bar_scale)
             .max(1);
+        let screen_w = output_info
+            .as_ref()
+            .and_then(|i| i.logical_size)
+            .map(|(w, _)| w.max(1) as f32)
+            .unwrap_or(1280.0);
+        let backdrop_surface = self.compositor_state.create_surface(qh);
+        let backdrop_viewport = self
+            .viewporter
+            .as_ref()
+            .map(|viewporter| viewporter.get_viewport(&backdrop_surface, qh, ()));
+        backdrop_surface.set_buffer_scale(1);
+        let backdrop_layer = self.layer_shell.create_layer_surface(
+            qh,
+            backdrop_surface,
+            Layer::Overlay,
+            Some("sharkshell-tray-menu-backdrop"),
+            Some(&output),
+        );
+        backdrop_layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        backdrop_layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        backdrop_layer.set_exclusive_zone(-1);
+        backdrop_layer.set_size(0, 0);
+        backdrop_layer.commit();
+        let Ok(backdrop_pool) = SlotPool::new(64, &self.shm) else {
+            return;
+        };
+        self.menu_backdrop = Some(TrayMenuBackdrop {
+            output: output.clone(),
+            layer: backdrop_layer,
+            pool: backdrop_pool,
+            buffer: None,
+            viewport: backdrop_viewport,
+            width: 0,
+            height: 0,
+            configured: false,
+        });
         let surface = self.compositor_state.create_surface(qh);
         let scale = self.create_scale_state(&surface, qh, output_scale);
+        let (card_w, card_h) = tray_menu_card_size(
+            &self.fonts,
+            &[],
+            &HashSet::new(),
+            scale.render_scale(),
+        );
+        let req_w = card_w.round().max(1.0) as u32;
+        let req_h = card_h.ceil().max(1.0) as u32;
+        let (req_x, req_y) = menu_card_origin(anchor_x, card_w, screen_w);
         let layer = self.layer_shell.create_layer_surface(
             qh,
             surface,
@@ -485,10 +559,11 @@ impl App {
             Some("sharkshell-tray-menu"),
             Some(&output),
         );
-        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
-        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.set_exclusive_zone(-1);
-        layer.set_size(0, 0);
+        layer.set_size(req_w, req_h);
+        layer.set_margin(req_y, 0, 0, req_x);
         layer.commit();
         let Ok(pool) = SlotPool::new(256, &self.shm) else {
             return;
@@ -500,6 +575,10 @@ impl App {
             buffer: None,
             width: 0,
             height: 0,
+            requested_width: req_w,
+            requested_height: req_h,
+            requested_x: req_x,
+            requested_y: req_y,
             scale,
             configured: false,
             layout: TrayMenuLayout::default(),
@@ -526,6 +605,93 @@ impl App {
             let result = tray::fetch_menu(bus, menu_path);
             let _ = tx.send(AppEvent::TrayMenuResult(request_id, result));
         });
+    }
+
+    fn sync_menu_geometry(&mut self) -> bool {
+        let (req_w, req_h, req_x, req_y) = {
+            let Some(surface) = self.menu_surface.as_ref() else {
+                return false;
+            };
+            let Some(menu) = self.menu.as_ref() else {
+                return false;
+            };
+            let scale = surface.scale.render_scale();
+            let (card_w, card_h) =
+                tray_menu_card_size(&self.fonts, &menu.entries, &menu.expanded, scale);
+            let screen_w = self
+                .menu_backdrop
+                .as_ref()
+                .filter(|b| b.configured && b.width > 0)
+                .map(|b| b.width as f32)
+                .or_else(|| {
+                    self.output_state
+                        .info(&surface.output)
+                        .and_then(|i| i.logical_size)
+                        .map(|(w, _)| w.max(1) as f32)
+                })
+                .unwrap_or(1280.0);
+            let (x, y) = menu_card_origin(menu.anchor_x, card_w, screen_w);
+            (
+                card_w.round().max(1.0) as u32,
+                card_h.ceil().max(1.0) as u32,
+                x,
+                y,
+            )
+        };
+        let Some(surface) = self.menu_surface.as_mut() else {
+            return false;
+        };
+        if surface.requested_width == req_w
+            && surface.requested_height == req_h
+            && surface.requested_x == req_x
+            && surface.requested_y == req_y
+        {
+            return false;
+        }
+        surface.requested_width = req_w;
+        surface.requested_height = req_h;
+        surface.requested_x = req_x;
+        surface.requested_y = req_y;
+        surface.configured = false;
+        surface.layer.set_size(req_w, req_h);
+        surface.layer.set_margin(req_y, 0, 0, req_x);
+        surface.layer.commit();
+        true
+    }
+
+    fn redraw_backdrop(&mut self) {
+        let Some(backdrop) = self.menu_backdrop.as_mut() else {
+            return;
+        };
+        if !backdrop.configured {
+            return;
+        }
+        let width = backdrop.width.max(1);
+        let height = backdrop.height.max(1);
+        let (px_w, px_h) = if backdrop.viewport.is_some() {
+            (1, 1)
+        } else {
+            (width, height)
+        };
+        let stride = (px_w * 4) as i32;
+        let Ok((buffer, canvas)) = backdrop.pool.create_buffer(
+            px_w as i32,
+            px_h as i32,
+            stride,
+            wl_shm::Format::Argb8888,
+        ) else {
+            return;
+        };
+        canvas.fill(0);
+        let wl = backdrop.layer.wl_surface();
+        if let Some(viewport) = &backdrop.viewport {
+            viewport.set_destination(width as i32, height as i32);
+        }
+        wl.set_buffer_scale(1);
+        wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
+        let _ = buffer.attach_to(&wl);
+        backdrop.layer.commit();
+        backdrop.buffer = Some(buffer);
     }
 
     fn toggle_tray_menu(
@@ -591,7 +757,6 @@ impl App {
             expanded: &menu.expanded,
             loaded: menu.loaded,
             scroll: menu.scroll,
-            anchor_x: menu.anchor_x,
             hover: surface.hover,
         };
         let (pixmap, layout) =
@@ -630,6 +795,9 @@ impl App {
     }
 
     fn redraw_menu_and_refresh(&mut self) {
+        if self.sync_menu_geometry() {
+            return;
+        }
         self.redraw_menu();
         if self.refresh_menu_hover() {
             self.redraw_menu();
@@ -659,6 +827,7 @@ impl App {
         let name = info.as_ref().and_then(|i| i.name.clone());
         let surface = self.compositor_state.create_surface(qh);
         let scale = self.create_scale_state(&surface, qh, output_scale);
+        let background = self.background_effect.get_background_effect(&surface, qh).ok();
         let layer = self.layer_shell.create_layer_surface(
             qh,
             surface,
@@ -676,6 +845,8 @@ impl App {
             output: output.clone(),
             name,
             layer,
+            background,
+            blur_applied: false,
             pool,
             buffer: None,
             width: 0,
@@ -1042,6 +1213,37 @@ impl App {
         }
     }
 
+    fn update_surface_blur(&mut self, index: usize, visible: bool) {
+        let supported = self
+            .background_effect
+            .capabilities()
+            .map(|caps| caps.contains(BackgroundEffectCapability::Blur))
+            .unwrap_or(false);
+        let want = visible && self.state.theme.transparent && supported;
+        let Some(surface) = self.surfaces.get(index) else {
+            return;
+        };
+        if surface.blur_applied == want {
+            return;
+        }
+        let Some(background) = surface.background.clone() else {
+            return;
+        };
+        let width = surface.width.max(1) as i32;
+        let height = surface.height.max(1) as i32;
+        if want {
+            if let Ok(region) = Region::new(&self.compositor_state) {
+                region.add(0, 0, width, height);
+                background.set_blur_region(Some(region.wl_region()));
+            }
+        } else {
+            background.set_blur_region(None);
+        }
+        if let Some(surface) = self.surfaces.get_mut(index) {
+            surface.blur_applied = want;
+        }
+    }
+
     fn redraw_surface(&mut self, index: usize) {
         if index >= self.surfaces.len() || !self.surfaces[index].configured {
             return;
@@ -1051,6 +1253,7 @@ impl App {
             .vis
             .topbar_visible(self.state.locked, media_menu_open);
         let visible = self.state.ui.bar_shown;
+        self.update_surface_blur(index, visible);
         let surface = &mut self.surfaces[index];
         let width = surface.width.max(1) as f32;
         let height = surface.height.max(1) as f32;
@@ -1281,6 +1484,21 @@ impl App {
         }
     }
 
+    fn handle_backdrop_pointer(&mut self, conn: &Connection, event: &PointerEvent) {
+        match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                let force = matches!(event.kind, PointerEventKind::Enter { .. });
+                self.set_cursor_icon(conn, CursorIcon::Default, force);
+            }
+            PointerEventKind::Press { button, .. } => {
+                if button == 272 {
+                    self.close_tray_menu();
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn handle_menu_pointer(&mut self, conn: &Connection, event: &PointerEvent) {
         let x = event.position.0 as f32;
         let y = event.position.1 as f32;
@@ -1468,6 +1686,12 @@ impl App {
     }
 }
 
+fn menu_card_origin(anchor_x: f32, card_w: f32, screen_w: f32) -> (i32, i32) {
+    let max_x = (screen_w - card_w - 8.0).max(8.0);
+    let x = (anchor_x - card_w / 2.0).clamp(8.0, max_x);
+    (x.round() as i32, 34)
+}
+
 fn spawn_reap(mut command: Command) -> bool {
     match command.spawn() {
         Ok(mut child) => {
@@ -1591,7 +1815,23 @@ impl OutputHandler for App {
                     }
                 }
             }
+            if self.menu_backdrop.as_ref().map_or(false, |b| b.output == output) {
+                if let Some(backdrop) = self.menu_backdrop.as_mut() {
+                    if backdrop.configured {
+                        let logical_w = info.logical_size.map(|(w, _)| w as u32).unwrap_or(1280);
+                        let logical_h = info.logical_size.map(|(_, h)| h as u32).unwrap_or(720);
+                        if backdrop.width != logical_w.max(1)
+                            || backdrop.height != logical_h.max(1)
+                        {
+                            backdrop.width = logical_w.max(1);
+                            backdrop.height = logical_h.max(1);
+                            changed = true;
+                        }
+                    }
+                }
+            }
             if changed {
+                self.redraw_backdrop();
                 self.redraw_all();
                 if self.menu.is_some() {
                     self.redraw_menu_and_refresh();
@@ -1610,6 +1850,10 @@ impl OutputHandler for App {
             .menu_surface
             .as_ref()
             .map_or(false, |s| s.output == output)
+            || self
+                .menu_backdrop
+                .as_ref()
+                .map_or(false, |b| b.output == output)
         {
             self.close_tray_menu();
         }
@@ -1623,6 +1867,10 @@ impl LayerShellHandler for App {
             .menu_surface
             .as_ref()
             .map_or(false, |s| s.layer.wl_surface() == layer.wl_surface())
+            || self
+                .menu_backdrop
+                .as_ref()
+                .map_or(false, |b| b.layer.wl_surface() == layer.wl_surface())
         {
             self.close_tray_menu();
             return;
@@ -1643,20 +1891,15 @@ impl LayerShellHandler for App {
         _serial: u32,
     ) {
         if self
-            .menu_surface
+            .menu_backdrop
             .as_ref()
-            .map_or(false, |s| s.layer.wl_surface() == layer.wl_surface())
+            .map_or(false, |b| b.layer.wl_surface() == layer.wl_surface())
         {
             let info = self
-                .menu_surface
+                .menu_backdrop
                 .as_ref()
-                .and_then(|s| self.output_state.info(&s.output));
+                .and_then(|b| self.output_state.info(&b.output));
             let logical = info.as_ref().and_then(|i| i.logical_size);
-            let output_scale = info
-                .as_ref()
-                .map(|i| i.scale_factor)
-                .unwrap_or(1)
-                .max(1);
             let default_w = logical.map(|(w, _)| w as u32).unwrap_or(1280);
             let default_h = logical.map(|(_, h)| h as u32).unwrap_or(720);
             let new_w = if configure.new_size.0 > 0 {
@@ -1669,8 +1912,43 @@ impl LayerShellHandler for App {
             } else {
                 default_h
             };
+            if let Some(backdrop) = self.menu_backdrop.as_mut() {
+                backdrop.width = new_w.max(1);
+                backdrop.height = new_h.max(1);
+                backdrop.configured = true;
+            }
+            self.redraw_backdrop();
+            if self.menu.is_some() {
+                self.redraw_menu_and_refresh();
+            }
+            return;
+        }
+        if self
+            .menu_surface
+            .as_ref()
+            .map_or(false, |s| s.layer.wl_surface() == layer.wl_surface())
+        {
+            let info = self
+                .menu_surface
+                .as_ref()
+                .and_then(|s| self.output_state.info(&s.output));
+            let output_scale = info
+                .as_ref()
+                .map(|i| i.scale_factor)
+                .unwrap_or(1)
+                .max(1);
             if let Some(surface) = self.menu_surface.as_mut() {
                 surface.scale.set_output_scale(output_scale);
+                let new_w = if configure.new_size.0 > 0 {
+                    configure.new_size.0
+                } else {
+                    surface.requested_width.max(1)
+                };
+                let new_h = if configure.new_size.1 > 0 {
+                    configure.new_size.1
+                } else {
+                    surface.requested_height.max(1)
+                };
                 surface.width = new_w.max(1);
                 surface.height = new_h.max(1);
                 surface.configured = true;
@@ -1778,6 +2056,14 @@ impl PointerHandler for App {
         events: &[PointerEvent],
     ) {
         for event in events {
+            let is_backdrop = self
+                .menu_backdrop
+                .as_ref()
+                .map_or(false, |b| b.layer.wl_surface() == &event.surface);
+            if is_backdrop {
+                self.handle_backdrop_pointer(conn, event);
+                continue;
+            }
             let is_menu_surface = self
                 .menu_surface
                 .as_ref()
@@ -1937,6 +2223,16 @@ impl KeyboardHandler for App {
 impl ShmHandler for App {
     fn shm_state(&mut self) -> &mut Shm {
         &mut self.shm
+    }
+}
+
+impl BackgroundEffectHandler for App {
+    fn background_effect_state(&mut self) -> &mut BackgroundEffectState {
+        &mut self.background_effect
+    }
+
+    fn update_capabilities(&mut self) {
+        self.redraw_all();
     }
 }
 
@@ -2190,6 +2486,7 @@ pub fn run() {
     let registry_state = RegistryState::new(&globals);
     let output_state = OutputState::new(&globals, &qh);
     let seat_state = SeatState::new(&globals, &qh);
+    let background_effect = BackgroundEffectState::new(&globals, &qh);
 
     let mut event_loop: EventLoop<App> = match EventLoop::try_new() {
         Ok(event_loop) => event_loop,
@@ -2207,6 +2504,7 @@ pub fn run() {
         output_state,
         seat_state,
         compositor_state,
+        background_effect,
         layer_shell,
         shm,
         viewporter,

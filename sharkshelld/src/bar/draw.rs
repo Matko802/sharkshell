@@ -814,7 +814,6 @@ pub struct TrayMenuData<'a> {
     pub expanded: &'a HashSet<i32>,
     pub loaded: bool,
     pub scroll: f32,
-    pub anchor_x: f32,
     pub hover: Option<usize>,
 }
 
@@ -913,6 +912,26 @@ fn snap(v: f32, scale: f32) -> f32 {
     (v * scale).round() / scale
 }
 
+pub fn tray_menu_card_size(
+    fonts: &Fonts,
+    entries: &[MenuEntry],
+    expanded: &HashSet<i32>,
+    scale: f32,
+) -> (f32, f32) {
+    let specs = flatten_menu_rows(entries, expanded);
+    let s = scale.max(0.01);
+    let empty_height = text_line_height(fonts, 12.0, s);
+    let content_height = if specs.is_empty() {
+        empty_height
+    } else {
+        specs.iter().map(MenuRowSpec::height).sum::<f32>()
+    };
+    (
+        snap(240.0, s),
+        snap((content_height + 16.0).min(380.0), s),
+    )
+}
+
 pub fn draw_tray_menu(
     data: &TrayMenuData<'_>,
     fonts: &Fonts,
@@ -934,23 +953,17 @@ pub fn draw_tray_menu(
     } else {
         specs.iter().map(MenuRowSpec::height).sum::<f32>()
     };
-    let card_w = snap(240.0, s);
-    let card_y = snap(34.0, s);
-    let max_x = width - card_w - 8.0;
-    let card_x = snap(
-        (data.anchor_x - card_w / 2.0).min(max_x).max(8.0),
-        s,
-    );
-    let card_h = snap((content_height + 16.0).min(380.0), s);
-    let viewport_x = card_x + 8.0;
-    let viewport_y = card_y + 8.0;
+    let card_w = width.max(1.0);
+    let card_h = height.max(1.0);
+    let viewport_x = 8.0;
+    let viewport_y = 8.0;
     let viewport_w = (card_w - 16.0).max(1.0);
     let viewport_h = (card_h - 16.0).max(1.0);
     let max_scroll = (content_height - viewport_h).max(0.0);
     let scroll = data.scroll.clamp(0.0, max_scroll);
     let mut layout = TrayMenuLayout {
-        card_x,
-        card_y,
+        card_x: 0.0,
+        card_y: 0.0,
         card_w,
         card_h,
         viewport_x,
@@ -1036,11 +1049,11 @@ pub fn draw_tray_menu(
         .surface_container_low
         .with_alpha(theme.surface_alpha());
     let radius = theme.corner.round() as f32;
-    painter.fill_rrect(card_x, card_y, card_w, card_h, radius, card_color);
+    painter.fill_rrect(0.0, 0.0, card_w, card_h, radius, card_color);
     let hairline = 1.0 / s;
     painter.stroke_rrect(
-        card_x,
-        card_y,
+        0.0,
+        0.0,
         card_w,
         card_h,
         radius,

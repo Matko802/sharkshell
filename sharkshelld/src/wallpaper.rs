@@ -1,11 +1,13 @@
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use sha2::{Digest, Sha256};
 
 use calloop::channel;
 use calloop::timer::{TimeoutAction, Timer};
@@ -38,9 +40,13 @@ use wayland_client::{Connection, QueueHandle};
 
 const MAX_WIDTH: u32 = 1920;
 const MAX_HEIGHT: u32 = 1080;
-const SETTINGS_INTERVAL: Duration = Duration::from_millis(500);
-const MAX_TICK: Duration = Duration::from_millis(100);
+const SETTINGS_INTERVAL: Duration = Duration::from_millis(150);
+const MAX_TICK: Duration = Duration::from_millis(16);
 const MAX_VIDEO_FPS: u32 = 30;
+const FADE_DURATION: Duration = Duration::from_millis(360);
+const CACHE_MAGIC: &[u8; 8] = b"SHKWALL1";
+const CACHE_VERSION: &str = "v1";
+static CACHE_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn socket_path() -> PathBuf {
     if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
@@ -184,6 +190,14 @@ struct Media {
     kind: MediaKind,
 }
 
+struct Fade {
+    outgoing: Media,
+    old_pos_x: f32,
+    old_pos_y: f32,
+    start: Option<Instant>,
+    duration: Duration,
+}
+
 struct VideoControl {
     generation: u64,
     child: Child,
@@ -221,6 +235,7 @@ struct App {
     bg: BgColor,
     cover_path: String,
     media: Option<Media>,
+    fade: Option<Fade>,
     video: Option<VideoControl>,
     load_generation: u64,
     media_generation: u64,
@@ -236,6 +251,7 @@ impl App {
         compositor_state: CompositorState,
         layer_shell: LayerShell,
         shm: Shm,
+        settings: WallpaperSettings,
         event_tx: channel::Sender<AppEvent>,
     ) -> Self {
         App {
@@ -245,11 +261,12 @@ impl App {
             layer_shell,
             shm,
             surfaces: Vec::new(),
-            settings: WallpaperSettings::load(),
+            settings,
             ui: UiState::default(),
             bg: BgColor::default(),
             cover_path: String::new(),
             media: None,
+            fade: None,
             video: None,
             load_generation: 0,
             media_generation: 0,
@@ -325,6 +342,7 @@ impl App {
         self.media_generation += 1;
         self.stop_video();
         self.media = None;
+        self.fade = None;
         self.redraw_all();
     }
 
@@ -393,6 +411,21 @@ impl App {
     fn apply_daemon(&mut self, msg: &Value) {
         let kind = msg.get("type").and_then(Value::as_str).unwrap_or("");
         match kind {
+            "wallpaper" => {
+                if let Some(path) = msg.get("path").and_then(Value::as_str) {
+                    if path != self.settings.path {
+                        self.settings.path = path.to_string();
+                        self.request_load();
+                    }
+                }
+                if let Some(x) = msg.get("pos_x").and_then(Value::as_f64) {
+                    self.settings.pos_x = x.clamp(0.0, 1.0) as f32;
+                }
+                if let Some(y) = msg.get("pos_y").and_then(Value::as_f64) {
+                    self.settings.pos_y = y.clamp(0.0, 1.0) as f32;
+                }
+                self.redraw_all();
+            }
             "theme" => self.apply_theme(msg),
             "bar_lock" => {
                 if let Some(locked) = msg.get("locked").and_then(Value::as_bool) {
@@ -509,16 +542,10 @@ impl App {
 
     fn sync_outputs(&mut self, qh: &QueueHandle<App>) {
         let outputs: Vec<wl_output::WlOutput> = self.output_state.outputs().collect();
-        for output in outputs {
-            self.ensure_surface(qh, &output);
+        for output in &outputs {
+            self.ensure_surface(qh, output);
         }
-        let existing: Vec<wl_output::WlOutput> =
-            self.surfaces.iter().map(|s| s.output.clone()).collect();
-        let alive: Vec<wl_output::WlOutput> = existing
-            .into_iter()
-            .filter(|output| self.output_state.info(output).is_some())
-            .collect();
-        self.surfaces.retain(|s| alive.contains(&s.output));
+        self.surfaces.retain(|s| outputs.contains(&s.output));
     }
 
     fn redraw_all(&mut self) {
@@ -536,6 +563,7 @@ impl App {
         }
         let pixmap = render_pixmap(
             self.media.as_ref(),
+            self.fade.as_ref(),
             self.bg,
             self.settings.pos_x,
             self.settings.pos_y,
@@ -585,6 +613,10 @@ impl App {
                 self.media_generation += 1;
                 let media_generation = self.media_generation;
                 self.stop_video();
+                let outgoing = self.media.take();
+                let old_pos_x = self.settings.pos_x;
+                let old_pos_y = self.settings.pos_y;
+                let mut fade_start = Some(Instant::now());
                 match loaded {
                     LoadedMedia::Static(pixmap) => {
                         self.media = Some(Media {
@@ -614,8 +646,16 @@ impl App {
                             kind: MediaKind::Video { frame: None },
                         });
                         self.start_video(media_generation, &path, decode_w, decode_h);
+                        fade_start = None;
                     }
                 }
+                self.fade = outgoing.map(|outgoing| Fade {
+                    outgoing,
+                    old_pos_x,
+                    old_pos_y,
+                    start: fade_start,
+                    duration: FADE_DURATION,
+                });
                 self.update_video_pause();
                 self.redraw_all();
             }
@@ -637,6 +677,11 @@ impl App {
                     }
                 }
                 if accepted {
+                    if let Some(fade) = self.fade.as_mut() {
+                        if fade.start.is_none() {
+                            fade.start = Some(Instant::now());
+                        }
+                    }
                     self.redraw_all();
                 }
             }
@@ -659,6 +704,14 @@ impl App {
         if now.duration_since(self.last_settings_check) >= SETTINGS_INTERVAL {
             self.last_settings_check = now;
             if self.refresh_settings() {
+                dirty = true;
+            }
+        }
+        if let Some(fade) = self.fade.as_ref() {
+            if let Some(start) = fade.start {
+                if now.saturating_duration_since(start) >= fade.duration {
+                    self.fade = None;
+                }
                 dirty = true;
             }
         }
@@ -694,6 +747,14 @@ impl App {
                     let until = next_at.saturating_duration_since(now);
                     delay = delay.min(until.max(Duration::from_millis(5)));
                 }
+            }
+        }
+        if let Some(fade) = self.fade.as_ref() {
+            if let Some(start) = fade.start {
+                let until = fade
+                    .duration
+                    .saturating_sub(now.saturating_duration_since(start));
+                delay = delay.min(until.max(Duration::from_millis(5)));
             }
         }
         delay.max(Duration::from_millis(5))
@@ -765,8 +826,52 @@ fn current_source(media: &Media) -> Option<&Pixmap> {
     }
 }
 
+fn fade_alpha(fade: &Fade) -> Option<f32> {
+    let start = fade.start?;
+    let elapsed = Instant::now().saturating_duration_since(start);
+    if elapsed >= fade.duration || fade.duration.is_zero() {
+        return Some(1.0);
+    }
+    let t = (elapsed.as_secs_f32() / fade.duration.as_secs_f32()).clamp(0.0, 1.0);
+    Some(t * t * (3.0 - 2.0 * t))
+}
+
+fn draw_media(
+    pixmap: &mut Pixmap,
+    media: &Media,
+    pos_x: f32,
+    pos_y: f32,
+    opacity: f32,
+) {
+    let Some(source) = current_source(media) else {
+        return;
+    };
+    if source.width() == 0 || source.height() == 0 || opacity <= 0.0 {
+        return;
+    }
+    let pw = pixmap.width() as f32;
+    let ph = pixmap.height() as f32;
+    let src_w = source.width() as f32;
+    let src_h = source.height() as f32;
+    let cover = (pw / src_w).max(ph / src_h);
+    let draw_w = src_w * cover;
+    let draw_h = src_h * cover;
+    let dx = (pw - draw_w) * pos_x.clamp(0.0, 1.0);
+    let dy = (ph - draw_h) * pos_y.clamp(0.0, 1.0);
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bilinear,
+        opacity: opacity.clamp(0.0, 1.0),
+        blend_mode: BlendMode::SourceOver,
+    };
+    let transform = Transform::from_row(cover, 0.0, 0.0, cover, dx, dy);
+    pixmap
+        .as_mut()
+        .draw_pixmap(0, 0, source.as_ref(), &paint, transform, None);
+}
+
 fn render_pixmap(
     media: Option<&Media>,
+    fade: Option<&Fade>,
     bg: BgColor,
     pos_x: f32,
     pos_y: f32,
@@ -777,28 +882,20 @@ fn render_pixmap(
     let ph = ((surface.height.max(1) as f32) * scale).round().max(1.0) as u32;
     let mut pixmap = Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
     pixmap.fill(bg.skia());
-    let Some(source) = media.and_then(current_source) else {
-        return pixmap;
-    };
-    if source.width() == 0 || source.height() == 0 {
+    if let Some(fade) = fade {
+        draw_media(&mut pixmap, &fade.outgoing, fade.old_pos_x, fade.old_pos_y, 1.0);
+        if let Some(alpha) = fade_alpha(fade) {
+            if let Some(media) = media {
+                if current_source(media).is_some() {
+                    draw_media(&mut pixmap, media, pos_x, pos_y, alpha);
+                }
+            }
+        }
         return pixmap;
     }
-    let src_w = source.width() as f32;
-    let src_h = source.height() as f32;
-    let cover = (pw as f32 / src_w).max(ph as f32 / src_h);
-    let draw_w = src_w * cover;
-    let draw_h = src_h * cover;
-    let dx = (pw as f32 - draw_w) * pos_x.clamp(0.0, 1.0);
-    let dy = (ph as f32 - draw_h) * pos_y.clamp(0.0, 1.0);
-    let paint = PixmapPaint {
-        quality: FilterQuality::Bilinear,
-        opacity: 1.0,
-        blend_mode: BlendMode::SourceOver,
-    };
-    let transform = Transform::from_row(cover, 0.0, 0.0, cover, dx, dy);
-    pixmap
-        .as_mut()
-        .draw_pixmap(0, 0, source.as_ref(), &paint, transform, None);
+    if let Some(media) = media {
+        draw_media(&mut pixmap, media, pos_x, pos_y, 1.0);
+    }
     pixmap
 }
 
@@ -861,16 +958,86 @@ fn load_media(path: &str) -> Result<LoadedMedia, String> {
             return load_animation(file_path, &ext);
         }
     }
-    let image = image::ImageReader::open(file_path)
-        .map_err(|err| err.to_string())?
-        .with_guessed_format()
-        .map_err(|err| err.to_string())?
-        .decode()
-        .map_err(|err| err.to_string())?
-        .to_rgba8();
+    let cache_path = decoded_cache_path(file_path);
+    if let Some(cache) = cache_path.as_ref() {
+        if let Some(pixmap) = read_cached_pixmap(cache) {
+            return Ok(LoadedMedia::Static(pixmap));
+        }
+    }
+    let bytes = fs::read(file_path).map_err(|err| err.to_string())?;
+    let image = crate::artwork::decode_rgba(&bytes, true).map_err(|err| err.to_string())?;
     let image = maybe_downscale(image);
     let pixmap = rgba_into_pixmap(image).ok_or_else(|| "invalid image".to_string())?;
+    if let Some(cache) = cache_path {
+        let width = pixmap.width();
+        let height = pixmap.height();
+        let data = pixmap.data().to_vec();
+        thread::spawn(move || write_cached_pixmap(&cache, width, height, &data));
+    }
     Ok(LoadedMedia::Static(pixmap))
+}
+
+fn decoded_cache_path(file_path: &Path) -> Option<PathBuf> {
+    let meta = fs::metadata(file_path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    let mut hasher = Sha256::new();
+    hasher.update(CACHE_VERSION.as_bytes());
+    hasher.update(file_path.to_string_lossy().as_bytes());
+    hasher.update(meta.len().to_le_bytes());
+    hasher.update(modified.to_le_bytes());
+    hasher.update(MAX_WIDTH.to_le_bytes());
+    hasher.update(MAX_HEIGHT.to_le_bytes());
+    let key = format!("{:x}", hasher.finalize());
+    Some(
+        crate::cache_dir()
+            .join("sharkshell")
+            .join("wallpaper-cache")
+            .join(format!("{}.rgba", key)),
+    )
+}
+
+fn read_cached_pixmap(path: &Path) -> Option<Pixmap> {
+    let data = fs::read(path).ok()?;
+    if data.len() < 16 || &data[..8] != CACHE_MAGIC {
+        return None;
+    }
+    let width = u32::from_le_bytes(data[8..12].try_into().ok()?);
+    let height = u32::from_le_bytes(data[12..16].try_into().ok()?);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let pixels_len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    if data.len() != pixels_len.checked_add(16)? {
+        return None;
+    }
+    let raw = data[16..].to_vec();
+    let size = IntSize::from_wh(width, height)?;
+    Pixmap::from_vec(raw, size)
+}
+
+fn write_cached_pixmap(path: &Path, width: u32, height: u32, data: &[u8]) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let seq = CACHE_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp-{}-{}", std::process::id(), seq));
+    let result = (|| -> std::io::Result<()> {
+        let mut file = File::create(&tmp)?;
+        file.write_all(CACHE_MAGIC)?;
+        file.write_all(&width.to_le_bytes())?;
+        file.write_all(&height.to_le_bytes())?;
+        file.write_all(data)?;
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
 }
 
 fn load_animation(path: &Path, ext: &str) -> Result<LoadedMedia, String> {
@@ -1272,6 +1439,19 @@ impl ProvidesRegistryState for App {
 delegate_dispatch2!(App);
 
 pub fn run() {
+    let (tx, rx) = channel::channel::<AppEvent>();
+    let settings = WallpaperSettings::load();
+    let initial_path = settings.path.clone();
+    let initial_generation = if initial_path.is_empty() {
+        0
+    } else {
+        let tx = tx.clone();
+        thread::spawn(move || {
+            let result = load_media(&initial_path);
+            let _ = tx.send(AppEvent::Loaded(1, result));
+        });
+        1
+    };
     let conn = match Connection::connect_to_env() {
         Ok(conn) => conn,
         Err(err) => {
@@ -1279,7 +1459,7 @@ pub fn run() {
             return;
         }
     };
-    let (globals, mut event_queue) = match registry_queue_init::<App>(&conn) {
+    let (globals, event_queue) = match registry_queue_init::<App>(&conn) {
         Ok(parts) => parts,
         Err(err) => {
             eprintln!("sharkshelld: wallpaper registry init failed: {}", err);
@@ -1319,7 +1499,6 @@ pub fn run() {
         }
     };
     let handle = event_loop.handle();
-    let (tx, rx) = channel::channel::<AppEvent>();
 
     let mut app = App::new(
         registry_state,
@@ -1327,8 +1506,10 @@ pub fn run() {
         compositor_state,
         layer_shell,
         shm,
+        settings,
         tx.clone(),
     );
+    app.load_generation = initial_generation;
 
     handle
         .insert_source(rx, |event, _, app: &mut App| {
@@ -1343,7 +1524,7 @@ pub fn run() {
         thread::spawn(move || daemon_thread(tx));
     }
 
-    let timer = Timer::from_duration(Duration::from_millis(100));
+    let timer = Timer::from_duration(Duration::from_millis(16));
     handle
         .insert_source(timer, |_, _, app: &mut App| {
             let delay = app.tick();
@@ -1351,9 +1532,7 @@ pub fn run() {
         })
         .expect("wallpaper timer source");
 
-    let _ = event_queue.roundtrip(&mut app);
     app.sync_outputs(&qh);
-    app.request_load();
     WaylandSource::new(conn, event_queue)
         .insert(handle)
         .expect("wallpaper wayland source");

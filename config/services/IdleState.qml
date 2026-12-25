@@ -1,10 +1,10 @@
 pragma Singleton
 import QtQuick
+import Quickshell
 import Quickshell.Io
-import Quickshell.Wayland
 import qs.services
 
-Item {
+Scope {
   id: root
 
   property bool enabled: true
@@ -12,11 +12,11 @@ Item {
   property int screenOffDelay: 300
   property int lockedScreenOffDelay: 60
   property int suspendTimeout: 900
-  readonly property int lockDef: 300
-  readonly property int screenOffDef: 300
-  readonly property int lockedScreenOffDef: 60
-  readonly property int suspendDef: 900
-  readonly property real dimRatio: 0.3
+  property int lockDef: 300
+  property int screenOffDef: 300
+  property int lockedScreenOffDef: 60
+  property int suspendDef: 900
+  property real dimRatio: 0.3
 
   property bool dimmed: false
   property bool screenIsOff: false
@@ -24,7 +24,7 @@ Item {
   readonly property bool wakeGuard: root.screenIsOff || root.wakeHeld
   property bool gameMode: false
   property bool fullscreenActive: false
-  readonly property bool gaming: gameMode || fullscreenActive
+  readonly property bool gaming: root.gameMode || root.fullscreenActive
   property bool stayAwake: false
 
   property bool _syncing: false
@@ -60,13 +60,12 @@ Item {
 
   function wake() {
     root.wakeHeld = true
-    wakeTimer.restart()
-    Daemon.send({ op: "idle.activity" })
+    Daemon.send({ op: "idle.wake" })
   }
 
   function wakeRelease() {
     root.wakeHeld = false
-    wakeTimer.stop()
+    Daemon.send({ op: "idle.wakeRelease" })
   }
 
   function _sendState() {
@@ -93,14 +92,6 @@ Item {
     function setSuspend(v: real): void { root.setSuspendTimeout(v) }
   }
 
-  IdleMonitor {
-    id: nativeIdle
-    enabled: root.enabled
-    timeout: 1
-    respectInhibitors: true
-    onIsIdleChanged: Daemon.send({ op: "idle.state", idle: isIdle })
-  }
-
   Connections {
     target: LockState
     function onLockedChanged() {
@@ -124,8 +115,20 @@ Item {
         root.lockedScreenOffDelay = msg.locked_screen_off_delay
       if (msg.suspend_timeout !== undefined)
         root.suspendTimeout = msg.suspend_timeout
+      if (msg.lock_def !== undefined)
+        root.lockDef = msg.lock_def
+      if (msg.screen_off_def !== undefined)
+        root.screenOffDef = msg.screen_off_def
+      if (msg.locked_screen_off_def !== undefined)
+        root.lockedScreenOffDef = msg.locked_screen_off_def
+      if (msg.suspend_def !== undefined)
+        root.suspendDef = msg.suspend_def
+      if (msg.dim_ratio !== undefined)
+        root.dimRatio = Number(msg.dim_ratio)
       if (msg.stay_awake !== undefined && root.stayAwake !== !!msg.stay_awake)
         root.stayAwake = !!msg.stay_awake
+      if (msg.wake_held !== undefined && root.wakeHeld !== !!msg.wake_held)
+        root.wakeHeld = !!msg.wake_held
       root.dimmed = !!msg.dimmed
       root.screenIsOff = !!msg.screen_is_off
       root.gameMode = !!msg.game_mode
@@ -138,15 +141,5 @@ Item {
     }
   }
 
-  Timer {
-    id: wakeTimer
-    interval: 2000
-    repeat: false
-    onTriggered: root.wakeHeld = false
-  }
-
-  Component.onCompleted: {
-    root._sendState()
-    Daemon.send({ op: "idle.state", idle: nativeIdle.isIdle })
-  }
+  Component.onCompleted: root._sendState()
 }

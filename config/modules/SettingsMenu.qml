@@ -7,7 +7,6 @@ import Quickshell.Io
 import Quickshell.Widgets
 import Quickshell.Services.Pipewire
 import qs.components
-import qs.daemons
 import qs.services
 import qs.utils
 
@@ -1071,10 +1070,10 @@ Item {
                         SliderRow {
                           icon: "lock"
                           label: "Lock"
-                          value: IdleManager.lockTimeout / 1800
-                          text: root.fmtDur(IdleManager.lockTimeout)
-                          onUserSet: v => IdleManager.setLockTimeout(v * 1800)
-                          onReset: IdleManager.setLockTimeout(IdleManager.lockDef)
+                          value: IdleState.lockTimeout / 1800
+                          text: root.fmtDur(IdleState.lockTimeout)
+                          onUserSet: v => IdleState.setLockTimeout(v * 1800)
+                          onReset: IdleState.setLockTimeout(IdleState.lockDef)
                         }
 
                         Divider {}
@@ -1082,10 +1081,10 @@ Item {
                         SliderRow {
                           icon: "device-desktop"
                           label: "Locked"
-                          value: IdleManager.lockedScreenOffDelay / 1800
-                          text: root.fmtDur(IdleManager.lockedScreenOffDelay)
-                          onUserSet: v => IdleManager.setLockedScreenOffDelay(v * 1800)
-                          onReset: IdleManager.setLockedScreenOffDelay(IdleManager.lockedScreenOffDef)
+                          value: IdleState.lockedScreenOffDelay / 1800
+                          text: root.fmtDur(IdleState.lockedScreenOffDelay)
+                          onUserSet: v => IdleState.setLockedScreenOffDelay(v * 1800)
+                          onReset: IdleState.setLockedScreenOffDelay(IdleState.lockedScreenOffDef)
                         }
 
                         Divider {}
@@ -1093,10 +1092,10 @@ Item {
                         SliderRow {
                           icon: "device-desktop"
                           label: "Monitor"
-                          value: IdleManager.screenOffDelay / 1800
-                          text: root.fmtDur(IdleManager.screenOffDelay)
-                          onUserSet: v => IdleManager.setScreenOffDelay(v * 1800)
-                          onReset: IdleManager.setScreenOffDelay(IdleManager.screenOffDef)
+                          value: IdleState.screenOffDelay / 1800
+                          text: root.fmtDur(IdleState.screenOffDelay)
+                          onUserSet: v => IdleState.setScreenOffDelay(v * 1800)
+                          onReset: IdleState.setScreenOffDelay(IdleState.screenOffDef)
                         }
 
                         Divider {}
@@ -1104,10 +1103,10 @@ Item {
                         SliderRow {
                           icon: "suspend"
                           label: "Sleep"
-                          value: IdleManager.suspendTimeout / 3600
-                          text: root.fmtDur(IdleManager.suspendTimeout)
-                          onUserSet: v => IdleManager.setSuspendTimeout(v * 3600)
-                          onReset: IdleManager.setSuspendTimeout(IdleManager.suspendDef)
+                          value: IdleState.suspendTimeout / 3600
+                          text: root.fmtDur(IdleState.suspendTimeout)
+                          onUserSet: v => IdleState.setSuspendTimeout(v * 3600)
+                          onReset: IdleState.setSuspendTimeout(IdleState.suspendDef)
                         }
                       }
                     }

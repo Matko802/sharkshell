@@ -4,7 +4,6 @@ import Quickshell
 import Quickshell.Io
 import QtQuick.Layouts
 import Quickshell.Bluetooth
-import qs.daemons
 import qs.services
 import qs.utils
 
@@ -189,7 +188,7 @@ Rectangle {
     if (id === "visualizer")
       return "equalizer"
     if (id === "stayAwake")
-      return IdleManager.stayAwake ? "coffee" : "coffee-off"
+      return IdleState.stayAwake ? "coffee" : "coffee-off"
     return "settings"
   }
 
@@ -213,7 +212,7 @@ Rectangle {
     if (id === "visualizer")
       return VisualizerState.topbar
     if (id === "stayAwake")
-      return IdleManager.stayAwake
+      return IdleState.stayAwake
     return false
   }
 
@@ -251,7 +250,7 @@ Rectangle {
     else if (id === "visualizer")
       VisualizerState.toggleTopbar()
     else if (id === "stayAwake")
-      IdleManager.stayAwake = !IdleManager.stayAwake
+      IdleState.stayAwake = !IdleState.stayAwake
   }
 
   function tileSlotCol(slot) {

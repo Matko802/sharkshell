@@ -7,7 +7,6 @@ import Quickshell.Io
 import Quickshell.Widgets
 import Quickshell.Services.Mpris
 import qs.components
-import qs.daemons
 import qs.services
 import qs.utils
 
@@ -1521,9 +1520,9 @@ Item {
         type: IconButton.Tonal
         radiusMorph: false
         radius: M3.shapeFull
-        icon: IdleManager.stayAwake ? "coffee" : "coffee-off"
+        icon: IdleState.stayAwake ? "coffee" : "coffee-off"
         iconSize: 18
-        onClicked: IdleManager.stayAwake = !IdleManager.stayAwake
+        onClicked: IdleState.stayAwake = !IdleState.stayAwake
       }
       IconBtn {
         width: Pixel.snap(34, root.dpr)
