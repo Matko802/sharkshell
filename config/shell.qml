@@ -491,9 +491,9 @@ ShellRoot {
     }
 
     Connections {
-      target: Audio
-      function onVolChanged() { osd.trigger() }
-      function onMutedChanged() { osd.trigger() }
+      target: Daemon
+      function onAudioVolChanged() { osd.trigger() }
+      function onAudioMutedChanged() { osd.trigger() }
     }
 
     Loader {

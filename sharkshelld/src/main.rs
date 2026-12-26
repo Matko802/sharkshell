@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 mod apps;
 mod artwork;
 mod audio;
+mod audio_watch;
 mod avatar;
 mod brightness;
 mod bar;

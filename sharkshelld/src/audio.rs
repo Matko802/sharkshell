@@ -322,11 +322,29 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
 
 pub fn run(ctx: Ctx) {
     let _ = settings::load();
+    let (signal_rx, _watcher_alive) = crate::audio_watch::spawn_volume_watch();
     loop {
+        let mut signaled = false;
+        match signal_rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(()) => {
+                while signal_rx.try_recv().is_ok() {}
+                signaled = true;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                thread::sleep(Duration::from_millis(80));
+            }
+        }
+        if signaled {
+            thread::sleep(Duration::from_millis(25));
+            while signal_rx.try_recv().is_ok() {}
+        }
         {
             let mut runtime = lock_state();
+            if signaled {
+                runtime.state.last_volumes = Instant::now() - Duration::from_millis(700);
+            }
             refresh(&ctx, &mut runtime, false);
         }
-        thread::sleep(Duration::from_millis(250));
     }
 }

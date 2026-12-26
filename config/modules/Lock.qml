@@ -393,15 +393,15 @@ Scope {
           anchors.bottom: parent.bottom
 
           Connections {
-            target: Audio
-            function onVolChanged() {
+            target: Daemon
+            function onAudioVolChanged() {
               if (Daemon.locked && surf.contentShown) {
                 lockVolume.show()
                 if (Daemon.controlSliderDrags === 0)
                   Daemon.playVolumeSound()
               }
             }
-            function onMutedChanged() {
+            function onAudioMutedChanged() {
               if (Daemon.locked && surf.contentShown) {
                 lockVolume.show()
                 if (Daemon.controlSliderDrags === 0)

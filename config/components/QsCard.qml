@@ -530,8 +530,8 @@ Rectangle {
   }
 
   Connections {
-    target: Audio
-    function onStreamsChanged() {
+    target: Daemon
+    function onAudioStreamsChanged() {
       if (Daemon.audioStreams.length === 0)
         card.volumeExpanded = false
     }
