@@ -5,7 +5,7 @@ use glow::HasContext;
 use khronos_egl as egl;
 use tiny_skia::Pixmap;
 
-use super::prepare::{prepare, vertex_bytes, Vertex};
+use super::prepare::{vertex_bytes, PreparedScene, Vertex};
 use super::scene::Scene;
 
 const VERTEX_STRIDE: i32 = std::mem::size_of::<Vertex>() as i32;
@@ -27,6 +27,7 @@ pub struct Renderer {
     uniform: Option<glow::UniformLocation>,
     device_name: String,
     max_tex: u32,
+    prepared: PreparedScene,
 }
 
 impl Renderer {
@@ -185,6 +186,7 @@ impl Renderer {
             uniform,
             device_name,
             max_tex,
+            prepared: PreparedScene::default(),
         })
     }
 
@@ -193,12 +195,26 @@ impl Renderer {
     }
 
     pub fn render(&mut self, scene: &Scene, pixmap: &mut Pixmap) -> Result<(), String> {
-        let prepared = prepare(scene, pixmap, self.max_tex)?;
         let width = pixmap.width();
         let height = pixmap.height();
         if width == 0 || height == 0 {
             return Err("zero target".to_string());
         }
+        let mut prepared = std::mem::take(&mut self.prepared);
+        let result = prepared
+            .prepare(scene, pixmap, self.max_tex)
+            .and_then(|_| self.render_prepared(&prepared, pixmap, width, height));
+        self.prepared = prepared;
+        result
+    }
+
+    fn render_prepared(
+        &mut self,
+        prepared: &PreparedScene,
+        pixmap: &mut Pixmap,
+        width: u32,
+        height: u32,
+    ) -> Result<(), String> {
         unsafe {
             self.ensure_target(width, height)?;
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));

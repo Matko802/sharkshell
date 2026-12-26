@@ -5,7 +5,7 @@ use std::slice;
 use ash::vk;
 use tiny_skia::Pixmap;
 
-use super::prepare::{prepare, vertex_bytes, Vertex};
+use super::prepare::{vertex_bytes, PreparedScene, Vertex};
 use super::scene::Scene;
 
 const TARGET_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
@@ -83,6 +83,7 @@ pub struct Renderer {
     vertex_buffer: Option<HostBuffer>,
     target: Option<Target>,
     readback: Option<HostBuffer>,
+    prepared: PreparedScene,
 }
 
 impl Context {
@@ -686,6 +687,7 @@ impl Renderer {
                 vertex_buffer: None,
                 target: None,
                 readback: None,
+                prepared: PreparedScene::default(),
             })
         }
     }
@@ -695,12 +697,26 @@ impl Renderer {
     }
 
     pub fn render(&mut self, scene: &Scene, pixmap: &mut Pixmap) -> Result<(), String> {
-        let prepared = prepare(scene, pixmap, self.ctx.max_tex)?;
         let width = pixmap.width();
         let height = pixmap.height();
         if width == 0 || height == 0 {
             return Err("zero target".to_string());
         }
+        let mut prepared = std::mem::take(&mut self.prepared);
+        let result = prepared
+            .prepare(scene, pixmap, self.ctx.max_tex)
+            .and_then(|_| self.render_prepared(&prepared, pixmap, width, height));
+        self.prepared = prepared;
+        result
+    }
+
+    fn render_prepared(
+        &mut self,
+        prepared: &PreparedScene,
+        pixmap: &mut Pixmap,
+        width: u32,
+        height: u32,
+    ) -> Result<(), String> {
         unsafe {
             self.ensure_atlas(prepared.atlas_w, prepared.atlas_h)?;
             self.ensure_atlas_stage(&prepared.atlas_data)?;

@@ -1,6 +1,8 @@
+use std::rc::Rc;
+
 use tiny_skia::{
     FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, PathBuilder, Pixmap, PixmapMut,
-    PixmapPaint, PixmapRef, Rect, Stroke, Transform,
+    PixmapPaint, Rect, Stroke, Transform,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +68,7 @@ pub enum Command {
         y: i32,
         w: u32,
         h: u32,
-        data: Vec<u8>,
+        data: Rc<[u8]>,
         color: [u8; 4],
     },
     Pixmap {
@@ -74,9 +76,7 @@ pub enum Command {
         y: f32,
         w: f32,
         h: f32,
-        src_w: u32,
-        src_h: u32,
-        data: Vec<u8>,
+        pixmap: Rc<Pixmap>,
         opacity: f32,
         filter: Filter,
     },
@@ -422,25 +422,23 @@ impl Scene {
                     data,
                     color,
                 } => {
-                    Self::blend_glyph(pixmap, (*w, *h), data, *x, *y, *color, clip_rect);
+                    Self::blend_glyph(pixmap, (*w, *h), &data[..], *x, *y, *color, clip_rect);
                 }
                 Command::Pixmap {
                     x,
                     y,
                     w,
                     h,
-                    src_w,
-                    src_h,
-                    data,
+                    pixmap: source,
                     opacity,
                     filter,
                 } => {
-                    if *opacity <= 0.0 || *w <= 0.0 || *h <= 0.0 || *src_w == 0 || *src_h == 0 {
+                    let source: &Pixmap = source;
+                    let src_w = source.width();
+                    let src_h = source.height();
+                    if *opacity <= 0.0 || *w <= 0.0 || *h <= 0.0 || src_w == 0 || src_h == 0 {
                         continue;
                     }
-                    let Some(source) = PixmapRef::from_bytes(data, *src_w, *src_h) else {
-                        continue;
-                    };
                     let (w0, h0) = (pixmap.width(), pixmap.height());
                     let Some(mut canvas) = PixmapMut::from_bytes(pixmap.data_mut(), w0, h0) else {
                         continue;
@@ -453,12 +451,12 @@ impl Scene {
                         opacity: opacity.clamp(0.0, 1.0),
                         ..Default::default()
                     };
-                    let sx = *w / *src_w as f32;
-                    let sy = *h / *src_h as f32;
+                    let sx = *w / src_w as f32;
+                    let sy = *h / src_h as f32;
                     canvas.draw_pixmap(
                         0,
                         0,
-                        source,
+                        source.as_ref(),
                         &paint,
                         Transform::from_row(sx, 0.0, 0.0, sy, *x, *y),
                         clip_mask,

@@ -31,6 +31,379 @@ pub struct PreparedScene {
     pub atlas_w: u32,
     pub atlas_h: u32,
     pub atlas_data: Vec<u8>,
+    entries: Vec<Entry>,
+    command_entries: Vec<Option<usize>>,
+    placements: Vec<Placement>,
+    order: Vec<usize>,
+}
+
+impl Default for PreparedScene {
+    fn default() -> Self {
+        PreparedScene {
+            vertices: Vec::new(),
+            atlas_w: 1,
+            atlas_h: 1,
+            atlas_data: Vec::new(),
+            entries: Vec::new(),
+            command_entries: Vec::new(),
+            placements: Vec::new(),
+            order: Vec::new(),
+        }
+    }
+}
+
+impl PreparedScene {
+    pub fn prepare(
+        &mut self,
+        scene: &Scene,
+        target: &Pixmap,
+        max_tex: u32,
+    ) -> Result<(), String> {
+        let target_w = target.width();
+        let target_h = target.height();
+        if target_w == 0 || target_h == 0 {
+            return Err("zero target".to_string());
+        }
+        self.entries.clear();
+        self.command_entries.clear();
+        self.command_entries.resize(scene.commands.len(), None);
+        for (idx, command) in scene.commands.iter().enumerate() {
+            let (w, h, kind, data) = match command {
+                Command::Glyph { w, h, data, .. } => (*w, *h, EntryKind::Alpha, &data[..]),
+                Command::Pixmap { pixmap, .. } => {
+                    (pixmap.width(), pixmap.height(), EntryKind::Rgba, pixmap.data())
+                }
+                _ => continue,
+            };
+            if w == 0 || h == 0 {
+                continue;
+            }
+            let required = if matches!(kind, EntryKind::Alpha) {
+                (w as u64) * (h as u64)
+            } else {
+                (w as u64) * (h as u64) * 4
+            };
+            if (data.len() as u64) < required {
+                continue;
+            }
+            let entry_idx = self.entries.len();
+            self.entries.push(Entry {
+                command: idx,
+                w,
+                h,
+                kind,
+            });
+            self.command_entries[idx] = Some(entry_idx);
+        }
+        self.rebuild_atlas(scene, max_tex)?;
+        let aw = self.atlas_w as f32;
+        let ah = self.atlas_h as f32;
+        let tw = target_w as f32;
+        let th = target_h as f32;
+        self.vertices.clear();
+        let mut clip_rect: Option<[f32; 4]> = None;
+        for (idx, command) in scene.commands.iter().enumerate() {
+            match command {
+                Command::ClipPush { x, y, w, h } => {
+                    clip_rect = Some([*x, *y, *x + *w, *y + *h]);
+                }
+                Command::ClipPop => {
+                    clip_rect = None;
+                }
+                Command::Rect { x, y, w, h, color } => {
+                    push_quad(
+                        &mut self.vertices,
+                        x - 1.5,
+                        y - 1.5,
+                        x + w + 1.5,
+                        y + h + 1.5,
+                        tw,
+                        th,
+                        [*x, *y, *w, *h],
+                        [0.0, 0.0, 0.0, 0.0],
+                        [0.0; 4],
+                        [0.0; 4],
+                        *color,
+                        [0.0; 4],
+                        clip_rect,
+                    );
+                }
+                Command::RRect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    radius,
+                    color,
+                } => {
+                    push_quad(
+                        &mut self.vertices,
+                        x - 1.5,
+                        y - 1.5,
+                        x + w + 1.5,
+                        y + h + 1.5,
+                        tw,
+                        th,
+                        [*x, *y, *w, *h],
+                        [1.0, *radius, 0.0, 0.0],
+                        [0.0; 4],
+                        [0.0; 4],
+                        *color,
+                        [0.0; 4],
+                        clip_rect,
+                    );
+                }
+                Command::RRectStroke {
+                    x,
+                    y,
+                    w,
+                    h,
+                    radius,
+                    width,
+                    color,
+                } => {
+                    if *width >= *w || *width >= *h || color[3] == 0 {
+                        continue;
+                    }
+                    let m = width * 0.5 + 1.5;
+                    push_quad(
+                        &mut self.vertices,
+                        x - m,
+                        y - m,
+                        x + w + m,
+                        y + h + m,
+                        tw,
+                        th,
+                        [*x, *y, *w, *h],
+                        [2.0, *radius, *width, 0.0],
+                        [0.0; 4],
+                        [0.0; 4],
+                        *color,
+                        [0.0; 4],
+                        clip_rect,
+                    );
+                }
+                Command::CircleClip {
+                    clip_x,
+                    clip_y,
+                    clip_w,
+                    clip_h,
+                    clip_radius,
+                    cx,
+                    cy,
+                    radius,
+                    color,
+                } => {
+                    let bx0 = clip_x.max(cx - radius) - 1.5;
+                    let by0 = clip_y.max(cy - radius) - 1.5;
+                    let bx1 = (clip_x + clip_w).min(cx + radius) + 1.5;
+                    let by1 = (clip_y + clip_h).min(cy + radius) + 1.5;
+                    push_quad(
+                        &mut self.vertices,
+                        bx0,
+                        by0,
+                        bx1,
+                        by1,
+                        tw,
+                        th,
+                        [*clip_x, *clip_y, *clip_w, *clip_h],
+                        [3.0, *clip_radius, 0.0, 0.0],
+                        [0.0; 4],
+                        [*cx, *cy, *radius, 0.0],
+                        *color,
+                        [0.0; 4],
+                        clip_rect,
+                    );
+                }
+                Command::Segment {
+                    ax,
+                    ay,
+                    bx,
+                    by,
+                    width,
+                    color,
+                } => {
+                    let m = width * 0.5 + 1.5;
+                    let x0 = ax.min(*bx) - m;
+                    let y0 = ay.min(*by) - m;
+                    let x1 = ax.max(*bx) + m;
+                    let y1 = ay.max(*by) + m;
+                    push_quad(
+                        &mut self.vertices,
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        tw,
+                        th,
+                        [0.0; 4],
+                        [7.0, width * 0.5, 0.0, 0.0],
+                        [*ax, *ay, *bx, *by],
+                        [0.0; 4],
+                        *color,
+                        [0.0; 4],
+                        clip_rect,
+                    );
+                }
+                Command::Glyph {
+                    x,
+                    y,
+                    w,
+                    h,
+                    color,
+                    ..
+                } => {
+                    let Some(entry_idx) = self.command_entries[idx] else {
+                        continue;
+                    };
+                    let p = self.placements[entry_idx];
+                    let uv = [
+                        p.x as f32 / aw,
+                        p.y as f32 / ah,
+                        (p.x + p.w) as f32 / aw,
+                        (p.y + p.h) as f32 / ah,
+                    ];
+                    push_quad(
+                        &mut self.vertices,
+                        *x as f32,
+                        *y as f32,
+                        (*x + *w as i32) as f32,
+                        (*y + *h as i32) as f32,
+                        tw,
+                        th,
+                        [*x as f32, *y as f32, *w as f32, *h as f32],
+                        [4.0, 0.0, 0.0, 0.0],
+                        [0.0; 4],
+                        [0.0; 4],
+                        *color,
+                        uv,
+                        clip_rect,
+                    );
+                }
+                Command::Pixmap {
+                    x,
+                    y,
+                    w,
+                    h,
+                    opacity,
+                    filter,
+                    ..
+                } => {
+                    let Some(entry_idx) = self.command_entries[idx] else {
+                        continue;
+                    };
+                    let p = self.placements[entry_idx];
+                    let uv = [
+                        p.x as f32 / aw,
+                        p.y as f32 / ah,
+                        (p.x + p.w) as f32 / aw,
+                        (p.y + p.h) as f32 / ah,
+                    ];
+                    let kind = match filter {
+                        Filter::Nearest => 5.0,
+                        Filter::Bilinear => 6.0,
+                    };
+                    let a = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    push_quad(
+                        &mut self.vertices,
+                        *x,
+                        *y,
+                        x + w,
+                        y + h,
+                        tw,
+                        th,
+                        [*x, *y, *w, *h],
+                        [kind, 0.0, 0.0, 0.0],
+                        [0.0; 4],
+                        [0.0; 4],
+                        [255, 255, 255, a],
+                        uv,
+                        clip_rect,
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn rebuild_atlas(&mut self, scene: &Scene, max_tex: u32) -> Result<(), String> {
+        if self.entries.is_empty() {
+            self.atlas_w = 1;
+            self.atlas_h = 1;
+            self.atlas_data.clear();
+            self.atlas_data.resize(4, 0);
+            self.placements.clear();
+            return Ok(());
+        }
+        let mut max_w = 256u32;
+        for entry in &self.entries {
+            max_w = max_w.max(entry.w.saturating_add(2));
+        }
+        let width = next_pow2(max_w);
+        if width > max_tex {
+            return Err(format!("atlas width {} exceeds {}", width, max_tex));
+        }
+        self.order.clear();
+        self.order.extend(0..self.entries.len());
+        {
+            let entries = &self.entries;
+            self.order.sort_by_key(|&idx| Reverse(entries[idx].h));
+        }
+        self.placements.clear();
+        self.placements.resize(self.entries.len(), Placement::default());
+        let mut x = 1u32;
+        let mut y = 1u32;
+        let mut row_h = 0u32;
+        for order_idx in 0..self.order.len() {
+            let idx = self.order[order_idx];
+            let entry = self.entries[idx];
+            if x + entry.w + 1 > width {
+                x = 1;
+                y = y.saturating_add(row_h).saturating_add(2);
+                row_h = 0;
+            }
+            if x + entry.w + 1 > width {
+                return Err("atlas entry too wide".to_string());
+            }
+            self.placements[idx] = Placement {
+                x,
+                y,
+                w: entry.w,
+                h: entry.h,
+            };
+            x += entry.w + 2;
+            row_h = row_h.max(entry.h);
+        }
+        let used_h = y.saturating_add(row_h).saturating_add(2);
+        let height = next_pow2(used_h);
+        if height > max_tex {
+            return Err(format!("atlas height {} exceeds {}", height, max_tex));
+        }
+        let atlas_pixels = width as u64 * height as u64;
+        if atlas_pixels > 64_000_000 {
+            return Err("atlas too large".to_string());
+        }
+        let atlas_len = atlas_pixels as usize * 4;
+        self.atlas_data.clear();
+        self.atlas_data.resize(atlas_len, 0);
+        for idx in 0..self.entries.len() {
+            let entry = self.entries[idx];
+            let p = self.placements[idx];
+            let data = match &scene.commands[entry.command] {
+                Command::Glyph { data, .. } => &data[..],
+                Command::Pixmap { pixmap, .. } => pixmap.data(),
+                _ => continue,
+            };
+            match entry.kind {
+                EntryKind::Rgba => blit_rgba(&mut self.atlas_data, width, p, data),
+                EntryKind::Alpha => blit_alpha(&mut self.atlas_data, width, p, data),
+            }
+        }
+        self.atlas_w = width;
+        self.atlas_h = height;
+        Ok(())
+    }
+
 }
 
 #[derive(Clone, Copy, Default)]
@@ -47,11 +420,12 @@ enum EntryKind {
     Alpha,
 }
 
-struct Entry<'a> {
+#[derive(Clone, Copy)]
+struct Entry {
+    command: usize,
     w: u32,
     h: u32,
     kind: EntryKind,
-    data: &'a [u8],
 }
 
 fn next_pow2(mut value: u32) -> u32 {
@@ -212,336 +586,3 @@ fn push_quad(
     }
 }
 
-pub fn prepare(scene: &Scene, target: &Pixmap, max_tex: u32) -> Result<PreparedScene, String> {
-    let target_w = target.width();
-    let target_h = target.height();
-    if target_w == 0 || target_h == 0 {
-        return Err("zero target".to_string());
-    }
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut command_entries: Vec<Option<usize>> = vec![None; scene.commands.len()];
-    for (idx, command) in scene.commands.iter().enumerate() {
-        match command {
-            Command::Glyph { w, h, data, .. } => {
-                if *w == 0 || *h == 0 || data.len() < (*w * *h) as usize {
-                    continue;
-                }
-                let entry_idx = entries.len();
-                entries.push(Entry {
-                    w: *w,
-                    h: *h,
-                    kind: EntryKind::Alpha,
-                    data,
-                });
-                command_entries[idx] = Some(entry_idx);
-            }
-            Command::Pixmap {
-                src_w,
-                src_h,
-                data,
-                ..
-            } => {
-                if *src_w == 0 || *src_h == 0 || data.len() < (*src_w * *src_h * 4) as usize {
-                    continue;
-                }
-                let entry_idx = entries.len();
-                entries.push(Entry {
-                    w: *src_w,
-                    h: *src_h,
-                    kind: EntryKind::Rgba,
-                    data,
-                });
-                command_entries[idx] = Some(entry_idx);
-            }
-            _ => {}
-        }
-    }
-    let mut placements = vec![Placement::default(); entries.len()];
-    let (width, height, atlas_data) = if entries.is_empty() {
-        (1u32, 1u32, vec![0u8; 4])
-    } else {
-        let mut max_w = 256u32;
-        for entry in &entries {
-            max_w = max_w.max(entry.w.saturating_add(2));
-        }
-        let width = next_pow2(max_w);
-        if width > max_tex {
-            return Err(format!("atlas width {} exceeds {}", width, max_tex));
-        }
-        let mut order: Vec<usize> = (0..entries.len()).collect();
-        order.sort_by_key(|&idx| Reverse(entries[idx].h));
-        let mut x = 1u32;
-        let mut y = 1u32;
-        let mut row_h = 0u32;
-        for idx in order {
-            let entry = &entries[idx];
-            if x + entry.w + 1 > width {
-                x = 1;
-                y = y.saturating_add(row_h).saturating_add(2);
-                row_h = 0;
-            }
-            if x + entry.w + 1 > width {
-                return Err("atlas entry too wide".to_string());
-            }
-            placements[idx] = Placement {
-                x,
-                y,
-                w: entry.w,
-                h: entry.h,
-            };
-            x += entry.w + 2;
-            row_h = row_h.max(entry.h);
-        }
-        let used_h = y.saturating_add(row_h).saturating_add(2);
-        let height = next_pow2(used_h);
-        if height > max_tex {
-            return Err(format!("atlas height {} exceeds {}", height, max_tex));
-        }
-        let atlas_pixels = width as u64 * height as u64;
-        if atlas_pixels > 64_000_000 {
-            return Err("atlas too large".to_string());
-        }
-        let mut atlas_data = vec![0u8; atlas_pixels as usize * 4];
-        for (idx, entry) in entries.iter().enumerate() {
-            let p = placements[idx];
-            match entry.kind {
-                EntryKind::Rgba => blit_rgba(&mut atlas_data, width, p, entry.data),
-                EntryKind::Alpha => blit_alpha(&mut atlas_data, width, p, entry.data),
-            }
-        }
-        (width, height, atlas_data)
-    };
-    let aw = width as f32;
-    let ah = height as f32;
-    let tw = target_w as f32;
-    let th = target_h as f32;
-    let mut vertices = Vec::with_capacity(scene.commands.len() * 6);
-    let mut clip_rect: Option<[f32; 4]> = None;
-    for (idx, command) in scene.commands.iter().enumerate() {
-        match command {
-            Command::ClipPush { x, y, w, h } => {
-                clip_rect = Some([*x, *y, *x + *w, *y + *h]);
-            }
-            Command::ClipPop => {
-                clip_rect = None;
-            }
-            Command::Rect { x, y, w, h, color } => {
-                push_quad(
-                    &mut vertices,
-                    x - 1.5,
-                    y - 1.5,
-                    x + w + 1.5,
-                    y + h + 1.5,
-                    tw,
-                    th,
-                    [*x, *y, *w, *h],
-                    [0.0, 0.0, 0.0, 0.0],
-                    [0.0; 4],
-                    [0.0; 4],
-                    *color,
-                    [0.0; 4],
-                    clip_rect,
-                );
-            }
-            Command::RRect {
-                x,
-                y,
-                w,
-                h,
-                radius,
-                color,
-            } => {
-                push_quad(
-                    &mut vertices,
-                    x - 1.5,
-                    y - 1.5,
-                    x + w + 1.5,
-                    y + h + 1.5,
-                    tw,
-                    th,
-                    [*x, *y, *w, *h],
-                    [1.0, *radius, 0.0, 0.0],
-                    [0.0; 4],
-                    [0.0; 4],
-                    *color,
-                    [0.0; 4],
-                    clip_rect,
-                );
-            }
-            Command::RRectStroke {
-                x,
-                y,
-                w,
-                h,
-                radius,
-                width,
-                color,
-            } => {
-                if *width >= *w || *width >= *h || color[3] == 0 {
-                    continue;
-                }
-                let m = width * 0.5 + 1.5;
-                push_quad(
-                    &mut vertices,
-                    x - m,
-                    y - m,
-                    x + w + m,
-                    y + h + m,
-                    tw,
-                    th,
-                    [*x, *y, *w, *h],
-                    [2.0, *radius, *width, 0.0],
-                    [0.0; 4],
-                    [0.0; 4],
-                    *color,
-                    [0.0; 4],
-                    clip_rect,
-                );
-            }
-            Command::CircleClip {
-                clip_x,
-                clip_y,
-                clip_w,
-                clip_h,
-                clip_radius,
-                cx,
-                cy,
-                radius,
-                color,
-            } => {
-                let bx0 = clip_x.max(cx - radius) - 1.5;
-                let by0 = clip_y.max(cy - radius) - 1.5;
-                let bx1 = (clip_x + clip_w).min(cx + radius) + 1.5;
-                let by1 = (clip_y + clip_h).min(cy + radius) + 1.5;
-                push_quad(
-                    &mut vertices,
-                    bx0,
-                    by0,
-                    bx1,
-                    by1,
-                    tw,
-                    th,
-                    [*clip_x, *clip_y, *clip_w, *clip_h],
-                    [3.0, *clip_radius, 0.0, 0.0],
-                    [0.0; 4],
-                    [*cx, *cy, *radius, 0.0],
-                    *color,
-                    [0.0; 4],
-                    clip_rect,
-                );
-            }
-            Command::Segment {
-                ax,
-                ay,
-                bx,
-                by,
-                width,
-                color,
-            } => {
-                let m = width * 0.5 + 1.5;
-                let x0 = ax.min(*bx) - m;
-                let y0 = ay.min(*by) - m;
-                let x1 = ax.max(*bx) + m;
-                let y1 = ay.max(*by) + m;
-                push_quad(
-                    &mut vertices,
-                    x0,
-                    y0,
-                    x1,
-                    y1,
-                    tw,
-                    th,
-                    [0.0; 4],
-                    [7.0, width * 0.5, 0.0, 0.0],
-                    [*ax, *ay, *bx, *by],
-                    [0.0; 4],
-                    *color,
-                    [0.0; 4],
-                    clip_rect,
-                );
-            }
-            Command::Glyph {
-                x,
-                y,
-                w,
-                h,
-                color,
-                ..
-            } => {
-                let Some(entry_idx) = command_entries[idx] else {
-                    continue;
-                };
-                let p = placements[entry_idx];
-                let uv = [
-                    p.x as f32 / aw,
-                    p.y as f32 / ah,
-                    (p.x + p.w) as f32 / aw,
-                    (p.y + p.h) as f32 / ah,
-                ];
-                push_quad(
-                    &mut vertices,
-                    *x as f32,
-                    *y as f32,
-                    (*x + *w as i32) as f32,
-                    (*y + *h as i32) as f32,
-                    tw,
-                    th,
-                    [*x as f32, *y as f32, *w as f32, *h as f32],
-                    [4.0, 0.0, 0.0, 0.0],
-                    [0.0; 4],
-                    [0.0; 4],
-                    *color,
-                    uv,
-                    clip_rect,
-                );
-            }
-            Command::Pixmap {
-                x,
-                y,
-                w,
-                h,
-                opacity,
-                filter,
-                ..
-            } => {
-                let Some(entry_idx) = command_entries[idx] else {
-                    continue;
-                };
-                let p = placements[entry_idx];
-                let uv = [
-                    p.x as f32 / aw,
-                    p.y as f32 / ah,
-                    (p.x + p.w) as f32 / aw,
-                    (p.y + p.h) as f32 / ah,
-                ];
-                let kind = match filter {
-                    Filter::Nearest => 5.0,
-                    Filter::Bilinear => 6.0,
-                };
-                let a = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-                push_quad(
-                    &mut vertices,
-                    *x,
-                    *y,
-                    x + w,
-                    y + h,
-                    tw,
-                    th,
-                    [*x, *y, *w, *h],
-                    [kind, 0.0, 0.0, 0.0],
-                    [0.0; 4],
-                    [0.0; 4],
-                    [255, 255, 255, a],
-                    uv,
-                    clip_rect,
-                );
-            }
-        }
-    }
-    Ok(PreparedScene {
-        vertices,
-        atlas_w: width,
-        atlas_h: height,
-        atlas_data,
-    })
-}

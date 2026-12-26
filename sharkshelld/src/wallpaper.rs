@@ -2,6 +2,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -182,15 +183,15 @@ enum LoadedMedia {
 }
 
 enum MediaKind {
-    Static(Pixmap),
+    Static(Rc<Pixmap>),
     Animated {
-        frames: Vec<Pixmap>,
+        frames: Vec<Rc<Pixmap>>,
         delays: Vec<Duration>,
         index: usize,
         next_at: Instant,
     },
     Video {
-        frame: Option<Pixmap>,
+        frame: Option<Rc<Pixmap>>,
     },
 }
 
@@ -715,7 +716,7 @@ impl App {
                 match loaded {
                     LoadedMedia::Static(pixmap) => {
                         self.media = Some(Media {
-                            kind: MediaKind::Static(pixmap),
+                            kind: MediaKind::Static(Rc::new(pixmap)),
                         });
                     }
                     LoadedMedia::Animated { frames, delays } => {
@@ -727,7 +728,7 @@ impl App {
                                 .max(Duration::from_millis(10));
                         self.media = Some(Media {
                             kind: MediaKind::Animated {
-                                frames,
+                                frames: frames.into_iter().map(Rc::new).collect(),
                                 delays,
                                 index: 0,
                                 next_at,
@@ -767,7 +768,7 @@ impl App {
                 let mut accepted = false;
                 if let Some(media) = self.media.as_mut() {
                     if let MediaKind::Video { frame, .. } = &mut media.kind {
-                        *frame = Some(pixmap);
+                        *frame = Some(Rc::new(pixmap));
                         accepted = true;
                     }
                 }
@@ -926,7 +927,7 @@ fn focused_from_windows(value: Option<&Value>) -> Option<i64> {
         })
 }
 
-fn current_source(media: &Media) -> Option<&Pixmap> {
+fn current_source(media: &Media) -> Option<&Rc<Pixmap>> {
     match &media.kind {
         MediaKind::Static(pixmap) => Some(pixmap),
         MediaKind::Animated { frames, index, .. } => frames.get(*index),
@@ -954,6 +955,7 @@ fn draw_media(
     let Some(source) = current_source(media) else {
         return;
     };
+    let source: &Pixmap = source;
     if source.width() == 0 || source.height() == 0 || opacity <= 0.0 {
         return;
     }
@@ -1006,9 +1008,7 @@ fn push_media_scene(
         y: dy,
         w: draw_w,
         h: draw_h,
-        src_w,
-        src_h,
-        data: source.data().to_vec(),
+        pixmap: Rc::clone(source),
         opacity: opacity.clamp(0.0, 1.0),
         filter: GpuFilter::Bilinear,
     });

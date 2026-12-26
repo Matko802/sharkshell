@@ -441,7 +441,7 @@ impl<'a> Painter<'a> {
             .unwrap_or((px * 0.8, -px * 0.2))
     }
 
-    fn blend_glyph(&mut self, metrics: fontdue::Metrics, bitmap: &[u8], gx: i32, gy: i32, color: Color) {
+    fn blend_glyph(&mut self, metrics: fontdue::Metrics, bitmap: &Rc<[u8]>, gx: i32, gy: i32, color: Color) {
         if color.a == 0 || metrics.width == 0 || metrics.height == 0 {
             return;
         }
@@ -451,11 +451,12 @@ impl<'a> Painter<'a> {
                 y: gy,
                 w: metrics.width as u32,
                 h: metrics.height as u32,
-                data: bitmap.to_vec(),
+                data: Rc::clone(bitmap),
                 color: [color.r, color.g, color.b, color.a],
             });
             return;
         }
+        let bitmap = &bitmap[..];
         let pw = self.pixmap.width() as i32;
         let ph = self.pixmap.height() as i32;
         let (clip_x0, clip_y0, clip_x1, clip_y1) = match self.clip_rect {
@@ -592,7 +593,7 @@ impl<'a> Painter<'a> {
         }
     }
 
-    pub(crate) fn draw_pixmap_centered(&mut self, pix: &Pixmap, cx: f32, cy: f32, w: f32, h: f32) {
+    pub(crate) fn draw_pixmap_centered(&mut self, pix: &Rc<Pixmap>, cx: f32, cy: f32, w: f32, h: f32) {
         let s = self.scale;
         let dw = (w * s).round() as i32;
         let dh = (h * s).round() as i32;
@@ -612,9 +613,7 @@ impl<'a> Painter<'a> {
                 y: oy,
                 w: pw * k,
                 h: ph * k,
-                src_w: pix.width(),
-                src_h: pix.height(),
-                data: pix.data().to_vec(),
+                pixmap: Rc::clone(pix),
                 opacity: 1.0,
                 filter: gpu::Filter::Bilinear,
             });
@@ -626,17 +625,18 @@ impl<'a> Painter<'a> {
         };
         let (w0, h0) = (self.pixmap.width(), self.pixmap.height());
         let mut canvas = PixmapMut::from_bytes(self.pixmap.data_mut(), w0, h0).unwrap();
+        let source: &Pixmap = pix;
         canvas.draw_pixmap(
             0,
             0,
-            pix.as_ref(),
+            source.as_ref(),
             &paint,
             Transform::from_row(k, 0.0, 0.0, k, ox, oy),
             self.clip_mask.as_ref(),
         );
     }
 
-    pub(crate) fn draw_pixmap_at(&mut self, pix: &Pixmap, x: f32, y: f32) {
+    pub(crate) fn draw_pixmap_at(&mut self, pix: &Rc<Pixmap>, x: f32, y: f32) {
         let px = (x * self.scale).round() + self.offset_x;
         let py = (y * self.scale).round() + self.offset_y;
         let src_w = pix.width();
@@ -650,9 +650,7 @@ impl<'a> Painter<'a> {
                 y: py,
                 w: src_w as f32,
                 h: src_h as f32,
-                src_w,
-                src_h,
-                data: pix.data().to_vec(),
+                pixmap: Rc::clone(pix),
                 opacity: 1.0,
                 filter: gpu::Filter::Nearest,
             });
@@ -666,10 +664,11 @@ impl<'a> Painter<'a> {
             quality: tiny_skia::FilterQuality::Nearest,
             ..Default::default()
         };
+        let source: &Pixmap = pix;
         canvas.draw_pixmap(
             px.round() as i32,
             py.round() as i32,
-            pix.as_ref(),
+            source.as_ref(),
             &paint,
             Transform::identity(),
             self.clip_mask.as_ref(),
@@ -1439,6 +1438,7 @@ pub fn draw_tray_menu(
         }
         content = p.into_pixmap();
     }
+    let content = Rc::new(content);
     let mut painter = Painter::new(pixmap, s, fonts, icons);
     let card_color = theme
         .surface_container_low

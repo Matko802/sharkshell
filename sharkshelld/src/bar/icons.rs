@@ -13,7 +13,7 @@ const MATERIAL_FONT_BYTES: &[u8] = include_bytes!("../../fonts/material-icons.tt
 
 pub(crate) struct CachedGlyph {
     pub(crate) metrics: Metrics,
-    pub(crate) bitmap: Vec<u8>,
+    pub(crate) bitmap: Rc<[u8]>,
     pub(crate) advance: f32,
 }
 
@@ -51,7 +51,7 @@ impl Fonts {
         let (metrics, bitmap) = font.rasterize(ch, px);
         let glyph = Rc::new(CachedGlyph {
             metrics,
-            bitmap,
+            bitmap: Rc::from(bitmap),
             advance: metrics.advance_width,
         });
         let mut cache = self.glyphs.borrow_mut();

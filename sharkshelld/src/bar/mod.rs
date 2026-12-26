@@ -1033,6 +1033,10 @@ impl App {
         let rendered = if reuse_cache {
             None
         } else {
+            let reuse = self
+                .settings_surface
+                .as_mut()
+                .and_then(|s| s.card_cache.take());
             Some(draw_settings_menu(
                 &self.settings.data,
                 &mut self.settings.state,
@@ -1043,6 +1047,7 @@ impl App {
                 CARD_HEIGHT,
                 scale,
                 now,
+                reuse,
             ))
         };
         let offset = self.settings.state.card_offset(now);

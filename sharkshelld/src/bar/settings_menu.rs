@@ -5,6 +5,7 @@ use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -403,8 +404,8 @@ pub struct SettingsData {
     pub visualizer: VisSettings,
     pub visualizer_available: bool,
     pub avatar: String,
-    pub avatar_pixmap: Option<(String, Pixmap)>,
-    pub logo: Option<Pixmap>,
+    pub avatar_pixmap: Option<(String, Rc<Pixmap>)>,
+    pub logo: Option<Rc<Pixmap>>,
     pub lock_timeout: i64,
     pub screen_off_delay: i64,
     pub locked_screen_off_delay: i64,
@@ -461,7 +462,8 @@ impl SettingsData {
         data.logo = image::load_from_memory(include_bytes!("../../assets/watchshark.png"))
             .ok()
             .map(|img| img.resize_exact(256, 256, image::imageops::FilterType::Lanczos3))
-            .and_then(|img| rgba_to_pixmap(img.to_rgba8()));
+            .and_then(|img| rgba_to_pixmap(img.to_rgba8()))
+            .map(Rc::new);
         data.reload(true);
         data
     }
@@ -564,7 +566,8 @@ impl SettingsData {
             self.avatar_pixmap = if self.avatar.is_empty() {
                 None
             } else {
-                decode_pixmap_file(Path::new(&self.avatar)).map(|pix| (self.avatar.clone(), pix))
+                decode_pixmap_file(Path::new(&self.avatar))
+                    .map(|pix| (self.avatar.clone(), Rc::new(pix)))
             };
         }
         if let Some(value) = settings::get_i64(&doc, "power", "lockTimeout") {
@@ -4490,6 +4493,7 @@ pub fn draw_settings_menu(
     height: f32,
     scale: f32,
     now: Instant,
+    reuse: Option<Pixmap>,
 ) -> (Pixmap, SettingsLayout) {
     let mut layout = SettingsLayout {
         content_x: 208.0,
@@ -4533,7 +4537,10 @@ pub fn draw_settings_menu(
     let content_h = layout.content_h;
     let pw = (width * scale).round().max(1.0) as u32;
     let ph = (height * scale).round().max(1.0) as u32;
-    let mut main = Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+    let mut main = match reuse {
+        Some(pix) if pix.width() == pw && pix.height() == ph => pix,
+        _ => Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
+    };
     main.fill(tiny_skia::Color::TRANSPARENT);
     let mut painter = Painter::new(main, scale, fonts, icons);
     let radius = theme.shape_extra_large();
