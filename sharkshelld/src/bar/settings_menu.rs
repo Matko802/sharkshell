@@ -3072,6 +3072,39 @@ fn draw_content(
     let mut pixmap = Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
     pixmap.fill(tiny_skia::Color::TRANSPARENT);
     let mut painter = Painter::new(pixmap, scale, fonts, icons);
+    draw_content_painted(
+        &mut painter,
+        items,
+        data,
+        state,
+        theme,
+        scale,
+        width,
+        height,
+        scroll,
+        layout,
+        content_off_x,
+        content_off_y,
+        now,
+    );
+    painter.into_pixmap()
+}
+
+fn draw_content_painted(
+    painter: &mut Painter<'_>,
+    items: &[PageItem],
+    data: &SettingsData,
+    state: &mut SettingsMenuState,
+    theme: &Theme,
+    scale: f32,
+    width: f32,
+    height: f32,
+    scroll: f32,
+    layout: &mut SettingsLayout,
+    content_off_x: f32,
+    content_off_y: f32,
+    now: Instant,
+) {
     let x0 = 20.0;
     let w0 = (width - 40.0).max(10.0);
     let border_w = 1.0 / scale.max(1.0);
@@ -3118,7 +3151,7 @@ fn draw_content(
             PageItem::Section(text) => {
                 if visible {
                     draw_tracked_text(
-                        &mut painter,
+                        painter,
                         text,
                         x0,
                         y + h / 2.0,
@@ -3433,7 +3466,7 @@ fn draw_content(
                         DURATION_SLOW_EFFECTS,
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
-                    draw_row_icon(&mut painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg);
+                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg);
                     let label_y = if subtitle.is_empty() { cy } else { cy - 7.0 };
                     painter.draw_text_elided(label, x0 + 62.0, label_y, 13.0, fg, w0 - 62.0 - 36.0);
                     if !subtitle.is_empty() {
@@ -3454,7 +3487,7 @@ fn draw_content(
                         if active_row { theme.on_primary } else { theme.on_surface_variant },
                     );
                     draw_state_ripple(
-                        &mut painter,
+                        painter,
                         state,
                         &format!("row:{}", row_key),
                         x0,
@@ -3522,7 +3555,7 @@ fn draw_content(
                         DURATION_SLOW_EFFECTS,
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
-                    draw_row_icon(&mut painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg);
+                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg);
                     let value_w = painter.text_width(value, 11.0);
                     painter.draw_text_elided(
                         label,
@@ -3547,7 +3580,7 @@ fn draw_content(
                         if active_row { theme.on_primary } else { theme.on_surface_variant },
                     );
                     draw_state_ripple(
-                        &mut painter,
+                        painter,
                         state,
                         &format!("row:{}", row_key),
                         x0,
@@ -3616,7 +3649,7 @@ fn draw_content(
                         DURATION_SLOW_EFFECTS,
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
-                    draw_row_icon(&mut painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg);
+                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg);
                     let label_y = if subtitle.is_empty() { cy } else { cy - 7.0 };
                     painter.draw_text_elided(
                         label,
@@ -3783,7 +3816,7 @@ fn draw_content(
                         DURATION_SLOW_EFFECTS,
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
-                    draw_row_icon(&mut painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg);
+                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg);
                     let bw = 72.0;
                     let bh = 28.0;
                     let bx = x0 + w0 - 14.0 - bw;
@@ -3958,7 +3991,7 @@ fn draw_content(
                     }
                     if !*dimmed {
                         draw_state_ripple(
-                            &mut painter,
+                            painter,
                             state,
                             &format!("row:{}", row_key),
                             x0,
@@ -4043,7 +4076,7 @@ fn draw_content(
                         theme.on_surface,
                     );
                     draw_state_ripple(
-                        &mut painter,
+                        painter,
                         state,
                         &format!("reset:{:?}", id),
                         reset_x,
@@ -4072,7 +4105,7 @@ fn draw_content(
                         dragging,
                         now,
                     );
-                    draw_slider_track(&mut painter, theme, tx, ty, tw, visual);
+                    draw_slider_track(painter, theme, tx, ty, tw, visual);
                     let hit_x = content_off_x + tx;
                     let hit_y = content_off_y + ty - 12.0;
                     layout.sliders.push(SliderBox {
@@ -4132,7 +4165,7 @@ fn draw_content(
                         ox + ow - tx - 12.0,
                     );
                     draw_state_ripple(
-                        &mut painter,
+                        painter,
                         state,
                         &format!("option:{:?}", action),
                         ox,
@@ -4231,7 +4264,7 @@ fn draw_content(
                     );
                     let max_value_w = (w0 - 18.0 - 18.0 - 110.0 - 12.0).max(10.0);
                     draw_text_right_elided(
-                        &mut painter,
+                        painter,
                         value,
                         x0 + w0 - 18.0,
                         cy,
@@ -4244,7 +4277,6 @@ fn draw_content(
         }
         y += h;
     }
-    painter.into_pixmap()
 }
 
 pub fn blit_pixmap(dst: &mut Pixmap, src: &Pixmap, x: i32, y: i32, opacity: f32) {
@@ -4441,9 +4473,9 @@ pub fn draw_settings_menu(
         now,
     );
     layout.hits.push((width - 48.0, 15.0, 34.0, 34.0, SettingsHit::Close));
-    let mut main_pix = painter.into_pixmap();
     let base = page_pos.floor() as i32;
     let frac = page_pos - base as f32;
+    let mut main_pix;
     if frac.abs() <= 0.0001 {
         if base >= 0 && (base as usize) < TABS.len() {
             let idx = base as usize;
@@ -4457,13 +4489,18 @@ pub fn draw_settings_menu(
             let is_target = idx == state.tab;
             let mut discard = SettingsLayout::default();
             let page_layout = if is_target { &mut layout } else { &mut discard };
-            let content_pix = draw_content(
+            let ox = (content_x * scale).round();
+            let oy = (content_y * scale).round();
+            let cw = (content_w * scale).round().max(1.0);
+            let ch = (content_h * scale).round().max(1.0);
+            painter.set_offset_px(ox, oy);
+            painter.set_clip(ox, oy, cw, ch);
+            draw_content_painted(
+                &mut painter,
                 items,
                 data,
                 state,
                 theme,
-                fonts,
-                icons,
                 scale,
                 content_w,
                 content_h,
@@ -4473,15 +4510,14 @@ pub fn draw_settings_menu(
                 content_y,
                 now,
             );
-            blit_pixmap(
-                &mut main_pix,
-                &content_pix,
-                (content_x * scale).round() as i32,
-                (content_y * scale).round() as i32,
-                1.0,
-            );
+            painter.clear_offset();
+            painter.clear_clip();
+            main_pix = painter.into_pixmap();
+        } else {
+            main_pix = painter.into_pixmap();
         }
     } else {
+        main_pix = painter.into_pixmap();
         let vp_w = (content_w * scale).round().max(1.0) as u32;
         let vp_h = (content_h * scale).round().max(1.0) as u32;
         let mut viewport = Pixmap::new(vp_w, vp_h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());

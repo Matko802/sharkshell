@@ -11,6 +11,13 @@ pub enum Filter {
 
 #[derive(Clone)]
 pub enum Command {
+    ClipPush {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    ClipPop,
     Rect {
         x: f32,
         y: f32,
@@ -163,6 +170,7 @@ impl Scene {
     pub fn render_cpu(&self, pixmap: &mut Pixmap) {
         for command in &self.commands {
             match command {
+                Command::ClipPush { .. } | Command::ClipPop => {}
                 Command::Rect { x, y, w, h, color } => {
                     if color[3] == 0 || *w <= 0.0 || *h <= 0.0 {
                         continue;

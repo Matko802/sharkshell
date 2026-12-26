@@ -158,10 +158,10 @@ fn blit_alpha(atlas: &mut [u8], aw: u32, p: Placement, data: &[u8]) {
 
 fn push_quad(
     vertices: &mut Vec<Vertex>,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
+    mut x0: f32,
+    mut y0: f32,
+    mut x1: f32,
+    mut y1: f32,
     target_w: f32,
     target_h: f32,
     rect: [f32; 4],
@@ -170,7 +170,14 @@ fn push_quad(
     circle: [f32; 4],
     color: [u8; 4],
     uv: [f32; 4],
+    clip_rect: Option<[f32; 4]>,
 ) {
+    if let Some(c) = clip_rect {
+        x0 = x0.max(c[0]);
+        y0 = y0.max(c[1]);
+        x1 = x1.min(c[2]);
+        y1 = y1.min(c[3]);
+    }
     if !(x1 > x0 && y1 > y0) || target_w <= 0.0 || target_h <= 0.0 {
         return;
     }
@@ -309,8 +316,15 @@ pub fn prepare(scene: &Scene, target: &Pixmap, max_tex: u32) -> Result<PreparedS
     let tw = target_w as f32;
     let th = target_h as f32;
     let mut vertices = Vec::with_capacity(scene.commands.len() * 6);
+    let mut clip_rect: Option<[f32; 4]> = None;
     for (idx, command) in scene.commands.iter().enumerate() {
         match command {
+            Command::ClipPush { x, y, w, h } => {
+                clip_rect = Some([*x, *y, *x + *w, *y + *h]);
+            }
+            Command::ClipPop => {
+                clip_rect = None;
+            }
             Command::Rect { x, y, w, h, color } => {
                 push_quad(
                     &mut vertices,
@@ -326,6 +340,7 @@ pub fn prepare(scene: &Scene, target: &Pixmap, max_tex: u32) -> Result<PreparedS
                     [0.0; 4],
                     *color,
                     [0.0; 4],
+                    clip_rect,
                 );
             }
             Command::RRect {
@@ -350,6 +365,7 @@ pub fn prepare(scene: &Scene, target: &Pixmap, max_tex: u32) -> Result<PreparedS
                     [0.0; 4],
                     *color,
                     [0.0; 4],
+                    clip_rect,
                 );
             }
             Command::RRectStroke {
@@ -379,6 +395,7 @@ pub fn prepare(scene: &Scene, target: &Pixmap, max_tex: u32) -> Result<PreparedS
                     [0.0; 4],
                     *color,
                     [0.0; 4],
+                    clip_rect,
                 );
             }
             Command::CircleClip {
@@ -410,6 +427,7 @@ pub fn prepare(scene: &Scene, target: &Pixmap, max_tex: u32) -> Result<PreparedS
                     [*cx, *cy, *radius, 0.0],
                     *color,
                     [0.0; 4],
+                    clip_rect,
                 );
             }
             Command::Segment {
@@ -439,6 +457,7 @@ pub fn prepare(scene: &Scene, target: &Pixmap, max_tex: u32) -> Result<PreparedS
                     [0.0; 4],
                     *color,
                     [0.0; 4],
+                    clip_rect,
                 );
             }
             Command::Glyph {
@@ -473,6 +492,7 @@ pub fn prepare(scene: &Scene, target: &Pixmap, max_tex: u32) -> Result<PreparedS
                     [0.0; 4],
                     *color,
                     uv,
+                    clip_rect,
                 );
             }
             Command::Pixmap {
@@ -513,6 +533,7 @@ pub fn prepare(scene: &Scene, target: &Pixmap, max_tex: u32) -> Result<PreparedS
                     [0.0; 4],
                     [255, 255, 255, a],
                     uv,
+                    clip_rect,
                 );
             }
         }

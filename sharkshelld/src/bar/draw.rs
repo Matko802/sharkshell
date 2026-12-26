@@ -80,6 +80,11 @@ pub struct Painter<'a> {
     fonts: &'a Fonts,
     icons: &'a mut IconCache,
     scene: Option<gpu::Scene>,
+    offset_x: f32,
+    offset_y: f32,
+    clip_active: bool,
+    clip_rect: Option<[f32; 4]>,
+    clip_mask: Option<Mask>,
 }
 
 impl<'a> Painter<'a> {
@@ -90,6 +95,11 @@ impl<'a> Painter<'a> {
             fonts,
             icons,
             scene: gpu::new_scene(),
+            offset_x: 0.0,
+            offset_y: 0.0,
+            clip_active: false,
+            clip_rect: None,
+            clip_mask: None,
         }
     }
 
@@ -105,11 +115,76 @@ impl<'a> Painter<'a> {
             fonts,
             icons,
             scene: None,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            clip_active: false,
+            clip_rect: None,
+            clip_mask: None,
+        }
+    }
+
+    pub(crate) fn uses_gpu(&self) -> bool {
+        self.scene.is_some()
+    }
+
+    pub(crate) fn set_offset_px(&mut self, x: f32, y: f32) {
+        self.offset_x = x;
+        self.offset_y = y;
+    }
+
+    pub(crate) fn clear_offset(&mut self) {
+        self.offset_x = 0.0;
+        self.offset_y = 0.0;
+    }
+
+    pub(crate) fn set_clip(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        if self.clip_active || self.clip_rect.is_some() {
+            self.clear_clip();
+        }
+        self.clip_rect = Some([x, y, x + w, y + h]);
+        if let Some(scene) = self.scene.as_mut() {
+            scene.commands.push(GpuCommand::ClipPush { x, y, w, h });
+            self.clip_active = true;
+            return;
+        }
+        let Some(rect) = Rect::from_xywh(x, y, w, h) else {
+            return;
+        };
+        let Some(mut mask) = Mask::new(self.pixmap.width(), self.pixmap.height()) else {
+            return;
+        };
+        let path = PathBuilder::from_rect(rect);
+        mask.fill_path(
+            &path,
+            FillRule::Winding,
+            false,
+            Transform::identity(),
+        );
+        self.clip_mask = Some(mask);
+    }
+
+    pub(crate) fn clear_clip(&mut self) {
+        self.clip_rect = None;
+        self.clip_mask = None;
+        if !self.clip_active {
+            return;
+        }
+        self.clip_active = false;
+        if let Some(scene) = self.scene.as_mut() {
+            scene.commands.push(GpuCommand::ClipPop);
         }
     }
 
     pub(crate) fn into_pixmap(mut self) -> Pixmap {
-        if let Some(scene) = self.scene.take() {
+        let scene = self.scene.take();
+        if let Some(scene) = scene {
+            let scene = if self.clip_active {
+                let mut scene = scene;
+                scene.commands.push(GpuCommand::ClipPop);
+                scene
+            } else {
+                scene
+            };
             gpu::draw_scene(&scene, &mut self.pixmap);
         }
         self.pixmap
@@ -129,21 +204,29 @@ impl<'a> Painter<'a> {
         let s = self.scale;
         if let Some(scene) = self.scene.as_mut() {
             scene.commands.push(GpuCommand::Rect {
-                x: x * s,
-                y: y * s,
+                x: x * s + self.offset_x,
+                y: y * s + self.offset_y,
                 w: w * s,
                 h: h * s,
                 color: [color.r, color.g, color.b, color.a],
             });
             return;
         }
-        let Some(rect) = Rect::from_xywh(x * s, y * s, w * s, h * s) else {
+        let Some(rect) = Rect::from_xywh(
+            x * s + self.offset_x,
+            y * s + self.offset_y,
+            w * s,
+            h * s,
+        ) else {
             return;
         };
         let paint = self.paint(color);
-        self.pixmap
-            .as_mut()
-            .fill_rect(rect, &paint, Transform::identity(), None);
+        self.pixmap.as_mut().fill_rect(
+            rect,
+            &paint,
+            Transform::identity(),
+            self.clip_mask.as_ref(),
+        );
     }
 
     pub(crate) fn fill_rrect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Color) {
@@ -156,8 +239,8 @@ impl<'a> Painter<'a> {
             let sh = h * s;
             let r = (radius * s).max(0.0).min(sw / 2.0).min(sh / 2.0);
             scene.commands.push(GpuCommand::RRect {
-                x: x * s,
-                y: y * s,
+                x: x * s + self.offset_x,
+                y: y * s + self.offset_y,
                 w: sw,
                 h: sh,
                 radius: r,
@@ -165,10 +248,21 @@ impl<'a> Painter<'a> {
             });
             return;
         }
-        let (x, y, w, h) = (x * s, y * s, w * s, h * s);
+        let (x, y, w, h) = (
+            x * s + self.offset_x,
+            y * s + self.offset_y,
+            w * s,
+            h * s,
+        );
         let r = (radius * s).max(0.0).min(w / 2.0).min(h / 2.0);
         if r <= 0.01 {
-            self.fill_rect(x / s, y / s, w / s, h / s, color);
+            self.fill_rect(
+                (x - self.offset_x) / s,
+                (y - self.offset_y) / s,
+                w / s,
+                h / s,
+                color,
+            );
             return;
         }
         let mut pb = PathBuilder::new();
@@ -189,7 +283,7 @@ impl<'a> Painter<'a> {
             &paint,
             FillRule::Winding,
             Transform::identity(),
-            None,
+            self.clip_mask.as_ref(),
         );
     }
 
@@ -211,13 +305,13 @@ impl<'a> Painter<'a> {
         let s = self.scale;
         if let Some(scene) = self.scene.as_mut() {
             scene.commands.push(GpuCommand::CircleClip {
-                clip_x: clip_x * s,
-                clip_y: clip_y * s,
+                clip_x: clip_x * s + self.offset_x,
+                clip_y: clip_y * s + self.offset_y,
                 clip_w: clip_w * s,
                 clip_h: clip_h * s,
                 clip_radius: clip_radius * s,
-                cx: cx * s,
-                cy: cy * s,
+                cx: cx * s + self.offset_x,
+                cy: cy * s + self.offset_y,
                 radius: radius * s,
                 color: [color.r, color.g, color.b, color.a],
             });
@@ -225,9 +319,14 @@ impl<'a> Painter<'a> {
         }
         let pw = self.pixmap.width() as i32;
         let ph = self.pixmap.height() as i32;
-        let (x, y, w, h) = (clip_x * s, clip_y * s, clip_w * s, clip_h * s);
-        let circle_cx = cx * s;
-        let circle_cy = cy * s;
+        let (x, y, w, h) = (
+            clip_x * s + self.offset_x,
+            clip_y * s + self.offset_y,
+            clip_w * s,
+            clip_h * s,
+        );
+        let circle_cx = cx * s + self.offset_x;
+        let circle_cy = cy * s + self.offset_y;
         let circle_r = radius * s;
         let bx0 = (circle_cx - circle_r - 1.0).floor().max(x.floor()).max(0.0) as i32;
         let by0 = (circle_cy - circle_r - 1.0).floor().max(y.floor()).max(0.0) as i32;
@@ -278,7 +377,14 @@ impl<'a> Painter<'a> {
             quality: FilterQuality::Nearest,
             ..Default::default()
         };
-        canvas.draw_pixmap(bx0, by0, tmp.as_ref(), &paint, Transform::identity(), None);
+        canvas.draw_pixmap(
+            bx0,
+            by0,
+            tmp.as_ref(),
+            &paint,
+            Transform::identity(),
+            self.clip_mask.as_ref(),
+        );
     }
 
     fn text_font(&self) -> Option<&'a fontdue::Font> {
@@ -352,6 +458,15 @@ impl<'a> Painter<'a> {
         }
         let pw = self.pixmap.width() as i32;
         let ph = self.pixmap.height() as i32;
+        let (clip_x0, clip_y0, clip_x1, clip_y1) = match self.clip_rect {
+            Some(c) => (
+                c[0].ceil() as i32,
+                c[1].ceil() as i32,
+                c[2].ceil() as i32,
+                c[3].ceil() as i32,
+            ),
+            None => (0, 0, pw, ph),
+        };
         let data = self.pixmap.data_mut();
         let cr = color.r as u32;
         let cg = color.g as u32;
@@ -359,13 +474,13 @@ impl<'a> Painter<'a> {
         let ca = color.a as u32;
         for row in 0..metrics.height {
             let py = gy + row as i32;
-            if py < 0 || py >= ph {
+            if py < clip_y0 || py >= clip_y1 {
                 continue;
             }
             let src_row = &bitmap[row * metrics.width..(row + 1) * metrics.width];
             for col in 0..metrics.width {
                 let px = gx + col as i32;
-                if px < 0 || px >= pw {
+                if px < clip_x0 || px >= clip_x1 {
                     continue;
                 }
                 let cov = src_row[col] as u32;
@@ -399,8 +514,8 @@ impl<'a> Painter<'a> {
         }
         let px = size * self.scale;
         let (ascent, descent) = Self::line_metrics(font, px);
-        let baseline = (mid_y * self.scale + (ascent + descent) / 2.0).round();
-        let start_x = x * self.scale;
+        let baseline = (mid_y * self.scale + (ascent + descent) / 2.0).round() + self.offset_y;
+        let start_x = x * self.scale + self.offset_x;
         let mut cursor = start_x;
         for ch in text.chars() {
             let Some(glyph) = self.fonts.glyph(false, ch, px) else {
@@ -449,8 +564,9 @@ impl<'a> Painter<'a> {
             return false;
         }
         let (ascent, descent) = Self::line_metrics(font, px);
-        let baseline = (cy * self.scale + (ascent + descent) / 2.0).round();
-        let left = (cx * self.scale - metrics.width as f32 / 2.0).round();
+        let baseline =
+            (cy * self.scale + (ascent + descent) / 2.0).round() + self.offset_y;
+        let left = (cx * self.scale - metrics.width as f32 / 2.0).round() + self.offset_x;
         let top = (baseline - (metrics.ymin as f32 + metrics.height as f32)).round();
         self.blend_glyph(
             metrics,
@@ -480,16 +596,16 @@ impl<'a> Painter<'a> {
         let s = self.scale;
         let dw = (w * s).round() as i32;
         let dh = (h * s).round() as i32;
-        let x = (cx * s - dw as f32 / 2.0).round() as i32;
-        let y = (cy * s - dh as f32 / 2.0).round() as i32;
+        let x = (cx * s - dw as f32 / 2.0).round() + self.offset_x;
+        let y = (cy * s - dh as f32 / 2.0).round() + self.offset_y;
         let pw = pix.width() as f32;
         let ph = pix.height() as f32;
         if pw <= 0.0 || ph <= 0.0 {
             return;
         }
         let k = (dw as f32 / pw).min(dh as f32 / ph);
-        let ox = x as f32 + (dw as f32 - pw * k) / 2.0;
-        let oy = y as f32 + (dh as f32 - ph * k) / 2.0;
+        let ox = x + (dw as f32 - pw * k) / 2.0;
+        let oy = y + (dh as f32 - ph * k) / 2.0;
         if let Some(scene) = self.scene.as_mut() {
             scene.commands.push(GpuCommand::Pixmap {
                 x: ox,
@@ -516,13 +632,13 @@ impl<'a> Painter<'a> {
             pix.as_ref(),
             &paint,
             Transform::from_row(k, 0.0, 0.0, k, ox, oy),
-            None,
+            self.clip_mask.as_ref(),
         );
     }
 
     pub(crate) fn draw_pixmap_at(&mut self, pix: &Pixmap, x: f32, y: f32) {
-        let px = (x * self.scale).round() as i32;
-        let py = (y * self.scale).round() as i32;
+        let px = (x * self.scale).round() + self.offset_x;
+        let py = (y * self.scale).round() + self.offset_y;
         let src_w = pix.width();
         let src_h = pix.height();
         if src_w == 0 || src_h == 0 {
@@ -530,8 +646,8 @@ impl<'a> Painter<'a> {
         }
         if let Some(scene) = self.scene.as_mut() {
             scene.commands.push(GpuCommand::Pixmap {
-                x: px as f32,
-                y: py as f32,
+                x: px,
+                y: py,
                 w: src_w as f32,
                 h: src_h as f32,
                 src_w,
@@ -550,7 +666,14 @@ impl<'a> Painter<'a> {
             quality: tiny_skia::FilterQuality::Nearest,
             ..Default::default()
         };
-        canvas.draw_pixmap(px, py, pix.as_ref(), &paint, Transform::identity(), None);
+        canvas.draw_pixmap(
+            px.round() as i32,
+            py.round() as i32,
+            pix.as_ref(),
+            &paint,
+            Transform::identity(),
+            self.clip_mask.as_ref(),
+        );
     }
 
     pub(crate) fn stroke_rrect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, width: f32, color: Color) {
@@ -560,8 +683,8 @@ impl<'a> Painter<'a> {
         let s = self.scale;
         if let Some(scene) = self.scene.as_mut() {
             scene.commands.push(GpuCommand::RRectStroke {
-                x: x * s,
-                y: y * s,
+                x: x * s + self.offset_x,
+                y: y * s + self.offset_y,
                 w: w * s,
                 h: h * s,
                 radius: radius * s,
@@ -571,7 +694,12 @@ impl<'a> Painter<'a> {
             return;
         }
         let inset = width / 2.0;
-        let (x, y, w, h) = ((x + inset) * s, (y + inset) * s, (w - width) * s, (h - width) * s);
+        let (x, y, w, h) = (
+            (x + inset) * s + self.offset_x,
+            (y + inset) * s + self.offset_y,
+            (w - width) * s,
+            (h - width) * s,
+        );
         if w <= 0.0 || h <= 0.0 {
             return;
         }
@@ -589,7 +717,7 @@ impl<'a> Painter<'a> {
                 &paint,
                 &stroke,
                 Transform::identity(),
-                None,
+                self.clip_mask.as_ref(),
             );
             return;
         }
@@ -612,7 +740,7 @@ impl<'a> Painter<'a> {
             &paint,
             &stroke,
             Transform::identity(),
-            None,
+            self.clip_mask.as_ref(),
         );
     }
 
@@ -631,10 +759,10 @@ impl<'a> Painter<'a> {
         if let Some(scene) = self.scene.as_mut() {
             for pair in points.windows(2) {
                 scene.commands.push(GpuCommand::Segment {
-                    ax: pair[0].0 * s,
-                    ay: pair[0].1 * s,
-                    bx: pair[1].0 * s,
-                    by: pair[1].1 * s,
+                    ax: pair[0].0 * s + self.offset_x,
+                    ay: pair[0].1 * s + self.offset_y,
+                    bx: pair[1].0 * s + self.offset_x,
+                    by: pair[1].1 * s + self.offset_y,
                     width: width * s,
                     color: [color.r, color.g, color.b, color.a],
                 });
@@ -642,9 +770,9 @@ impl<'a> Painter<'a> {
             return;
         }
         let mut pb = PathBuilder::new();
-        pb.move_to(points[0].0 * s, points[0].1 * s);
+        pb.move_to(points[0].0 * s + self.offset_x, points[0].1 * s + self.offset_y);
         for &(px, py) in &points[1..] {
-            pb.line_to(px * s, py * s);
+            pb.line_to(px * s + self.offset_x, py * s + self.offset_y);
         }
         let Some(path) = pb.finish() else { return };
         let paint = self.paint(color);
@@ -659,7 +787,7 @@ impl<'a> Painter<'a> {
             &paint,
             &stroke,
             Transform::identity(),
-            None,
+            self.clip_mask.as_ref(),
         );
     }
 }

@@ -332,13 +332,16 @@ unsafe fn create_host_buffer(
     ctx: &Context,
     size: u64,
     usage: vk::BufferUsageFlags,
+    preferred: vk::MemoryPropertyFlags,
 ) -> Result<HostBuffer, String> {
     let (buffer, memory, capacity) = unsafe {
         ctx.create_buffer(
             size,
             usage,
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            vk::MemoryPropertyFlags::HOST_VISIBLE
+                | vk::MemoryPropertyFlags::HOST_COHERENT
+                | preferred,
         )
     }?;
     let mapped = match unsafe {
@@ -802,7 +805,12 @@ impl Renderer {
             let old = self.atlas_stage.take();
             unsafe { destroy_host_buffer(&self.ctx, old) };
             let buffer = unsafe {
-                create_host_buffer(&self.ctx, needed, vk::BufferUsageFlags::TRANSFER_SRC)
+                create_host_buffer(
+                    &self.ctx,
+                    needed,
+                    vk::BufferUsageFlags::TRANSFER_SRC,
+                    vk::MemoryPropertyFlags::HOST_CACHED,
+                )
             }?;
             self.atlas_stage = Some(buffer);
         }
@@ -821,7 +829,12 @@ impl Renderer {
             let old = self.vertex_buffer.take();
             unsafe { destroy_host_buffer(&self.ctx, old) };
             let buffer = unsafe {
-                create_host_buffer(&self.ctx, needed, vk::BufferUsageFlags::VERTEX_BUFFER)
+                create_host_buffer(
+                    &self.ctx,
+                    needed,
+                    vk::BufferUsageFlags::VERTEX_BUFFER,
+                    vk::MemoryPropertyFlags::HOST_CACHED,
+                )
             }?;
             self.vertex_buffer = Some(buffer);
         }
@@ -897,7 +910,12 @@ impl Renderer {
             let old = self.readback.take();
             unsafe { destroy_host_buffer(&self.ctx, old) };
             let buffer = unsafe {
-                create_host_buffer(&self.ctx, needed, vk::BufferUsageFlags::TRANSFER_DST)
+                create_host_buffer(
+                    &self.ctx,
+                    needed,
+                    vk::BufferUsageFlags::TRANSFER_DST,
+                    vk::MemoryPropertyFlags::HOST_CACHED,
+                )
             }?;
             self.readback = Some(buffer);
         }
