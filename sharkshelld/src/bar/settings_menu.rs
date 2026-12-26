@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use smithay_client_toolkit::seat::keyboard::{Keysym, Modifiers};
-use tiny_skia::{BlendMode, FilterQuality, IntSize, Pixmap, PixmapMut, PixmapPaint, Transform};
+use tiny_skia::{IntSize, Pixmap};
 
 use crate::bar::draw::Painter;
 use crate::bar::icons::{Fonts, IconCache};
@@ -19,6 +19,7 @@ use crate::settings;
 
 pub const CARD_WIDTH: f32 = 700.0;
 pub const CARD_HEIGHT: f32 = 424.0;
+pub const CARD_SURFACE_HEIGHT: f32 = CARD_HEIGHT + 22.0;
 const CURVE_FAST_SPATIAL: [f32; 6] = [0.42, 1.67, 0.21, 0.9, 1.0, 1.0];
 const CURVE_DEFAULT_SPATIAL: [f32; 6] = [0.38, 1.21, 0.22, 1.0, 1.0, 1.0];
 const CURVE_SLOW_EFFECTS: [f32; 6] = [0.34, 0.88, 0.34, 1.0, 1.0, 1.0];
@@ -30,6 +31,10 @@ const DURATION_SLOW_EFFECTS: Duration = Duration::from_millis(300);
 const DURATION_DEFAULT_EFFECTS: Duration = Duration::from_millis(200);
 const DURATION_SCROLLBAR: Duration = Duration::from_millis(150);
 const DURATION_RIPPLE: Duration = Duration::from_millis(600);
+const DURATION_SLIDER_WAVE_IN: Duration = Duration::from_millis(180);
+const DURATION_SLIDER_WAVE_HOLD: Duration = Duration::from_millis(420);
+const DURATION_SLIDER_WAVE_OUT: Duration = Duration::from_millis(180);
+const DURATION_SLIDER_WAVE_CYCLE: Duration = Duration::from_millis(1400);
 
 const TABS: [(&str, &str); 7] = [
     ("Appearance", "wallpaper"),
@@ -178,6 +183,12 @@ fn ripple_end_radius(x: f32, y: f32, w: f32, h: f32) -> f32 {
     let d2 = x * x + dy * dy;
     let d3 = dx * dx + dy * dy;
     d0.max(d1).max(d2).max(d3).sqrt() * 1.3
+}
+
+#[derive(Clone, Debug)]
+struct SliderWaveAnim {
+    started: Instant,
+    released: Option<Instant>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1299,6 +1310,8 @@ pub struct SettingsOutcome {
     pub refresh_audio: bool,
     pub refresh_perf: bool,
     pub refresh_info: bool,
+    pub audio_default: Option<i64>,
+    pub perf_set: Option<String>,
 }
 
 pub struct SettingsMenuState {
@@ -1320,6 +1333,7 @@ pub struct SettingsMenuState {
     pub color_anims: HashMap<String, ColorAnim>,
     pub toggle_anims: HashMap<String, ScalarAnim>,
     pub slider_anims: HashMap<String, ScalarAnim>,
+    pub slider_waves: HashMap<String, SliderWaveAnim>,
     pub scrollbar_anim: Option<ScalarAnim>,
     pub tab_repeat_dir: Option<i32>,
     pub tab_repeat_interval_ms: u64,
@@ -1352,6 +1366,7 @@ impl Default for SettingsMenuState {
             color_anims: HashMap::new(),
             toggle_anims: HashMap::new(),
             slider_anims: HashMap::new(),
+            slider_waves: HashMap::new(),
             scrollbar_anim: None,
             tab_repeat_dir: None,
             tab_repeat_interval_ms: 200,
@@ -1366,6 +1381,10 @@ impl Default for SettingsMenuState {
 }
 
 impl SettingsMenuState {
+    pub fn clear_slider_waves(&mut self) {
+        self.slider_waves.clear();
+    }
+
     pub fn prepare(&mut self, tab: usize) {
         self.tab = tab.min(TABS.len() - 1);
         self.sel = 0;
@@ -1382,6 +1401,7 @@ impl SettingsMenuState {
         self.color_anims.clear();
         self.toggle_anims.clear();
         self.slider_anims.clear();
+        self.slider_waves.clear();
         self.scrollbar_anim = None;
         self.tab_repeat_dir = None;
         self.tab_repeat_interval_ms = 200;
@@ -1425,6 +1445,8 @@ impl SettingsMenuState {
         let from = self.card_offset(now);
         self.pressed = None;
         self.press_pos = None;
+        self.dragging = None;
+        self.slider_waves.clear();
         self.closing = true;
         self.card_anim = Some(ScalarAnim::new(
             from,
@@ -1473,7 +1495,10 @@ impl SettingsMenuState {
         self.app_search.clear();
         self.search_focus = false;
         self.dragging = None;
+        self.slider_waves.clear();
         self.scroll_active_until = None;
+        self.pressed = None;
+        self.press_pos = None;
         self.page_pos = from;
         self.page_anim = Some(ScalarAnim::new(
             from,
@@ -1705,6 +1730,7 @@ impl SettingsMenuState {
                         Ease::Curve(&CURVE_DEFAULT_SPATIAL),
                     ),
                 );
+                self.pulse_slider_wave(key, now);
                 return from;
             }
             return anim.eval(now);
@@ -1720,6 +1746,58 @@ impl SettingsMenuState {
             ),
         );
         target
+    }
+
+    fn start_slider_wave(&mut self, key: &str, now: Instant) {
+        self.slider_waves.insert(
+            key.to_string(),
+            SliderWaveAnim {
+                started: now,
+                released: None,
+            },
+        );
+    }
+
+    fn pulse_slider_wave(&mut self, key: &str, now: Instant) {
+        self.slider_waves.insert(
+            key.to_string(),
+            SliderWaveAnim {
+                started: now,
+                released: Some(now),
+            },
+        );
+    }
+
+    fn release_slider_wave(&mut self, key: &str, now: Instant) {
+        if let Some(wave) = self.slider_waves.get_mut(key) {
+            wave.released = Some(now);
+        }
+    }
+
+    fn slider_wave(&mut self, key: &str, now: Instant) -> (f32, f32) {
+        let Some(wave) = self.slider_waves.get(key).cloned() else {
+            return (0.0, 0.0);
+        };
+        let elapsed = now.saturating_duration_since(wave.started);
+        let in_progress = (elapsed.as_secs_f32()
+            / DURATION_SLIDER_WAVE_IN.as_secs_f32())
+        .clamp(0.0, 1.0);
+        let mut amount = 1.0 - (1.0 - in_progress).powi(3);
+        if let Some(released) = wave.released {
+            let since = now.saturating_duration_since(released);
+            if since >= DURATION_SLIDER_WAVE_HOLD {
+                let out = (since.saturating_sub(DURATION_SLIDER_WAVE_HOLD).as_secs_f32()
+                    / DURATION_SLIDER_WAVE_OUT.as_secs_f32())
+                .clamp(0.0, 1.0);
+                if out >= 1.0 {
+                    self.slider_waves.remove(key);
+                    return (0.0, 0.0);
+                }
+                amount = amount.min((1.0 - out).powi(3));
+            }
+        }
+        let phase = (elapsed.as_secs_f32() / DURATION_SLIDER_WAVE_CYCLE.as_secs_f32()) % 1.0;
+        (amount, phase)
     }
 
     fn set_scrollbar_target(&mut self, target: f32, now: Instant) {
@@ -1768,6 +1846,12 @@ impl SettingsMenuState {
                 }
             })
             || self.slider_anims.values().any(|a| a.active(now))
+            || self.slider_waves.values().any(|wave| {
+                wave.released.map_or(true, |released| {
+                    now.saturating_duration_since(released)
+                        < DURATION_SLIDER_WAVE_HOLD + DURATION_SLIDER_WAVE_OUT
+                })
+            })
             || self.color_anims.values().any(|a| a.active(now))
             || self
                 .scrollbar_anim
@@ -1816,6 +1900,7 @@ impl SettingsHub {
             refresh_audio: true,
             refresh_perf: tab == 4,
             refresh_info: tab == 6,
+            ..Default::default()
         }
     }
 
@@ -1884,14 +1969,7 @@ impl SettingsHub {
                 }
                 self.data.perf.mode = mode.clone();
                 settings::set_str("power", "profile", mode);
-                let mut command = Command::new("powerprofilesctl");
-                command
-                    .args(["set", mode])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-                spawn_reap(command);
-                outcome.refresh_perf = true;
+                outcome.perf_set = Some(mode.clone());
             }
             Action::ToggleApp(idx) => {
                 let idx = *idx;
@@ -1934,13 +2012,6 @@ impl SettingsHub {
                 settings::set_str("account", "avatar", "");
             }
             Action::AudioDefault { id, sink } => {
-                let mut command = Command::new("wpctl");
-                command
-                    .args(["set-default", &id.to_string()])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-                spawn_reap(command);
                 if *sink {
                     for device in &mut self.data.audio.sinks {
                         device.is_default = device.id == *id;
@@ -1950,7 +2021,7 @@ impl SettingsHub {
                         device.is_default = device.id == *id;
                     }
                 }
-                outcome.refresh_audio = true;
+                outcome.audio_default = Some(*id);
             }
         }
         outcome
@@ -2029,6 +2100,8 @@ impl SettingsHub {
             SettingsHit::Row(action) | SettingsHit::Option(action) => self.activate(&action),
             SettingsHit::Reset(id) => self.reset_slider(&id),
             SettingsHit::Slider(id) => {
+                let now = Instant::now();
+                self.state.start_slider_wave(&format!("{:?}", id), now);
                 self.state.dragging = Some(id);
                 SettingsOutcome {
                     redraw: true,
@@ -2046,6 +2119,8 @@ impl SettingsHub {
     }
 
     pub fn begin_drag(&mut self, id: SliderId) -> SettingsOutcome {
+        let now = Instant::now();
+        self.state.start_slider_wave(&format!("{:?}", id), now);
         self.state.dragging = Some(id);
         SettingsOutcome {
             redraw: true,
@@ -2054,11 +2129,12 @@ impl SettingsHub {
     }
 
     pub fn end_drag(&mut self) -> bool {
-        if self.state.dragging.take().is_some() {
-            true
-        } else {
-            false
-        }
+        let Some(id) = self.state.dragging.take() else {
+            return false;
+        };
+        self.state
+            .release_slider_wave(&format!("{:?}", id), Instant::now());
+        true
     }
 
     pub fn drag_to(&mut self, x: f32, layout: &SettingsLayout) -> SettingsOutcome {
@@ -2073,51 +2149,75 @@ impl SettingsHub {
     }
 
     fn set_slider(&mut self, id: &SliderId, value: f32) -> SettingsOutcome {
-        let outcome = SettingsOutcome {
-            redraw: true,
-            ..Default::default()
-        };
         let value = value.clamp(0.0, 1.0) as f64;
+        let mut changed = false;
         match id {
             SliderId::Blur => {
                 let radius = (value * 32.0 * 10.0).round() / 10.0;
-                self.data.blur = radius;
-                send_daemon(json!({"op": "blur.set", "value": radius}));
+                if (radius - self.data.blur).abs() > 0.0001 {
+                    self.data.blur = radius;
+                    send_daemon(json!({"op": "blur.set", "value": radius}));
+                    changed = true;
+                }
             }
             SliderId::Corner => {
                 let radius = (value * 32.0 * 10.0).round() / 10.0;
-                self.data.corner = radius;
-                send_daemon(json!({"op": "corner.set", "value": radius}));
+                if (radius - self.data.corner).abs() > 0.0001 {
+                    self.data.corner = radius;
+                    send_daemon(json!({"op": "corner.set", "value": radius}));
+                    changed = true;
+                }
             }
             SliderId::Transparency => {
                 let amount = (value * 0.5 * 100.0).round() / 100.0;
-                self.data.transparency_amount = amount;
-                self.data.transparency = amount > 0.0;
-                send_daemon(json!({"op": "transparency.setAmount", "value": amount}));
-                send_daemon(json!({"op": "transparency.set", "value": amount > 0.0}));
+                let transparency = amount > 0.0;
+                if (amount - self.data.transparency_amount).abs() > 0.0001
+                    || transparency != self.data.transparency
+                {
+                    self.data.transparency_amount = amount;
+                    self.data.transparency = transparency;
+                    send_daemon(json!({"op": "transparency.setAmount", "value": amount}));
+                    send_daemon(json!({"op": "transparency.set", "value": transparency}));
+                    changed = true;
+                }
             }
             SliderId::LockTimeout => {
                 let value = (value * 1800.0).round() as i64;
-                self.data.lock_timeout = value;
-                send_daemon(json!({"op": "idle.setLockTimeout", "value": value}));
+                if value != self.data.lock_timeout {
+                    self.data.lock_timeout = value;
+                    send_daemon(json!({"op": "idle.setLockTimeout", "value": value}));
+                    changed = true;
+                }
             }
             SliderId::LockedOff => {
                 let value = (value * 1800.0).round() as i64;
-                self.data.locked_screen_off_delay = value;
-                send_daemon(json!({"op": "idle.setLockedScreenOffDelay", "value": value}));
+                if value != self.data.locked_screen_off_delay {
+                    self.data.locked_screen_off_delay = value;
+                    send_daemon(json!({"op": "idle.setLockedScreenOffDelay", "value": value}));
+                    changed = true;
+                }
             }
             SliderId::ScreenOff => {
                 let value = (value * 1800.0).round() as i64;
-                self.data.screen_off_delay = value;
-                send_daemon(json!({"op": "idle.setScreenOffDelay", "value": value}));
+                if value != self.data.screen_off_delay {
+                    self.data.screen_off_delay = value;
+                    send_daemon(json!({"op": "idle.setScreenOffDelay", "value": value}));
+                    changed = true;
+                }
             }
             SliderId::Suspend => {
                 let value = (value * 3600.0).round() as i64;
-                self.data.suspend_timeout = value;
-                send_daemon(json!({"op": "idle.setSuspendTimeout", "value": value}));
+                if value != self.data.suspend_timeout {
+                    self.data.suspend_timeout = value;
+                    send_daemon(json!({"op": "idle.setSuspendTimeout", "value": value}));
+                    changed = true;
+                }
             }
         }
-        outcome
+        SettingsOutcome {
+            redraw: changed,
+            ..Default::default()
+        }
     }
 
     fn reset_slider(&mut self, id: &SliderId) -> SettingsOutcome {
@@ -2161,6 +2261,8 @@ impl SettingsHub {
                 send_daemon(json!({"op": "idle.setSuspendTimeout", "value": value}));
             }
         }
+        self.state
+            .pulse_slider_wave(&format!("{:?}", id), Instant::now());
         outcome
     }
 
@@ -2557,7 +2659,6 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
             });
         }
         1 => {
-            let source_count = data.audio.sources.len();
             items.push(PageItem::Section("Output"));
             if data.audio.sinks.is_empty() {
                 items.push(PageItem::Info {
@@ -2565,7 +2666,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                     value: String::new(),
                 });
             } else {
-                for (index, device) in data.audio.sinks.iter().enumerate() {
+                for device in &data.audio.sinks {
                     items.push(PageItem::Choice {
                         icon: "audio-volume-high",
                         label: device.desc.clone(),
@@ -2576,7 +2677,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                             id: device.id,
                             sink: true,
                         },
-                        active: Some(source_count + index),
+                        active: None,
                     });
                 }
             }
@@ -2587,7 +2688,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                     value: String::new(),
                 });
             } else {
-                for (index, device) in data.audio.sources.iter().enumerate() {
+                for device in &data.audio.sources {
                     items.push(PageItem::Choice {
                         icon: "mic",
                         label: device.desc.clone(),
@@ -2598,7 +2699,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                             id: device.id,
                             sink: false,
                         },
-                        active: Some(index),
+                        active: None,
                     });
                 }
             }
@@ -3011,6 +3112,8 @@ fn draw_slider_track(
     y: f32,
     w: f32,
     value: f32,
+    wave_amount: f32,
+    wave_phase: f32,
 ) {
     let track_h = 4.0;
     let handle_w = 4.0;
@@ -3020,14 +3123,40 @@ fn draw_slider_track(
     let handle_x = x + value.clamp(0.0, 1.0) * w - handle_w / 2.0;
     let fill_w = (handle_x - gap - x).max(0.0);
     if fill_w > 0.0 {
-        painter.fill_rrect(
-            x,
-            cy - track_h / 2.0,
-            fill_w,
-            track_h,
-            theme.shape_full(),
-            theme.primary,
-        );
+        if wave_amount >= 0.01 {
+            let pad = track_h / 2.0;
+            let end = fill_w - pad;
+            let span = w.max(1.0);
+            let amplitude = wave_amount * 2.2;
+            let mut points: Vec<(f32, f32)> = Vec::new();
+            if end <= pad {
+                points.push((x + pad, cy));
+            } else {
+                let step = ((end - pad) / 40.0).clamp(2.0, 4.0);
+                let mut px = pad;
+                while px < end {
+                    let angle = 5.0 * 2.0 * std::f32::consts::PI * px / span
+                        + wave_phase * 2.0 * std::f32::consts::PI;
+                    points.push((x + px, cy + amplitude * angle.sin()));
+                    px += step;
+                }
+                let angle = 5.0 * 2.0 * std::f32::consts::PI * end / span
+                    + wave_phase * 2.0 * std::f32::consts::PI;
+                points.push((x + end, cy + amplitude * angle.sin()));
+            }
+            if points.len() >= 2 {
+                painter.stroke_polyline(&points, track_h, theme.primary);
+            }
+        } else {
+            painter.fill_rrect(
+                x,
+                cy - track_h / 2.0,
+                fill_w,
+                track_h,
+                theme.shape_full(),
+                theme.primary,
+            );
+        }
     }
     let rem_x = handle_x + handle_w + gap;
     let rem_w = (x + w - rem_x).max(0.0);
@@ -3049,45 +3178,6 @@ fn draw_slider_track(
         theme.shape_full(),
         theme.primary,
     );
-}
-
-fn draw_content(
-    items: &[PageItem],
-    data: &SettingsData,
-    state: &mut SettingsMenuState,
-    theme: &Theme,
-    fonts: &Fonts,
-    icons: &mut IconCache,
-    scale: f32,
-    width: f32,
-    height: f32,
-    scroll: f32,
-    layout: &mut SettingsLayout,
-    content_off_x: f32,
-    content_off_y: f32,
-    now: Instant,
-) -> Pixmap {
-    let pw = (width * scale).round().max(1.0) as u32;
-    let ph = (height * scale).round().max(1.0) as u32;
-    let mut pixmap = Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
-    pixmap.fill(tiny_skia::Color::TRANSPARENT);
-    let mut painter = Painter::new(pixmap, scale, fonts, icons);
-    draw_content_painted(
-        &mut painter,
-        items,
-        data,
-        state,
-        theme,
-        scale,
-        width,
-        height,
-        scroll,
-        layout,
-        content_off_x,
-        content_off_y,
-        now,
-    );
-    painter.into_pixmap()
 }
 
 fn draw_content_painted(
@@ -3299,6 +3389,19 @@ fn draw_content_painted(
                             theme.on_surface
                         },
                     );
+                    draw_state_ripple(
+                        painter,
+                        state,
+                        &format!("row:{:?}", action),
+                        bx,
+                        by,
+                        bw,
+                        bh,
+                        theme.shape_full(),
+                        theme.on_surface,
+                        &SettingsHit::Row(action.clone()),
+                        now,
+                    );
                     layout.hits.push((
                         content_off_x + bx,
                         content_off_y + by,
@@ -3386,6 +3489,19 @@ fn draw_content_painted(
                             } else {
                                 theme.on_surface_variant
                             },
+                        );
+                        draw_state_ripple(
+                            painter,
+                            state,
+                            &format!("row:{:?}", action),
+                            bx,
+                            by,
+                            bw,
+                            bh,
+                            theme.shape_full(),
+                            theme.on_surface,
+                            &SettingsHit::Row(action.clone()),
+                            now,
                         );
                         layout.hits.push((
                             content_off_x + bx,
@@ -3759,6 +3875,19 @@ fn draw_content_painted(
                     let e2 = (ix + icon_size * p4.0, iy + icon_size * p4.1);
                     painter.stroke_polyline(&[s1, e1], 2.0, check_color);
                     painter.stroke_polyline(&[s2, e2], 2.0, check_color);
+                    draw_state_ripple(
+                        painter,
+                        state,
+                        &format!("row:{}", row_key),
+                        x0,
+                        y,
+                        w0,
+                        h,
+                        theme.shape_medium(),
+                        theme.on_surface,
+                        &SettingsHit::Row(action.clone()),
+                        now,
+                    );
                     layout.hits.push((
                         content_off_x + x0,
                         content_off_y + y,
@@ -3876,6 +4005,19 @@ fn draw_content_painted(
                         cy,
                         10.0,
                         bfg,
+                    );
+                    draw_state_ripple(
+                        painter,
+                        state,
+                        &format!("row:{}", row_key),
+                        x0,
+                        y,
+                        w0,
+                        h,
+                        theme.shape_medium(),
+                        theme.on_surface,
+                        &SettingsHit::Row(action.clone()),
+                        now,
                     );
                     layout.hits.push((
                         content_off_x + x0,
@@ -4105,7 +4247,17 @@ fn draw_content_painted(
                         dragging,
                         now,
                     );
-                    draw_slider_track(painter, theme, tx, ty, tw, visual);
+                    let (wave_amount, wave_phase) = state.slider_wave(&format!("{:?}", id), now);
+                    draw_slider_track(
+                        painter,
+                        theme,
+                        tx,
+                        ty,
+                        tw,
+                        visual,
+                        wave_amount,
+                        wave_phase,
+                    );
                     let hit_x = content_off_x + tx;
                     let hit_y = content_off_y + ty - 12.0;
                     layout.sliders.push(SliderBox {
@@ -4279,20 +4431,33 @@ fn draw_content_painted(
     }
 }
 
-pub fn blit_pixmap(dst: &mut Pixmap, src: &Pixmap, x: i32, y: i32, opacity: f32) {
-    if opacity <= 0.0 {
-        return;
-    }
-    let (w, h) = (dst.width(), dst.height());
-    let Some(mut canvas) = PixmapMut::from_bytes(dst.data_mut(), w, h) else {
-        return;
-    };
-    let paint = PixmapPaint {
-        quality: FilterQuality::Nearest,
-        opacity: opacity.clamp(0.0, 1.0),
-        blend_mode: BlendMode::SourceOver,
-    };
-    canvas.draw_pixmap(x, y, src.as_ref(), &paint, Transform::identity(), None);
+fn clip_content_hits(
+    layout: &mut SettingsLayout,
+    from: usize,
+    clip_x: f32,
+    clip_y: f32,
+    clip_w: f32,
+    clip_h: f32,
+) {
+    let x1 = clip_x + clip_w;
+    let y1 = clip_y + clip_h;
+    let mut hits = layout.hits.split_off(from);
+    hits.retain_mut(|(hx, hy, hw, hh, _)| {
+        let nx0 = (*hx).max(clip_x);
+        let ny0 = (*hy).max(clip_y);
+        let nx1 = (*hx + *hw).min(x1);
+        let ny1 = (*hy + *hh).min(y1);
+        if nx1 > nx0 && ny1 > ny0 {
+            *hx = nx0;
+            *hy = ny0;
+            *hw = nx1 - nx0;
+            *hh = ny1 - ny0;
+            true
+        } else {
+            false
+        }
+    });
+    layout.hits.extend(hits);
 }
 
 pub fn draw_settings_menu(
@@ -4475,101 +4640,73 @@ pub fn draw_settings_menu(
     layout.hits.push((width - 48.0, 15.0, 34.0, 34.0, SettingsHit::Close));
     let base = page_pos.floor() as i32;
     let frac = page_pos - base as f32;
-    let mut main_pix;
-    if frac.abs() <= 0.0001 {
+    let steady = frac.abs() <= 0.0001;
+    let ox = (content_x * scale).round();
+    let oy = (content_y * scale).round();
+    let cw = (content_w * scale).round().max(1.0);
+    let ch = (content_h * scale).round().max(1.0);
+    let mut page_indices = Vec::new();
+    if steady {
         if base >= 0 && (base as usize) < TABS.len() {
-            let idx = base as usize;
-            let fallback;
-            let items = if idx == state.tab {
-                &target_items
-            } else {
-                fallback = build_page_items(data, state, idx);
-                &fallback
-            };
-            let is_target = idx == state.tab;
-            let mut discard = SettingsLayout::default();
-            let page_layout = if is_target { &mut layout } else { &mut discard };
-            let ox = (content_x * scale).round();
-            let oy = (content_y * scale).round();
-            let cw = (content_w * scale).round().max(1.0);
-            let ch = (content_h * scale).round().max(1.0);
-            painter.set_offset_px(ox, oy);
-            painter.set_clip(ox, oy, cw, ch);
-            draw_content_painted(
-                &mut painter,
-                items,
-                data,
-                state,
-                theme,
-                scale,
-                content_w,
-                content_h,
-                if is_target { state.scroll } else { 0.0 },
-                page_layout,
-                content_x,
-                content_y,
-                now,
-            );
-            painter.clear_offset();
-            painter.clear_clip();
-            main_pix = painter.into_pixmap();
-        } else {
-            main_pix = painter.into_pixmap();
+            page_indices.push(base);
         }
     } else {
-        main_pix = painter.into_pixmap();
-        let vp_w = (content_w * scale).round().max(1.0) as u32;
-        let vp_h = (content_h * scale).round().max(1.0) as u32;
-        let mut viewport = Pixmap::new(vp_w, vp_h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
-        viewport.fill(tiny_skia::Color::TRANSPARENT);
-        let mut page_indices = vec![base];
+        page_indices.push(base);
         page_indices.push(base + 1);
-        for idx in page_indices {
-            if idx < 0 || idx >= TABS.len() as i32 {
-                continue;
-            }
-            let dx_logical = (idx as f32 - page_pos) * content_w;
-            if dx_logical <= -content_w + 0.01 || dx_logical >= content_w - 0.01 {
-                continue;
-            }
-            let idx = idx as usize;
-            let fallback;
-            let items = if idx == state.tab {
-                &target_items
-            } else {
-                fallback = build_page_items(data, state, idx);
-                &fallback
-            };
-            let is_target = idx == state.tab;
-            let mut discard = SettingsLayout::default();
-            let page_layout = if is_target { &mut layout } else { &mut discard };
-            let content_pix = draw_content(
-                items,
-                data,
-                state,
-                theme,
-                fonts,
-                icons,
-                scale,
-                content_w,
-                content_h,
-                if is_target { state.scroll } else { 0.0 },
-                page_layout,
-                content_x + dx_logical,
-                content_y,
-                now,
-            );
-            let dx_px = (dx_logical * scale).round() as i32;
-            blit_pixmap(&mut viewport, &content_pix, dx_px, 0, 1.0);
-        }
-        blit_pixmap(
-            &mut main_pix,
-            &viewport,
-            (content_x * scale).round() as i32,
-            (content_y * scale).round() as i32,
-            1.0,
-        );
     }
+    painter.set_clip(ox, oy, cw, ch);
+    for idx in page_indices {
+        let dx_logical = if steady {
+            0.0
+        } else {
+            (idx as f32 - page_pos) * content_w
+        };
+        if !steady && (dx_logical <= -content_w + 0.01 || dx_logical >= content_w - 0.01) {
+            continue;
+        }
+        if idx < 0 || idx >= TABS.len() as i32 {
+            continue;
+        }
+        let idx = idx as usize;
+        let fallback;
+        let items = if idx == state.tab {
+            &target_items
+        } else {
+            fallback = build_page_items(data, state, idx);
+            &fallback
+        };
+        let is_target = idx == state.tab;
+        let mut discard = SettingsLayout::default();
+        let hits_before = layout.hits.len();
+        let page_layout = if is_target && steady {
+            &mut layout
+        } else {
+            &mut discard
+        };
+        let px = ((content_x + dx_logical) * scale).round();
+        painter.set_offset_px(px, oy);
+        draw_content_painted(
+            &mut painter,
+            items,
+            data,
+            state,
+            theme,
+            scale,
+            content_w,
+            content_h,
+            if is_target { state.scroll } else { 0.0 },
+            page_layout,
+            content_x + dx_logical,
+            content_y,
+            now,
+        );
+        if is_target && steady {
+            clip_content_hits(&mut layout, hits_before, content_x, content_y, content_w, content_h);
+        }
+    }
+    painter.clear_offset();
+    painter.clear_clip();
+    let main_pix = painter.into_pixmap();
     let scrollbar_alpha = state.scrollbar_alpha(now);
     if layout.max_scroll > 0.0 && scrollbar_alpha > 0.001 {
         let mut painter = Painter::new_on_existing(main_pix, scale, fonts, icons);

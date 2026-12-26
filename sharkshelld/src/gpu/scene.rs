@@ -122,30 +122,48 @@ impl Scene {
         pb.finish()
     }
 
-    fn blend_glyph(pixmap: &mut Pixmap, metrics: (u32, u32), bitmap: &[u8], gx: i32, gy: i32, color: [u8; 4]) {
+    fn blend_glyph(
+        pixmap: &mut Pixmap,
+        metrics: (u32, u32),
+        bitmap: &[u8],
+        gx: i32,
+        gy: i32,
+        color: [u8; 4],
+        clip: Option<[f32; 4]>,
+    ) {
         let (mw, mh) = metrics;
         if color[3] == 0 || mw == 0 || mh == 0 {
             return;
         }
         let pw = pixmap.width() as i32;
         let ph = pixmap.height() as i32;
+        let (cx0, cy0, cx1, cy1) = match clip {
+            Some(c) => (
+                c[0].ceil() as i32,
+                c[1].ceil() as i32,
+                c[2].floor() as i32,
+                c[3].floor() as i32,
+            ),
+            None => (0, 0, pw, ph),
+        };
+        let x0 = gx.max(0).max(cx0);
+        let y0 = gy.max(0).max(cy0);
+        let x1 = (gx + mw as i32).min(pw).min(cx1);
+        let y1 = (gy + mh as i32).min(ph).min(cy1);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
         let data = pixmap.data_mut();
         let cr = color[0] as u32;
         let cg = color[1] as u32;
         let cb = color[2] as u32;
         let ca = color[3] as u32;
-        for row in 0..mh {
-            let py = gy + row as i32;
-            if py < 0 || py >= ph {
-                continue;
-            }
-            let src_row = &bitmap[row as usize * mw as usize..(row as usize + 1) * mw as usize];
-            for col in 0..mw {
-                let px = gx + col as i32;
-                if px < 0 || px >= pw {
-                    continue;
-                }
-                let cov = src_row[col as usize] as u32;
+        for py in y0..y1 {
+            let row = (py - gy) as usize;
+            let src_row = &bitmap[row * mw as usize..(row + 1) * mw as usize];
+            for px in x0..x1 {
+                let col = (px - gx) as usize;
+                let cov = src_row[col] as u32;
                 if cov == 0 {
                     continue;
                 }
@@ -168,7 +186,46 @@ impl Scene {
     }
 
     pub fn render_cpu(&self, pixmap: &mut Pixmap) {
+        let pw_full = pixmap.width();
+        let ph_full = pixmap.height();
+        let mut clip_rects: Vec<[f32; 4]> = Vec::new();
+        let mut clip_masks: Vec<Option<Mask>> = Vec::new();
         for command in &self.commands {
+            if let Command::ClipPush { x, y, w, h } = command {
+                let mut rect = [*x, *y, *x + *w, *y + *h];
+                if let Some(parent) = clip_rects.last() {
+                    rect[0] = rect[0].max(parent[0]);
+                    rect[1] = rect[1].max(parent[1]);
+                    rect[2] = rect[2].min(parent[2]);
+                    rect[3] = rect[3].min(parent[3]);
+                }
+                clip_rects.push(rect);
+                let mask = if rect[2] > rect[0] && rect[3] > rect[1] {
+                    Mask::new(pw_full, ph_full).map(|mut m| {
+                        if let Some(r) =
+                            Rect::from_xywh(rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1])
+                        {
+                            let path = PathBuilder::from_rect(r);
+                            m.fill_path(&path, FillRule::Winding, false, Transform::identity());
+                        }
+                        m
+                    })
+                } else {
+                    None
+                };
+                clip_masks.push(mask);
+                continue;
+            }
+            if matches!(command, Command::ClipPop) {
+                clip_rects.pop();
+                clip_masks.pop();
+                continue;
+            }
+            if matches!(clip_masks.last(), Some(None)) {
+                continue;
+            }
+            let clip_mask = clip_masks.last().and_then(|mask| mask.as_ref());
+            let clip_rect = clip_rects.last().copied();
             match command {
                 Command::ClipPush { .. } | Command::ClipPop => {}
                 Command::Rect { x, y, w, h, color } => {
@@ -180,7 +237,7 @@ impl Scene {
                     };
                     pixmap
                         .as_mut()
-                        .fill_rect(rect, &Self::paint(*color), Transform::identity(), None);
+                        .fill_rect(rect, &Self::paint(*color), Transform::identity(), clip_mask);
                 }
                 Command::RRect {
                     x,
@@ -201,7 +258,7 @@ impl Scene {
                         &Self::paint(*color),
                         FillRule::Winding,
                         Transform::identity(),
-                        None,
+                        clip_mask,
                     );
                 }
                 Command::RRectStroke {
@@ -231,7 +288,7 @@ impl Scene {
                         &Self::paint(*color),
                         &stroke,
                         Transform::identity(),
-                        None,
+                        clip_mask,
                     );
                 }
                 Command::CircleClip {
@@ -250,22 +307,28 @@ impl Scene {
                     }
                     let pw = pixmap.width() as i32;
                     let ph = pixmap.height() as i32;
-                    let bx0 = (cx - radius - 1.0)
+                    let mut bx0 = (cx - radius - 1.0)
                         .floor()
                         .max(clip_x.floor())
                         .max(0.0) as i32;
-                    let by0 = (cy - radius - 1.0)
+                    let mut by0 = (cy - radius - 1.0)
                         .floor()
                         .max(clip_y.floor())
                         .max(0.0) as i32;
-                    let bx1 = (cx + radius + 1.0)
+                    let mut bx1 = (cx + radius + 1.0)
                         .ceil()
                         .min((clip_x + clip_w).ceil())
                         .min(pw as f32) as i32;
-                    let by1 = (cy + radius + 1.0)
+                    let mut by1 = (cy + radius + 1.0)
                         .ceil()
                         .min((clip_y + clip_h).ceil())
                         .min(ph as f32) as i32;
+                    if let Some(c) = clip_rect {
+                        bx0 = bx0.max(c[0].ceil() as i32);
+                        by0 = by0.max(c[1].ceil() as i32);
+                        bx1 = bx1.min(c[2].floor() as i32);
+                        by1 = by1.min(c[3].floor() as i32);
+                    }
                     if bx0 >= bx1 || by0 >= by1 {
                         continue;
                     }
@@ -301,9 +364,9 @@ impl Scene {
                         Transform::identity(),
                         Some(&mask),
                     );
-                    let pw_full = pixmap.width();
-                    let ph_full = pixmap.height();
-                    let Some(mut canvas) = PixmapMut::from_bytes(pixmap.data_mut(), pw_full, ph_full)
+                    let full_w = pixmap.width();
+                    let full_h = pixmap.height();
+                    let Some(mut canvas) = PixmapMut::from_bytes(pixmap.data_mut(), full_w, full_h)
                     else {
                         continue;
                     };
@@ -317,7 +380,7 @@ impl Scene {
                         tmp.as_ref(),
                         &paint,
                         Transform::identity(),
-                        None,
+                        clip_mask,
                     );
                 }
                 Command::Segment {
@@ -348,7 +411,7 @@ impl Scene {
                         &Self::paint(*color),
                         &stroke,
                         Transform::identity(),
-                        None,
+                        clip_mask,
                     );
                 }
                 Command::Glyph {
@@ -359,7 +422,7 @@ impl Scene {
                     data,
                     color,
                 } => {
-                    Self::blend_glyph(pixmap, (*w, *h), data, *x, *y, *color);
+                    Self::blend_glyph(pixmap, (*w, *h), data, *x, *y, *color, clip_rect);
                 }
                 Command::Pixmap {
                     x,
@@ -398,7 +461,7 @@ impl Scene {
                         source,
                         &paint,
                         Transform::from_row(sx, 0.0, 0.0, sy, *x, *y),
-                        None,
+                        clip_mask,
                     );
                 }
             }
