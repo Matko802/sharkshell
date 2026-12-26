@@ -1216,7 +1216,6 @@ pub struct TrayMenuData<'a> {
     pub state: &'a DaemonState,
     pub entries: &'a [MenuEntry],
     pub expanded: &'a HashSet<i32>,
-    pub loaded: bool,
     pub scroll: f32,
     pub hover: Option<usize>,
 }
@@ -1394,31 +1393,6 @@ pub fn draw_tray_menu(
             is_child: spec.is_child,
         });
         y += h;
-    }
-    if !data.loaded {
-        let mut p = Painter::new(pixmap, s, fonts, icons);
-        let card_color = theme
-            .surface_container_low
-            .with_alpha(theme.surface_alpha());
-        let radius = theme.corner.round() as f32;
-        p.fill_rrect(0.0, 0.0, card_w, card_h, radius, card_color);
-        p.stroke_rrect(
-            0.0,
-            0.0,
-            card_w,
-            card_h,
-            radius,
-            1.0 / s,
-            theme.primary,
-        );
-        p.draw_text_centered(
-            "Loading...",
-            card_w / 2.0,
-            card_h / 2.0,
-            12.0,
-            theme.on_surface_variant,
-        );
-        return (p.into_pixmap(), layout);
     }
     let cw = (viewport_w * s).round().max(1.0) as u32;
     let ch = (viewport_h * s).round().max(1.0) as u32;

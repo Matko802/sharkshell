@@ -90,7 +90,6 @@ enum AppEvent {
     VisFrame(u64, Vec<f64>),
     VisExit(u64),
     Tray(Vec<TrayItem>),
-    TrayMenuResult(u64, Option<Vec<MenuEntry>>),
     SettingsInfo(settings_menu::InfoData, u64),
     SettingsAudio(settings_menu::AudioData, u64),
     SettingsPerf(settings_menu::PerfData, u64),
@@ -178,10 +177,8 @@ struct TrayMenuState {
     bus: String,
     menu_path: String,
     entries: Vec<MenuEntry>,
-    loaded: bool,
     expanded: HashSet<i32>,
     scroll: f32,
-    request_id: u64,
     anchor_x: f32,
 }
 
@@ -486,7 +483,6 @@ struct App {
     menu: Option<TrayMenuState>,
     menu_surface: Option<TrayMenuSurface>,
     menu_backdrop: Option<TrayMenuBackdrop>,
-    menu_request_id: u64,
     settings: SettingsHub,
     settings_surface: Option<SettingsSurface>,
     settings_backdrop: Option<TrayMenuBackdrop>,
@@ -545,7 +541,6 @@ impl App {
             menu: None,
             menu_surface: None,
             menu_backdrop: None,
-            menu_request_id: 0,
             settings: SettingsHub::new(),
             settings_surface: None,
             settings_backdrop: None,
@@ -1144,6 +1139,7 @@ impl App {
         if item.menu_path.is_empty() {
             return;
         }
+        let entries = tray::fetch_menu(item.bus.clone(), item.menu_path.clone()).unwrap_or_default();
         let Some(bar) = self.surfaces.get(index) else {
             return;
         };
@@ -1195,7 +1191,7 @@ impl App {
         let scale = self.create_scale_state(&surface, qh, output_scale);
         let (card_w, card_h) = tray_menu_card_size(
             &self.fonts,
-            &[],
+            &entries,
             &HashSet::new(),
             scale.render_scale(),
         );
@@ -1235,25 +1231,14 @@ impl App {
             hover: None,
             pointer: (-1.0, -1.0),
         });
-        self.menu_request_id += 1;
-        let request_id = self.menu_request_id;
         self.menu = Some(TrayMenuState {
             owner_key: item.key.clone(),
             bus: item.bus.clone(),
             menu_path: item.menu_path.clone(),
-            entries: Vec::new(),
-            loaded: false,
+            entries,
             expanded: HashSet::new(),
             scroll: 0.0,
-            request_id,
             anchor_x,
-        });
-        let tx = self.event_tx.clone();
-        let bus = item.bus.clone();
-        let menu_path = item.menu_path.clone();
-        thread::spawn(move || {
-            let result = tray::fetch_menu(bus, menu_path);
-            let _ = tx.send(AppEvent::TrayMenuResult(request_id, result));
         });
     }
 
@@ -1447,7 +1432,6 @@ impl App {
             state: &self.state,
             entries: &menu.entries,
             expanded: &menu.expanded,
-            loaded: menu.loaded,
             scroll: menu.scroll,
             hover: surface.hover,
         };
@@ -1809,16 +1793,6 @@ impl App {
                     self.close_tray_menu();
                 }
                 self.redraw_all();
-            }
-            AppEvent::TrayMenuResult(request_id, result) => {
-                if self.menu.as_ref().map(|m| m.request_id) == Some(request_id) {
-                    if let Some(menu) = self.menu.as_mut() {
-                        menu.entries = result.unwrap_or_default();
-                        menu.loaded = true;
-                        menu.scroll = 0.0;
-                    }
-                    self.redraw_menu_and_refresh();
-                }
             }
             AppEvent::SettingsInfo(info, generation) => {
                 if generation == self.settings_info_gen {
