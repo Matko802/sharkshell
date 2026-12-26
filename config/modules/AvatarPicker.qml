@@ -99,7 +99,7 @@ Scope {
   }
 
   function clearAvatar() {
-    AvatarState.clear()
+    Daemon.clearAvatar()
   }
 
   IpcHandler {
@@ -186,7 +186,7 @@ Scope {
       root.currentDir = entry.fullPath
       root.refresh()
     } else {
-      AvatarState.set(entry.fullPath)
+      Daemon.setAvatar(entry.fullPath)
       root.requestClose()
     }
   }
@@ -259,7 +259,7 @@ Scope {
     color: "transparent"
     WlrLayershell.namespace: "quickshell-modal"
     BackgroundEffect.blurRegion: Region {
-      item: TransparencyState.transparent ? panelBlur : null
+      item: Daemon.transparent ? panelBlur : null
       radius: panelBlur.radius
     }
     WlrLayershell.layer: WlrLayer.Overlay

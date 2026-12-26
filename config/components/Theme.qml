@@ -15,29 +15,29 @@ Singleton {
   readonly property int animFast: 90
   readonly property int animDefault: 140
   readonly property real surfaceAlpha: {
-    if (!TransparencyState.transparent)
+    if (!Daemon.transparent)
       return 1.0
-    const alpha = 1.0 - TransparencyState.amount
-    return DynamicTheme.darkMode ? alpha : Math.max(alpha, 0.9)
+    const alpha = 1.0 - Daemon.transparencyAmount
+    return Daemon.themeDarkMode ? alpha : Math.max(alpha, 0.9)
   }
   readonly property int easingOut: Easing.OutCubic
   readonly property int animSwipe: 260
   readonly property int easingSwipe: Easing.InOutCubic
 
-  property color bgBase: DynamicTheme.bg
+  property color bgBase: Daemon.themeBg
   property color bg: Qt.rgba(bgBase.r, bgBase.g, bgBase.b, root.surfaceAlpha)
   Behavior on bg { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
-  property color bgAltBase: DynamicTheme.bgAlt
+  property color bgAltBase: Daemon.themeBgAlt
   property color bgAlt: Qt.rgba(bgAltBase.r, bgAltBase.g, bgAltBase.b, root.surfaceAlpha)
-  property color fg: DynamicTheme.fg
+  property color fg: Daemon.themeFg
   Behavior on fg { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
-  property color outline: DynamicTheme.outline
-  property color border: DynamicTheme.border
-  property color borderStrong: DynamicTheme.borderStrong
-  property color muted: DynamicTheme.muted
-  property color muted2: DynamicTheme.muted2
+  property color outline: Daemon.themeOutline
+  property color border: Daemon.themeBorder
+  property color borderStrong: Daemon.themeBorderStrong
+  property color muted: Daemon.themeMuted
+  property color muted2: Daemon.themeMuted2
   readonly property color error: "#ff5555"
-  property color lockBgBase: TransparencyState.transparent ? DynamicTheme.bg : "#000000"
+  property color lockBgBase: Daemon.transparent ? Daemon.themeBg : "#000000"
   property color lockBg: Qt.rgba(lockBgBase.r, lockBgBase.g, lockBgBase.b, root.surfaceAlpha)
   FontLoader {
     id: materialLoader

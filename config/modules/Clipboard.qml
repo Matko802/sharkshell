@@ -288,10 +288,10 @@ Scope {
     color: "transparent"
     WlrLayershell.namespace: "quickshell-modal"
     BackgroundEffect.blurRegion: Region {
-      item: TransparencyState.transparent && card.cardProg > 0 ? cardBlur : null
+      item: Daemon.transparent && card.cardProg > 0 ? cardBlur : null
       radius: cardBlur.radius
       Region {
-        item: TransparencyState.transparent && card.cardProg > 0 ? pillBlur : null
+        item: Daemon.transparent && card.cardProg > 0 ? pillBlur : null
         radius: pillBlur.radius
       }
     }

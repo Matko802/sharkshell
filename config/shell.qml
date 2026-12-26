@@ -19,7 +19,7 @@ ShellRoot {
   readonly property var activeTop: ToplevelManager.activeToplevel
   readonly property bool fsActive: root.activeTop != null && root.activeTop.fullscreen
   readonly property bool barShown: barEnabled && (!root.fsActive
-    || launcher.open || ControlState.open || ClockState.open || SettingsState.open
+    || launcher.open || Daemon.controlOpen || Daemon.clockOpen || Daemon.settingsOpen
     || emojiPicker.open || clipboard.open)
 
   function screenName(s) {
@@ -34,16 +34,7 @@ ShellRoot {
     Daemon.send({
       op: "ui.bar",
       bar_enabled: root.barEnabled,
-      bar_shown: root.barShown,
-      overview: OverviewState.open,
-      clock_open: ClockState.open,
-      clock_tab: ClockState.tab,
-      clock_screen: root.screenName(ClockState.screen),
-      control_open: ControlState.open,
-      control_screen: root.screenName(ControlState.screen),
-      settings_open: SettingsState.open,
-      settings_screen: root.screenName(SettingsState.screen),
-      menu_open: ClockState.open || SettingsState.open
+      bar_shown: root.barShown
     })
   }
 
@@ -68,12 +59,32 @@ ShellRoot {
         s = screens[0]
       const win = s ? ({ screen: s }) : null
       if (section === "clock")
-        ClockState.toggle(win)
+        Daemon.toggleClock(win)
       else if (section === "control" || section === "quick")
-        ControlState.toggle(win)
+        Daemon.toggleControl(win)
       else if (section === "settings")
-        SettingsState.openTab(Number(tab) || 0, win)
+        Daemon.openSettingsTab(Number(tab) || 0, win)
     }
+  }
+
+  IpcHandler {
+    target: "clock"
+    function toggle(): void { Daemon.toggleClock("") }
+    function open(): void { Daemon.openClock() }
+    function close(): void { Daemon.closeClock() }
+  }
+
+  IpcHandler {
+    target: "control"
+    function toggle(): void { Daemon.toggleControl("") }
+    function close(): void { Daemon.closeControl() }
+  }
+
+  IpcHandler {
+    target: "settings"
+    function toggle(): void { Daemon.toggleSettings("") }
+    function open(): void { Daemon.openSettingsTab(Daemon.settingsStartTab, "") }
+    function close(): void { Daemon.closeSettings() }
   }
 
   IpcHandler {
@@ -85,54 +96,48 @@ ShellRoot {
 
   IpcHandler {
     target: "lock"
-    function lock(): void { LockState.locked = true }
+    function lock(): void { Daemon.setLocked(true) }
     function toggleBlur(): void { root.lockBlurEnabled = !root.lockBlurEnabled }
     function setBlur(v: bool): void { root.lockBlurEnabled = v }
   }
 
-  Binding {
-    target: IdleState
-    property: "fullscreenActive"
-    value: root.fsActive
+  IpcHandler {
+    target: "idle"
+    function setLock(v: real): void { Daemon.setIdleLockTimeout(v) }
+    function setScreenOff(v: real): void { Daemon.setIdleScreenOffDelay(v) }
+    function setLockedScreenOff(v: real): void { Daemon.setIdleLockedScreenOffDelay(v) }
+    function setSuspend(v: real): void { Daemon.setIdleSuspendTimeout(v) }
+  }
+
+  IpcHandler {
+    target: "perf"
+    function set(m: string): void { Daemon.perfSetMode(m) }
+    function cycle(): void { Daemon.perfCycle() }
+    function get(): string { return Daemon.perfMode }
+  }
+
+  IpcHandler {
+    target: "icontheme"
+    function set(name: string): void { Daemon.setIconTheme(name) }
+    function cycle(): void { Daemon.cycleIconTheme() }
+    function rescan(): void { Daemon.rescanIconThemes() }
+    function state(): string {
+      return "current=" + Daemon.iconThemeCurrent + " themes=" + Daemon.iconThemeThemes.length
+    }
   }
 
   Connections {
-    target: LockState
+    target: root
+    function onFsActiveChanged() {
+      Daemon.setIdleFullscreenActive(root.fsActive)
+    }
+  }
+
+  Connections {
+    target: Daemon
     function onLockedChanged() {
-      NotificationServer.setDnd(LockState.locked)
-      Daemon.send({ op: "ui.lock", locked: LockState.locked })
+      Daemon.notifSetDnd(Daemon.locked)
     }
-  }
-
-  Connections {
-    target: NotificationServer
-    function onMeaningfulCountChanged() {
-      Daemon.send({ op: "ui.notif", meaningful_count: NotificationServer.meaningfulCount })
-    }
-  }
-
-  Connections {
-    target: OverviewState
-    function onOpenChanged() { root.sendBarUi() }
-  }
-
-  Connections {
-    target: ClockState
-    function onOpenChanged() { root.sendBarUi() }
-    function onTabChanged() { root.sendBarUi() }
-    function onScreenChanged() { root.sendBarUi() }
-  }
-
-  Connections {
-    target: ControlState
-    function onOpenChanged() { root.sendBarUi() }
-    function onScreenChanged() { root.sendBarUi() }
-  }
-
-  Connections {
-    target: SettingsState
-    function onOpenChanged() { root.sendBarUi() }
-    function onScreenChanged() { root.sendBarUi() }
   }
 
   Connections {
@@ -165,11 +170,11 @@ ShellRoot {
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "quickshell"
         WlrLayershell.layer: WlrLayer.Top
-        WlrLayershell.keyboardFocus: ClockState.open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+        WlrLayershell.keyboardFocus: Daemon.clockOpen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
         visible: menuBox.shown
         mask: Region { item: menuBox.shown ? inputMenu : null }
         BackgroundEffect.blurRegion: Region {
-          item: TransparencyState.transparent && menuBox.shown ? menuBox.blurItem : null
+          item: Daemon.transparent && menuBox.shown ? menuBox.blurItem : null
           radius: menuBox.blurItem ? menuBox.blurItem.radius : 0
         }
         Item {
@@ -212,11 +217,11 @@ ShellRoot {
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "quickshell"
         WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.keyboardFocus: ControlState.open && (!ControlState.screen || ControlState.screen === qsWindow.modelData) ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
-        visible: ControlState.open || controlCard.shown
+        WlrLayershell.keyboardFocus: Daemon.controlOpen && (!Daemon.controlScreen || Daemon.controlScreen === qsWindow.modelData.name) ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+        visible: Daemon.controlOpen || controlCard.shown
         mask: Region { item: controlCard.visible ? controlCard.cardItem : null }
         BackgroundEffect.blurRegion: Region {
-          item: TransparencyState.transparent && controlCard.shown && (!ControlState.screen || ControlState.screen === qsWindow.modelData) ? controlCard.blurItem : null
+          item: Daemon.transparent && controlCard.shown && (!Daemon.controlScreen || Daemon.controlScreen === qsWindow.modelData.name) ? controlCard.blurItem : null
           radius: controlCard.blurItem ? controlCard.blurItem.radius : 0
         }
 
@@ -259,7 +264,7 @@ ShellRoot {
           || (clipboard.open || clipboard.closePending)
           || (wallpaperPicker.opened || wallpaperPicker.closePending)
           || (avatarPicker.opened || avatarPicker.closePending)
-          || ControlState.open
+          || Daemon.controlOpen
 
         sourceComponent: Component {
           PanelWindow {
@@ -281,12 +286,12 @@ ShellRoot {
                 launcher.requestClose()
                 emojiPicker.requestClose()
                 clipboard.requestClose()
-                PowerState.requestClose()
+                Daemon.requestClosePower()
                 wallpaperPicker.requestClose()
                 avatarPicker.requestClose()
-                ControlState.close()
-                ClockState.close()
-                SettingsState.close()
+                Daemon.closeControl()
+                Daemon.closeClock()
+                Daemon.closeSettings()
               }
             }
           }
@@ -317,12 +322,12 @@ ShellRoot {
       launcher.forceClose()
       emojiPicker.forceClose()
       clipboard.forceClose()
-      PowerState.forceClose()
+      Daemon.forceClosePower()
       wallpaperPicker.forceClose()
       avatarPicker.forceClose()
-      ControlState.close()
-      ClockState.close()
-      SettingsState.close()
+      Daemon.closeControl()
+      Daemon.closeClock()
+      Daemon.closeSettings()
     }
   }
   PowerMenu {
@@ -334,7 +339,7 @@ ShellRoot {
       Loader {
         id: wakeGuardLoader
         required property var modelData
-        active: IdleState.wakeGuard && !LockState.locked
+        active: Daemon.idleWakeGuard && !Daemon.locked
 
         sourceComponent: Component {
           PanelWindow {
@@ -368,12 +373,12 @@ ShellRoot {
 
               Keys.onPressed: function(event) {
                 event.accepted = true
-                IdleState.wake()
+                Daemon.wake()
               }
 
               Keys.onReleased: function(event) {
                 event.accepted = true
-                IdleState.wakeRelease()
+                Daemon.wakeRelease()
               }
 
               MouseArea {
@@ -382,15 +387,15 @@ ShellRoot {
                 hoverEnabled: false
                 onPressed: function(mouse) {
                   mouse.accepted = true
-                  IdleState.wake()
+                  Daemon.wake()
                 }
                 onReleased: function(mouse) {
                   mouse.accepted = true
-                  IdleState.wakeRelease()
+                  Daemon.wakeRelease()
                 }
                 onWheel: function(wheel) {
                   wheel.accepted = true
-                  IdleState.wake()
+                  Daemon.wake()
                 }
               }
             }
@@ -400,7 +405,7 @@ ShellRoot {
     }
   }
   function syncLockLoaded() {
-    if (LockState.locked) {
+    if (Daemon.locked) {
       lockUnloadTimer.stop()
       root.lockLoaded = true
     } else if (root.lockLoaded) {
@@ -412,21 +417,20 @@ ShellRoot {
     id: lockUnloadTimer
     interval: 1500
     onTriggered: {
-      if (!LockState.locked)
+      if (!Daemon.locked)
         root.lockLoaded = false
     }
   }
 
   Connections {
-    target: LockState
+    target: Daemon
     function onLockedChanged() { root.syncLockLoaded() }
   }
 
   Component.onCompleted: {
     root.syncLockLoaded()
     root.sendBarUi()
-    Daemon.send({ op: "ui.lock", locked: LockState.locked })
-    Daemon.send({ op: "ui.notif", meaningful_count: NotificationServer.meaningfulCount })
+    Daemon.notifSetDnd(Daemon.locked)
   }
 
   Loader {
@@ -464,11 +468,11 @@ ShellRoot {
     }
 
     function trigger() {
-      if (!osd.armed || ControlState.open || LockState.locked)
+      if (!osd.armed || Daemon.controlOpen || Daemon.locked)
         return
       osd.showCard()
-      if (ControlState.sliderDrags === 0)
-        Audio.playVolumeSound()
+      if (Daemon.controlSliderDrags === 0)
+        Daemon.playVolumeSound()
     }
 
     Timer {
@@ -511,7 +515,7 @@ ShellRoot {
           color: "transparent"
           WlrLayershell.namespace: "quickshell-modal"
           BackgroundEffect.blurRegion: Region {
-            item: TransparencyState.transparent && bar.visible ? osdBlur : null
+            item: Daemon.transparent && bar.visible ? osdBlur : null
             radius: osdBlur.radius
           }
           WlrLayershell.layer: WlrLayer.Overlay
@@ -549,7 +553,7 @@ ShellRoot {
     property var targetScreen
     property bool keepLoaded: false
     property bool cardOpen: false
-    readonly property bool targetOpen: ControlState.open && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
+    readonly property bool targetOpen: Daemon.controlOpen && (!Daemon.controlScreen || Daemon.controlScreen === Daemon.screenKey(ccCard.targetScreen))
     readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
     readonly property real cardWidth: Pixel.snap(356, ccCard.dpr)
     readonly property bool shown: cardLoader.item ? cardLoader.item.shown : false
@@ -558,7 +562,7 @@ ShellRoot {
     readonly property Item blurItem: controlBlur
     readonly property Item cardItem: cardLoader.item ? cardLoader.item : null
 
-    visible: ccCard.shown && (!ControlState.screen || ControlState.screen === ccCard.targetScreen)
+    visible: ccCard.shown && (!Daemon.controlScreen || Daemon.controlScreen === Daemon.screenKey(ccCard.targetScreen))
 
     function startOpen() {
       if (!ccCard.targetOpen || !ccCard.keepLoaded || !cardLoader.item)
@@ -650,47 +654,47 @@ ShellRoot {
     property bool keepLoaded: false
 
     Connections {
-      target: PowerState
-      function onOpenChanged() {
-        if (PowerState.open)
+      target: Daemon
+      function onPowerOpenChanged() {
+        if (Daemon.powerOpen)
           root.keepLoaded = true
       }
-      function onClosePendingChanged() {
-        if (!PowerState.closePending && !PowerState.open && powerLoader.item)
+      function onPowerClosePendingChanged() {
+        if (!Daemon.powerClosePending && !Daemon.powerOpen && powerLoader.item)
           powerLoader.item.releaseIfClosed()
       }
     }
 
     Component.onCompleted: {
-      if (PowerState.open)
+      if (Daemon.powerOpen)
         root.keepLoaded = true
     }
 
     IpcHandler {
       target: "power"
       function toggle() {
-        PowerState.toggle()
+        Daemon.togglePower()
       }
       function close() {
-        PowerState.forceClose()
+        Daemon.forceClosePower()
       }
     }
 
     Loader {
       id: powerLoader
       active: root.keepLoaded
-      onLoaded: if (item && PowerState.open) item.focusPower()
+      onLoaded: if (item && Daemon.powerOpen) item.focusPower()
       sourceComponent: Component {
         PanelWindow {
           id: powerWindow
           property bool appearReady: false
-          function focusPower() { if (PowerState.open) panel.forceActiveFocus() }
+          function focusPower() { if (Daemon.powerOpen) panel.forceActiveFocus() }
           function releaseIfClosed() {
-            if (!PowerState.open && !PowerState.closePending && panel.offsetScale >= 0.999)
+            if (!Daemon.powerOpen && !Daemon.powerClosePending && panel.offsetScale >= 0.999)
               root.keepLoaded = false
           }
           Component.onCompleted: {
-            if (visible && PowerState.open)
+            if (visible && Daemon.powerOpen)
               panel.forceActiveFocus()
             Qt.callLater(function() {
               powerWindow.appearReady = true
@@ -705,21 +709,21 @@ ShellRoot {
           color: "transparent"
           WlrLayershell.namespace: "quickshell-modal"
           BackgroundEffect.blurRegion: Region {
-            item: TransparencyState.transparent ? powerBlur : null
+            item: Daemon.transparent ? powerBlur : null
             radius: powerBlur.radius
           }
           WlrLayershell.layer: WlrLayer.Overlay
           WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-          visible: (PowerState.open || PowerState.closePending || panel.offsetScale < 0.999) && !LockState.locked
+          visible: (Daemon.powerOpen || Daemon.powerClosePending || panel.offsetScale < 0.999) && !Daemon.locked
 
           onVisibleChanged: {
-            if (visible && PowerState.open)
+            if (visible && Daemon.powerOpen)
               panel.forceActiveFocus()
           }
 
       MouseArea {
         anchors.fill: parent
-        onClicked: PowerState.requestClose()
+        onClicked: Daemon.requestClosePower()
       }
 
       Rectangle {
@@ -735,17 +739,17 @@ ShellRoot {
       Item {
         id: panel
         readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
-        property real offsetScale: PowerState.open && powerWindow.appearReady ? 0 : 1
+        property real offsetScale: Daemon.powerOpen && powerWindow.appearReady ? 0 : 1
         width: tiles.width
         height: tiles.height
         x: Pixel.snap((parent.width - width) / 2, panel.dpr)
         y: Pixel.snap(Theme.barHeight + 10, panel.dpr) - (height + Theme.barHeight + 22) * offsetScale
-        opacity: TransparencyState.transparent ? 1 : 1 - offsetScale
+        opacity: Daemon.transparent ? 1 : 1 - offsetScale
         focus: true
         Behavior on offsetScale { Anim {} }
 
         onOffsetScaleChanged: {
-          if (offsetScale >= 0.999 && !PowerState.open && !PowerState.closePending) {
+          if (offsetScale >= 0.999 && !Daemon.powerOpen && !Daemon.powerClosePending) {
             Qt.callLater(function() {
               if (panel.offsetScale >= 0.999)
                 powerWindow.releaseIfClosed()
@@ -756,7 +760,7 @@ ShellRoot {
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: function(event) {
           if (event.key === Qt.Key_Escape) {
-            PowerState.requestClose()
+            Daemon.requestClosePower()
             event.accepted = true
           } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
             tiles.activate(tiles.selIdx)
@@ -781,7 +785,7 @@ ShellRoot {
         PowerMenuTiles {
           id: tiles
           anchors.centerIn: parent
-          open: PowerState.open
+          open: Daemon.powerOpen
         }
       }
     }
@@ -793,16 +797,16 @@ ShellRoot {
     id: window
 
     readonly property bool wallpaperPaused: {
-      if (IdleState.gaming || LockState.locked || OverviewState.open)
+      if (Daemon.idleGaming || Daemon.locked || Daemon.overviewOpen)
         return true
-      const mode = WallpaperState.pauseMode
+      const mode = Daemon.wallpaperPauseMode
       if (mode === "fullscreen")
         return root.fsActive
       if (mode === "window")
         return root.activeTop !== null
       return false
     }
-    readonly property bool liquidCover: VisualizerState.followMusic && DynamicTheme.coverPath !== ""
+    readonly property bool liquidCover: Daemon.visualizerFollowMusic && Daemon.themeCoverPath !== ""
     readonly property bool liquidReady: liquidLoader.item ? liquidLoader.item.ready : false
 
     anchors.top: true
@@ -819,7 +823,7 @@ ShellRoot {
 
       anchors.fill: parent
       clip: true
-      layer.enabled: OverviewState.open
+      layer.enabled: Daemon.overviewOpen
       layer.smooth: true
       layer.textureSize: Qt.size(Math.max(1, Math.round(bg.width * 0.5)), Math.max(1, Math.round(bg.height * 0.5)))
       layer.effect: MultiEffect {
@@ -839,11 +843,11 @@ ShellRoot {
         sourceComponent: Component {
           LiquidBackground {
             anchors.fill: parent
-            filePath: window.liquidCover ? DynamicTheme.coverPath : ""
-            sourceRatio: DynamicTheme.coverRatio
+            filePath: window.liquidCover ? Daemon.themeCoverPath : ""
+            sourceRatio: Daemon.themeCoverRatio
             backgroundColor: M3.surface
             paused: window.wallpaperPaused
-            playing: MediaState.playing
+            playing: Daemon.mediaPlaying
           }
         }
       }
@@ -891,7 +895,7 @@ ShellRoot {
 
     Loader {
       id: dialogLoader
-      active: root.flow !== null && !LockState.locked
+      active: root.flow !== null && !Daemon.locked
       onLoaded: if (item && item.visible) item.focusPassword()
       sourceComponent: Component {
         PanelWindow {
@@ -927,12 +931,12 @@ ShellRoot {
           color: "transparent"
           WlrLayershell.namespace: "quickshell-polkit"
           BackgroundEffect.blurRegion: Region {
-            item: TransparencyState.transparent && dialogWindow.visible ? polkitBlur : null
+            item: Daemon.transparent && dialogWindow.visible ? polkitBlur : null
             radius: polkitBlur.radius
           }
           WlrLayershell.layer: WlrLayer.Overlay
           WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-          visible: root.flow !== null && !LockState.locked
+          visible: root.flow !== null && !Daemon.locked
 
           onVisibleChanged: {
             if (visible)

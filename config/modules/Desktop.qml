@@ -24,7 +24,7 @@ Item {
   readonly property int gapY: 4
   readonly property int rows: Math.max(1, Math.floor((height - topMargin - bottomMargin + gapY) / (cellH + gapY)))
   readonly property int cols: Math.max(1, Math.floor((width - leftMargin * 2 + gapX) / (cellW + gapX)))
-  readonly property bool desktopClear: NiriState.focusedWindow === null && !OverviewState.open
+  readonly property bool desktopClear: Daemon.niriFocusedWindow === null && !Daemon.overviewOpen
   readonly property bool iconsShown: !root.iconsHidden && root.desktopClear
 
   property var entries: []
@@ -192,16 +192,16 @@ Item {
   }
 
   function loadSettings() {
-    const hidden = !!SettingsStore.value("desktop", "iconsHidden", false)
+    const hidden = !!Daemon.settingsValue("desktop", "iconsHidden", false)
     if (root.iconsHidden !== hidden)
       root.iconsHidden = hidden
-    root.loadPositions(SettingsStore.value("desktop", "iconPositions", {}))
+    root.loadPositions(Daemon.settingsValue("desktop", "iconPositions", {}))
   }
 
   function savePositions() {
     if (!root.positionsLoaded)
       return
-    SettingsStore.set("desktop", "iconPositions", root.iconPositions)
+    Daemon.settingsSet("desktop", "iconPositions", root.iconPositions)
   }
 
   function positionFor(path) {
@@ -359,7 +359,7 @@ Item {
   function setIconsHidden(hidden) {
     root.iconsHidden = hidden
     root.clearSelection()
-    SettingsStore.set("desktop", "iconsHidden", !!hidden)
+    Daemon.settingsSet("desktop", "iconsHidden", !!hidden)
   }
 
   function scan() {
@@ -542,7 +542,7 @@ Item {
   }
 
   function openTerminal() {
-    const term = DefaultApps.hasTerminalChoice && DefaultApps.terminalCmd.length > 0 ? DefaultApps.terminalCmd[0] : "kitty"
+    const term = Daemon.appsHasTerminalChoice && Daemon.appsTerminalCmd.length > 0 ? Daemon.appsTerminalCmd[0] : "kitty"
     Quickshell.execDetached(["bash", "-c",
       "cd " + Util.shellQuote(root.desktopDir) + " && exec " + Util.shellQuote(term)])
   }
@@ -657,12 +657,12 @@ Item {
   }
 
   Connections {
-    target: SettingsStore
-    function onReloaded() { root.loadSettings() }
+    target: Daemon
+    function onSettingsReloaded() { root.loadSettings() }
   }
 
   Component.onCompleted: {
-    if (SettingsStore.ready)
+    if (Daemon.settingsReady)
       root.loadSettings()
   }
 

@@ -25,7 +25,7 @@ Scope {
   property int browseSel: 0
   property int activeTab: 0
   readonly property bool isLockTab: activeTab === 1
-  readonly property string previewPath: root.isLockTab ? WallpaperState.effectiveLockPath : WallpaperState.path
+  readonly property string previewPath: root.isLockTab ? Daemon.effectiveLockWallpaperPath : Daemon.wallpaperPath
   readonly property string previewKind: mediaKindProbe.kind
   property bool panning: false
   property bool panDragging: false
@@ -91,7 +91,7 @@ Scope {
   }
 
   function resolveImageDirs() {
-    const custom = String(SettingsStore.value("wallpaperPicker", "directories", "") || "").trim()
+    const custom = String(Daemon.settingsValue("wallpaperPicker", "directories", "") || "").trim()
     const home = Quickshell.env("HOME")
     if (!custom && waypaperIni.path === "")
       waypaperIni.path = home + "/.config/waypaper/config.ini"
@@ -108,7 +108,7 @@ Scope {
     root.editingDir = false
     root.filterText = ""
     root.activeTab = tab === 1 ? 1 : 0
-    root.selectedImage = root.isLockTab ? WallpaperState.effectiveLockPath : WallpaperState.path
+    root.selectedImage = root.isLockTab ? Daemon.effectiveLockWallpaperPath : Daemon.wallpaperPath
     if (root.rootDir === "")
       root.rootDir = root.resolveImageDirs()
     if (root.navDir === "")
@@ -127,24 +127,24 @@ Scope {
     if (root.activeTab === idx)
       return
     root.activeTab = idx
-    root.selectedImage = idx === 1 ? WallpaperState.effectiveLockPath : WallpaperState.path
+    root.selectedImage = idx === 1 ? Daemon.effectiveLockWallpaperPath : Daemon.wallpaperPath
     root.focusPanel()
   }
 
 
   function currentPosX() {
-    return root.isLockTab ? WallpaperState.lockPositionX : WallpaperState.positionX
+    return root.isLockTab ? Daemon.lockWallpaperPositionX : Daemon.wallpaperPositionX
   }
 
   function currentPosY() {
-    return root.isLockTab ? WallpaperState.lockPositionY : WallpaperState.positionY
+    return root.isLockTab ? Daemon.lockWallpaperPositionY : Daemon.wallpaperPositionY
   }
 
   function setCurrentPosition(x, y) {
     if (root.isLockTab)
-      WallpaperState.setLockPosition(x, y)
+      Daemon.setLockWallpaperPosition(x, y)
     else
-      WallpaperState.setPosition(x, y)
+      Daemon.setWallpaperPosition(x, y)
   }
 
   IpcHandler {
@@ -281,11 +281,11 @@ Scope {
       return
     root.selectedImage = entry.filePath
     if (tab === 1) {
-      WallpaperState.resetLockPosition()
-      WallpaperState.setLock(entry.filePath)
+      Daemon.resetLockWallpaperPosition()
+      Daemon.setLockWallpaper(entry.filePath)
     } else {
-      WallpaperState.resetPosition()
-      WallpaperState.set(entry.filePath)
+      Daemon.resetWallpaperPosition()
+      Daemon.setWallpaper(entry.filePath)
     }
   }
 
@@ -295,9 +295,9 @@ Scope {
       return
     root.selectedImage = entry.filePath
     if (tab === 1)
-      WallpaperState.setLock(entry.filePath)
+      Daemon.setLockWallpaper(entry.filePath)
     else
-      WallpaperState.set(entry.filePath)
+      Daemon.setWallpaper(entry.filePath)
     root.panning = true
     root.panDragging = true
     root.panStartX = scenePos.x
@@ -387,10 +387,10 @@ Scope {
     color: "transparent"
     WlrLayershell.namespace: "quickshell-modal"
     BackgroundEffect.blurRegion: Region {
-      item: TransparencyState.transparent ? panelBlur : null
+      item: Daemon.transparent ? panelBlur : null
       radius: panelBlur.radius
       Region {
-        item: TransparencyState.transparent ? tabsPillBlur : null
+        item: Daemon.transparent ? tabsPillBlur : null
         radius: tabsPillBlur.radius
       }
     }

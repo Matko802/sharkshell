@@ -181,7 +181,7 @@ Item {
       root.held = false
       holdTimer.stop()
       root.dragging = true
-      ControlState.sliderDrags++
+      Daemon.adjustControlSliderDrags(1)
       root.userSet(root.dragValue)
       if (root.wavy) {
         waveTimer.stop()
@@ -203,16 +203,14 @@ Item {
         root.held = false
       }
       root.dragging = false
-      if (ControlState.sliderDrags > 0)
-        ControlState.sliderDrags--
+      Daemon.adjustControlSliderDrags(-1)
       root.pulse()
     }
     onCanceled: {
       root.dragging = false
       root.held = false
       holdTimer.stop()
-      if (ControlState.sliderDrags > 0)
-        ControlState.sliderDrags--
+      Daemon.adjustControlSliderDrags(-1)
       root.pulse()
     }
     onWheel: wheel => {

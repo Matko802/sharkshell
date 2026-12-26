@@ -227,7 +227,7 @@ Scope {
     color: "transparent"
     WlrLayershell.namespace: "quickshell-modal"
     BackgroundEffect.blurRegion: Region {
-      item: TransparencyState.transparent && card.cardProg > 0 ? blurTracker : null
+      item: Daemon.transparent && card.cardProg > 0 ? blurTracker : null
       radius: blurTracker.radius
     }
     WlrLayershell.layer: WlrLayer.Overlay

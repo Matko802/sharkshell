@@ -200,7 +200,7 @@ fn merge_over(base: &Value, loaded: &Value) -> Value {
     }
 }
 
-fn with_defaults(raw: Value) -> Value {
+pub fn with_defaults(raw: Value) -> Value {
     let base = defaults();
     if raw.is_object() {
         merge_over(&base, &raw)
@@ -320,6 +320,36 @@ pub fn set_value(section: &str, key: &str, value: Value) -> bool {
         return false;
     }
     section_map.insert(key.to_string(), value);
+    write_document(&doc)
+}
+
+pub fn set_values(section: &str, patch: &Map<String, Value>) -> bool {
+    let _guard = settings_lock();
+    let Some(mut doc) = load_for_write() else {
+        return false;
+    };
+    let Some(root) = doc.as_object_mut() else {
+        return false;
+    };
+    let section_value = root
+        .entry(section.to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !section_value.is_object() {
+        *section_value = Value::Object(Map::new());
+    }
+    let Some(section_map) = section_value.as_object_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    for (key, value) in patch {
+        if section_map.get(key) != Some(value) {
+            section_map.insert(key.clone(), value.clone());
+            changed = true;
+        }
+    }
+    if !changed {
+        return false;
+    }
     write_document(&doc)
 }
 

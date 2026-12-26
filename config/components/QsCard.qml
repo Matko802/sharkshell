@@ -39,7 +39,7 @@ Rectangle {
     const added = card.tiles.map(t => t.id)
     return card.allTileIds.filter(id => added.indexOf(id) < 0)
   }
-  readonly property bool hasAudioStreams: Audio.streams.length > 0
+  readonly property bool hasAudioStreams: Daemon.audioStreams.length > 0
 
   property bool active: true
   property bool swallowClicks: false
@@ -106,51 +106,51 @@ Rectangle {
   signal activity()
 
   function anyEthernetConnected() {
-    for (let i = 0; i < Network.ethDevices.length; i++) {
-      if (Network.ethChecked(Network.ethDevices[i].name))
+    for (let i = 0; i < Daemon.netEthDevices.length; i++) {
+      if (Daemon.netEthChecked(Daemon.netEthDevices[i].name))
         return true
     }
     return false
   }
 
   function networkIcon() {
-    if (!Network.wifiPresent)
+    if (!Daemon.netWifiPresent)
       return "network-wired"
-    if (Network.kind === "eth")
+    if (Daemon.netKind === "eth")
       return "network-wired"
-    if (Network.wifiToggleChecked)
-      return Network.sigIcon(Network.sig)
+    if (Daemon.netWifiToggleChecked)
+      return Daemon.netSigIcon(Daemon.netSig)
     return "wifi-off"
   }
 
   function networkChecked() {
-    if (Network.wifiPresent)
-      return Network.wifiToggleChecked
+    if (Daemon.netWifiPresent)
+      return Daemon.netWifiToggleChecked
     return card.anyEthernetConnected()
   }
 
   function networkCircleClicked() {
     card.activity()
-    if (Network.wifiPresent)
-      Network.toggleWifi()
+    if (Daemon.netWifiPresent)
+      Daemon.netToggleWifi()
     else
-      Network.expanded = !Network.expanded
+      Daemon.netExpanded = !Daemon.netExpanded
   }
 
   function networkBodyClicked() {
     card.activity()
-    if (Network.wifiPresent && !Network.wifiToggleChecked)
-      Network.toggleWifi()
-    Network.expanded = !Network.expanded
+    if (Daemon.netWifiPresent && !Daemon.netWifiToggleChecked)
+      Daemon.netToggleWifi()
+    Daemon.netExpanded = !Daemon.netExpanded
   }
 
   function tileLabel(id) {
     if (id === "wifi")
-      return Network.wifiPresent ? "Wi-Fi" : "Ethernet"
+      return Daemon.netWifiPresent ? "Wi-Fi" : "Ethernet"
     if (id === "bluetooth")
       return "Bluetooth"
     if (id === "performance")
-      return PerfMode.modeName
+      return Daemon.perfModeName
     if (id === "dnd")
       return "Do Not Disturb"
     if (id === "darkMode")
@@ -174,21 +174,21 @@ Rectangle {
     if (id === "bluetooth")
       return qs.bluetoothOn ? "bluetooth" : "bluetooth-off"
     if (id === "performance")
-      return PerfMode.mode === "performance" ? "cpu" : (PerfMode.mode === "power-saver" ? "hibernate" : "tune")
+      return Daemon.perfMode === "performance" ? "cpu" : (Daemon.perfMode === "power-saver" ? "hibernate" : "tune")
     if (id === "dnd")
       return "do-not-disturb-on"
     if (id === "darkMode")
-      return DynamicTheme.darkMode ? "dark-mode" : "light-mode"
+      return Daemon.themeDarkMode ? "dark-mode" : "light-mode"
     if (id === "staticRgb")
       return "brightness"
     if (id === "transparency")
       return "opacity"
     if (id === "pauseWallpaper")
-      return WallpaperState.pauseMode === "off" ? "player-play" : "player-pause"
+      return Daemon.wallpaperPauseMode === "off" ? "player-play" : "player-pause"
     if (id === "visualizer")
       return "equalizer"
     if (id === "stayAwake")
-      return IdleState.stayAwake ? "coffee" : "coffee-off"
+      return Daemon.idleStayAwake ? "coffee" : "coffee-off"
     return "settings"
   }
 
@@ -200,19 +200,19 @@ Rectangle {
     if (id === "performance")
       return true
     if (id === "dnd")
-      return NotificationServer.dnd
+      return Daemon.notifDnd
     if (id === "darkMode")
-      return DynamicTheme.darkMode
+      return Daemon.themeDarkMode
     if (id === "staticRgb")
-      return StaticRgbState.enabled
+      return Daemon.rgbEnabled
     if (id === "transparency")
-      return TransparencyState.transparent
+      return Daemon.transparent
     if (id === "pauseWallpaper")
-      return WallpaperState.pauseMode !== "off"
+      return Daemon.wallpaperPauseMode !== "off"
     if (id === "visualizer")
-      return VisualizerState.topbar
+      return Daemon.visualizerTopbar
     if (id === "stayAwake")
-      return IdleState.stayAwake
+      return Daemon.idleStayAwake
     return false
   }
 
@@ -222,9 +222,9 @@ Rectangle {
     if (id === "bluetooth")
       return qs.bluetoothAvailable
     if (id === "staticRgb")
-      return StaticRgbState.available
+      return Daemon.rgbAvailable
     if (id === "visualizer")
-      return VisualizerState.visualizerAvailable
+      return Daemon.visualizerAvailable
     return true
   }
 
@@ -236,21 +236,21 @@ Rectangle {
     if (id === "bluetooth")
       qs.toggleBluetooth()
     else if (id === "performance")
-      PerfMode.cycle()
+      Daemon.perfCycle()
     else if (id === "dnd")
-      NotificationServer.toggleDnd()
+      Daemon.notifToggleDnd()
     else if (id === "darkMode")
-      DynamicTheme.toggleDarkMode()
+      Daemon.toggleDarkMode()
     else if (id === "staticRgb")
-      StaticRgbState.setEnabled(!StaticRgbState.enabled)
+      Daemon.setStaticRgbEnabled(!Daemon.rgbEnabled)
     else if (id === "transparency")
-      TransparencyState.toggle()
+      Daemon.toggleTransparency()
     else if (id === "pauseWallpaper")
-      WallpaperState.setPauseMode(WallpaperState.pauseMode === "off" ? "fullscreen" : "off")
+      Daemon.setWallpaperPauseMode(Daemon.wallpaperPauseMode === "off" ? "fullscreen" : "off")
     else if (id === "visualizer")
-      VisualizerState.toggleTopbar()
+      Daemon.visualizerToggleTopbar()
     else if (id === "stayAwake")
-      IdleState.stayAwake = !IdleState.stayAwake
+      Daemon.toggleIdleStayAwake()
   }
 
   function tileSlotCol(slot) {
@@ -352,7 +352,7 @@ Rectangle {
   }
 
   function loadTiles() {
-    const stored = SettingsStore.value("quickSettings", "tiles", null)
+    const stored = Daemon.settingsValue("quickSettings", "tiles", null)
     if (!Array.isArray(stored))
       return
     const next = card.sanitizeTiles(stored)
@@ -362,7 +362,7 @@ Rectangle {
   }
 
   function saveTiles() {
-    SettingsStore.set("quickSettings", "tiles", card.tiles)
+    Daemon.settingsSet("quickSettings", "tiles", card.tiles)
   }
 
   function addTile(id) {
@@ -521,8 +521,8 @@ Rectangle {
   }
 
   Connections {
-    target: SettingsStore
-    function onReloaded() {
+    target: Daemon
+    function onSettingsReloaded() {
       card.loadTiles()
       if (!card.ready)
         readyTimer.restart()
@@ -532,7 +532,7 @@ Rectangle {
   Connections {
     target: Audio
     function onStreamsChanged() {
-      if (Audio.streams.length === 0)
+      if (Daemon.audioStreams.length === 0)
         card.volumeExpanded = false
     }
   }
@@ -545,7 +545,7 @@ Rectangle {
   }
 
   Component.onCompleted: {
-    if (SettingsStore.ready) {
+    if (Daemon.settingsReady) {
       card.loadTiles()
       readyTimer.start()
     }
@@ -559,7 +559,7 @@ Rectangle {
   clip: true
 
   y: card.restY - (card.height + card.restY + 8) * card.offsetScale
-  opacity: TransparencyState.transparent ? 1 : 1 - card.offsetScale
+  opacity: Daemon.transparent ? 1 : 1 - card.offsetScale
 
   MouseArea {
     anchors.fill: parent
@@ -589,7 +589,7 @@ Rectangle {
 
       onActiveChanged: {
         if (active) {
-          Network.expanded = false
+          Daemon.netExpanded = false
           card.volumeExpanded = false
           qs.pwFor = ""
           card.editing = false
@@ -606,16 +606,16 @@ Rectangle {
       function submitPw() {
         if (qs.pwFor === "")
           return
-        Network.connectTo(qs.pwFor, pwInput.text)
+        Daemon.netConnectTo(qs.pwFor, pwInput.text)
         qs.pwFor = ""
       }
 
       Timer {
-        running: Network.wifiPresent && Network.wifiToggleChecked && qs.active
+        running: Daemon.netWifiPresent && Daemon.netWifiToggleChecked && qs.active
         interval: 15000
         repeat: true
         triggeredOnStart: true
-        onTriggered: Network.scan()
+        onTriggered: Daemon.netScan()
       }
 
       RowLayout {
@@ -630,7 +630,7 @@ Rectangle {
           fgColor: card.qsOn
           onClicked: {
             card.activity()
-            SettingsState.openTab(0, Window.window)
+            Daemon.openSettingsTab(0, Window.window)
           }
         }
 
@@ -644,7 +644,7 @@ Rectangle {
             card.activity()
             card.editing = !card.editing
             if (card.editing)
-              Network.expanded = false
+              Daemon.netExpanded = false
           }
         }
 
@@ -660,7 +660,7 @@ Rectangle {
           fgColor: card.qsOn
           onClicked: {
             card.activity()
-            ControlState.close()
+            Daemon.closeControl()
             Quickshell.execDetached(["sharkshell", "ipc", "call", "power", "toggle"])
           }
         }
@@ -674,12 +674,12 @@ Rectangle {
         RoundIconButton {
           diameter: 36
           iconSize: 20
-          icon: Audio.icon
-          bgColor: (Audio.muted || Audio.vol <= 0) ? M3.errorContainer : M3.secondaryContainer
-          fgColor: (Audio.muted || Audio.vol <= 0) ? M3.errorContainerOn : M3.secondaryContainerOn
+          icon: Daemon.audioIcon
+          bgColor: (Daemon.audioMuted || Daemon.audioVol <= 0) ? M3.errorContainer : M3.secondaryContainer
+          fgColor: (Daemon.audioMuted || Daemon.audioVol <= 0) ? M3.errorContainerOn : M3.secondaryContainerOn
           onClicked: {
             card.activity()
-            Audio.toggleMute()
+            Daemon.audioToggleMute()
           }
         }
 
@@ -689,16 +689,16 @@ Rectangle {
           Layout.preferredHeight: 36
           Layout.alignment: Qt.AlignVCenter
           wavy: true
-          value: Audio.vol < 0 ? 0 : Audio.vol / 100
+          value: Daemon.audioVol < 0 ? 0 : Daemon.audioVol / 100
           onUserSet: v => {
             card.activity()
-            Audio.setVol(v * 100)
+            Daemon.audioSetVol(v * 100)
           }
         }
 
         Text {
           text: Math.max(0, Math.round(volSlider.shown * 100)) + "%"
-          color: (Audio.muted || Audio.vol <= 0) ? card.qsMuted : card.qsAccent
+          color: (Daemon.audioMuted || Daemon.audioVol <= 0) ? card.qsMuted : card.qsAccent
           font.family: card.qsFont
           font.pixelSize: M3.labelLarge
           font.weight: Font.Medium
@@ -781,7 +781,7 @@ Rectangle {
             }
 
             Label {
-              visible: Audio.streams.length === 0
+              visible: Daemon.audioStreams.length === 0
               text: "No applications playing audio"
               color: card.qsMuted
               font.pixelSize: 11
@@ -790,14 +790,13 @@ Rectangle {
             }
 
             Repeater {
-              model: Audio.streams
+              model: Daemon.audioStreams
               delegate: RowLayout {
                 id: appVolumeRow
 
                 required property var modelData
-                readonly property bool muted: !!(modelData.audio && modelData.audio.muted)
-                readonly property real level: (modelData.audio && modelData.audio.volumes && modelData.audio.volumes.length > 0)
-                  ? modelData.audio.volumes[0] : 0
+                readonly property bool muted: !!modelData.muted
+                readonly property real level: typeof modelData.level === "number" ? modelData.level : 0
 
                 Layout.fillWidth: true
                 Layout.preferredHeight: 42
@@ -814,7 +813,7 @@ Rectangle {
                   Layout.alignment: Qt.AlignVCenter
                   onClicked: {
                     card.activity()
-                    Audio.toggleStreamMute(appVolumeRow.modelData)
+                    Daemon.audioToggleStreamMute(appVolumeRow.modelData.id)
                   }
                 }
 
@@ -824,7 +823,7 @@ Rectangle {
                   spacing: 0
 
                   Label {
-                    text: Audio.streamName(appVolumeRow.modelData)
+                    text: String(appVolumeRow.modelData.name || "Application")
                     color: appVolumeRow.muted ? card.qsMuted : card.qsOn
                     font.pixelSize: 11
                     font.weight: Font.Medium
@@ -840,7 +839,7 @@ Rectangle {
                     value: appVolumeRow.level
                     onUserSet: v => {
                       card.activity()
-                      Audio.setStreamVol(appVolumeRow.modelData, v * 100)
+                      Daemon.audioSetStreamVol(appVolumeRow.modelData.id, v * 100)
                     }
                   }
                 }
@@ -873,12 +872,12 @@ Rectangle {
         RoundIconButton {
           diameter: 36
           iconSize: 20
-          icon: Audio.micIcon
-          bgColor: Audio.micMuted ? M3.errorContainer : M3.secondaryContainer
-          fgColor: Audio.micMuted ? M3.errorContainerOn : M3.secondaryContainerOn
+          icon: Daemon.audioMicIcon
+          bgColor: Daemon.audioMicMuted ? M3.errorContainer : M3.secondaryContainer
+          fgColor: Daemon.audioMicMuted ? M3.errorContainerOn : M3.secondaryContainerOn
           onClicked: {
             card.activity()
-            Audio.toggleMicMute()
+            Daemon.audioToggleMicMute()
           }
         }
 
@@ -888,16 +887,16 @@ Rectangle {
           Layout.preferredHeight: 36
           Layout.alignment: Qt.AlignVCenter
           wavy: true
-          value: Audio.micVol < 0 ? 0 : Audio.micVol / 100
+          value: Daemon.audioMicVol < 0 ? 0 : Daemon.audioMicVol / 100
           onUserSet: v => {
             card.activity()
-            Audio.setMicVol(v * 100)
+            Daemon.audioSetMicVol(v * 100)
           }
         }
 
         Text {
           text: Math.max(0, Math.round(micSlider.shown * 100)) + "%"
-          color: Audio.micMuted ? card.qsMuted : card.qsAccent
+          color: Daemon.audioMicMuted ? card.qsMuted : card.qsAccent
           font.family: card.qsFont
           font.pixelSize: M3.labelLarge
           font.weight: Font.Medium
@@ -918,7 +917,7 @@ Rectangle {
       }
 
       RowLayout {
-        visible: BrightnessState.available
+        visible: Daemon.brightnessAvailable
         Layout.fillWidth: true
         Layout.preferredHeight: 36
         spacing: 10
@@ -931,7 +930,7 @@ Rectangle {
 
           QIcon {
             anchors.centerIn: parent
-            name: BrightnessState.bright < 0.25 ? "brightness-low" : "brightness-high"
+            name: Daemon.brightness < 0.25 ? "brightness-low" : "brightness-high"
             size: 20
             color: M3.secondaryContainerOn
           }
@@ -942,10 +941,10 @@ Rectangle {
           Layout.fillWidth: true
           Layout.preferredHeight: 36
           Layout.alignment: Qt.AlignVCenter
-          value: BrightnessState.bright < 0 ? 0 : BrightnessState.bright
+          value: Daemon.brightness < 0 ? 0 : Daemon.brightness
           onUserSet: v => {
             card.activity()
-            BrightnessState.set(v)
+            Daemon.setBrightness(v)
           }
         }
 
@@ -966,7 +965,7 @@ Rectangle {
 
       Item {
         id: tileGrid
-        visible: card.tiles.length > 0 && (card.editing || card.tiles.some(t => t.id !== "wifi" || Network.wifiPresent || Network.ethDevices.length > 0))
+        visible: card.tiles.length > 0 && (card.editing || card.tiles.some(t => t.id !== "wifi" || Daemon.netWifiPresent || Daemon.netEthDevices.length > 0))
         Layout.fillWidth: true
         Layout.preferredHeight: card.gridHeight
 
@@ -1049,7 +1048,7 @@ Rectangle {
             }
             readonly property bool added: tile !== null
             readonly property bool networkTile: modelData === "wifi"
-            readonly property bool shownTile: added && (card.editing || !networkTile || Network.wifiPresent || Network.ethDevices.length > 0)
+            readonly property bool shownTile: added && (card.editing || !networkTile || Daemon.netWifiPresent || Daemon.netEthDevices.length > 0)
             property int slot: tile ? parseInt(tile.slot, 10) || 0 : 0
             property bool span2: tile ? tile.span === 2 : false
 
@@ -1208,7 +1207,7 @@ Rectangle {
       }
 
       Item {
-        readonly property bool shown: Network.expanded && !card.editing && (Network.ethDevices.length > 0 || (Network.wifiPresent && Network.wifiToggleChecked))
+        readonly property bool shown: Daemon.netExpanded && !card.editing && (Daemon.netEthDevices.length > 0 || (Daemon.netWifiPresent && Daemon.netWifiToggleChecked))
         Layout.fillWidth: true
         Layout.preferredHeight: shown ? wifiCard.implicitHeight : 0
         visible: shown || height > 0.5
@@ -1261,7 +1260,7 @@ Rectangle {
               }
 
               Label {
-                text: Network.connecting !== "" ? "connecting to " + Network.connecting : (Network.scanning ? "scanning" : "")
+                text: Daemon.netConnecting !== "" ? "connecting to " + Daemon.netConnecting : (Daemon.netScanning ? "scanning" : "")
                 color: card.qsMuted
                 font.pixelSize: 11
                 visible: text !== ""
@@ -1277,7 +1276,7 @@ Rectangle {
               }
 
               Label {
-                text: Network.lastError
+                text: Daemon.netLastError
                 color: card.qsError
                 font.pixelSize: 10
                 visible: text !== ""
@@ -1287,14 +1286,14 @@ Rectangle {
               }
 
               RoundIconButton {
-                visible: Network.wifiPresent
+                visible: Daemon.netWifiPresent
                 diameter: 26
                 iconSize: 16
                 icon: "refresh"
                 fgColor: card.qsOn
                 onClicked: {
                   card.activity()
-                  Network.scan()
+                  Daemon.netScan()
                 }
               }
 
@@ -1305,13 +1304,13 @@ Rectangle {
                 fgColor: card.qsOn
                 onClicked: {
                   card.activity()
-                  Network.expanded = false
+                  Daemon.netExpanded = false
                 }
               }
             }
 
             Label {
-              visible: Network.ethDevices.length > 0
+              visible: Daemon.netEthDevices.length > 0
               text: "Ethernet"
               color: card.qsMuted
               font.pixelSize: 11
@@ -1320,10 +1319,10 @@ Rectangle {
             }
 
             Repeater {
-              model: Network.ethDevices
+              model: Daemon.netEthDevices
               delegate: Rectangle {
                 required property var modelData
-                readonly property bool active: Network.ethChecked(modelData.name)
+                readonly property bool active: Daemon.netEthChecked(modelData.name)
                 readonly property bool usable: modelData.state !== "unavailable" && modelData.state !== "unmanaged"
                 readonly property string stateLabel: {
                   if (active)
@@ -1382,7 +1381,7 @@ Rectangle {
                     Layout.alignment: Qt.AlignVCenter
                     onToggled: {
                       card.activity()
-                      Network.setEthernet(modelData.name, ethToggle.checked)
+                      Daemon.netSetEthernet(modelData.name, ethToggle.checked)
                     }
                   }
                 }
@@ -1390,7 +1389,7 @@ Rectangle {
             }
 
             Label {
-              visible: Network.wifiPresent
+              visible: Daemon.netWifiPresent
               text: "Wi-Fi"
               color: card.qsMuted
               font.pixelSize: 11
@@ -1399,7 +1398,7 @@ Rectangle {
             }
 
             ColumnLayout {
-              visible: qs.pwFor !== "" && Network.wifiPresent
+              visible: qs.pwFor !== "" && Daemon.netWifiPresent
               Layout.fillWidth: true
               spacing: 6
               onVisibleChanged: {
@@ -1519,7 +1518,7 @@ Rectangle {
               id: netFlick
               Layout.fillWidth: true
               Layout.preferredHeight: Math.min(netCol.implicitHeight, 150)
-              visible: Network.wifiPresent && Network.networks.length > 0
+              visible: Daemon.netWifiPresent && Daemon.netNetworks.length > 0
               clip: true
               contentWidth: netFlick.width
               contentHeight: netCol.implicitHeight
@@ -1532,12 +1531,12 @@ Rectangle {
                 spacing: 2
 
                 Repeater {
-                  model: Network.networks
+                  model: Daemon.netNetworks
                   delegate: Rectangle {
                     required property var modelData
-                    readonly property bool isActive: modelData.active || modelData.ssid === Network.activeSsid
-                    readonly property bool isConnecting: Network.connecting === modelData.ssid
-                    readonly property bool needsPw: modelData.secure && (Network.knownSsids.indexOf(modelData.ssid) < 0 || modelData.ssid === Network.failedSsid)
+                    readonly property bool isActive: modelData.active || modelData.ssid === Daemon.netActiveSsid
+                    readonly property bool isConnecting: Daemon.netConnecting === modelData.ssid
+                    readonly property bool needsPw: modelData.secure && (Daemon.netKnownSsids.indexOf(modelData.ssid) < 0 || modelData.ssid === Daemon.netFailedSsid)
 
                     Layout.fillWidth: true
                     implicitHeight: 28
@@ -1551,13 +1550,13 @@ Rectangle {
                       cursorShape: Qt.PointingHandCursor
                       onClicked: {
                         card.activity()
-                        if (Network.connecting !== "" || isActive)
+                        if (Daemon.netConnecting !== "" || isActive)
                           return
                         if (needsPw) {
                           qs.pwFor = modelData.ssid
                           pwInput.text = ""
                         } else {
-                          Network.connectTo(modelData.ssid, "")
+                          Daemon.netConnectTo(modelData.ssid, "")
                         }
                       }
                     }
@@ -1575,7 +1574,7 @@ Rectangle {
 
                         QIcon {
                           anchors.centerIn: parent
-                          name: isConnecting ? Network.sigIcon(connAnim.step * 25) : Network.sigIcon(modelData.sig)
+                          name: isConnecting ? Daemon.netSigIcon(connAnim.step * 25) : Daemon.netSigIcon(modelData.sig)
                           size: 14
                           color: (isActive || isConnecting) ? card.qsAccent : card.qsMuted
                         }
@@ -1610,10 +1609,10 @@ Rectangle {
                         iconSize: 13
                         icon: "trash"
                         fgColor: card.qsMuted
-                        visible: Network.knownSsids.indexOf(modelData.ssid) >= 0
+                        visible: Daemon.netKnownSsids.indexOf(modelData.ssid) >= 0
                         onClicked: {
                           card.activity()
-                          Network.forget(modelData.ssid)
+                          Daemon.netForget(modelData.ssid)
                         }
                       }
                     }
@@ -1623,10 +1622,10 @@ Rectangle {
             }
 
             Label {
-              visible: Network.wifiPresent && Network.networks.length === 0
+              visible: Daemon.netWifiPresent && Daemon.netNetworks.length === 0
               Layout.fillWidth: true
               horizontalAlignment: Text.AlignHCenter
-              text: Network.scanning ? "Scanning..." : "No networks found"
+              text: Daemon.netScanning ? "Scanning..." : "No networks found"
               color: card.qsMuted
               font.pixelSize: 11
             }
@@ -1636,7 +1635,7 @@ Rectangle {
 
       Timer {
         id: connAnim
-        running: Network.connecting !== ""
+        running: Daemon.netConnecting !== ""
         interval: 250
         repeat: true
         property int step: 0

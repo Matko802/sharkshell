@@ -82,7 +82,7 @@ Rectangle {
     const entry = root.entries[i]
     if (!entry)
       return
-    PowerState.forceClose()
+    Daemon.forceClosePower()
     runProc.command = entry.cmd
     runProc.running = true
   }

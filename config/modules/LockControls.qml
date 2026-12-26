@@ -31,7 +31,7 @@ Item {
         verticalAlignment: Text.AlignVCenter
         color: Theme.fg
         font.pixelSize: 12
-        readonly property var layouts: NiriState.keyboardLayouts
+        readonly property var layouts: Daemon.niriKeyboardLayouts
         readonly property var layoutNames: layouts && layouts.names ? layouts.names : []
         readonly property int currentIndex: layouts && layouts.current_idx !== undefined ? layouts.current_idx : 0
         text: {
@@ -86,8 +86,8 @@ Item {
         anchors.centerIn: parent
         spacing: Theme.spacingS
 
-        Item { Layout.preferredWidth: 18; Layout.preferredHeight: 18; QIcon { anchors.centerIn: parent; name: Audio.icon; size: 18; color: (root.qsHover && !root.menuOpen) ? Theme.bg : Theme.fg } }
-        Item { Layout.preferredWidth: 18; Layout.preferredHeight: 18; QIcon { anchors.centerIn: parent; name: Network.online ? Network.icon : "wifi-off"; size: 18; color: (root.qsHover && !root.menuOpen) ? Theme.bg : (Network.online ? Theme.fg : Theme.muted2) } }
+        Item { Layout.preferredWidth: 18; Layout.preferredHeight: 18; QIcon { anchors.centerIn: parent; name: Daemon.audioIcon; size: 18; color: (root.qsHover && !root.menuOpen) ? Theme.bg : Theme.fg } }
+        Item { Layout.preferredWidth: 18; Layout.preferredHeight: 18; QIcon { anchors.centerIn: parent; name: Daemon.netOnline ? Daemon.netIcon : "wifi-off"; size: 18; color: (root.qsHover && !root.menuOpen) ? Theme.bg : (Daemon.netOnline ? Theme.fg : Theme.muted2) } }
         Item {
           Layout.preferredWidth: 18; Layout.preferredHeight: 18
           visible: quickSettingsBtn.batName !== ""
@@ -103,7 +103,7 @@ Item {
         onExited: root.qsHover = false
         onClicked: root.menuRequested("quick")
         onWheel: wheel => {
-          Audio.setVol((Audio.vol < 0 ? 50 : Audio.vol) + (wheel.angleDelta.y > 0 ? 5 : -5))
+          Daemon.audioSetVol((Daemon.audioVol < 0 ? 50 : Daemon.audioVol) + (wheel.angleDelta.y > 0 ? 5 : -5))
         }
       }
     }

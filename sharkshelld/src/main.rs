@@ -19,9 +19,13 @@ use serde_json::{json, Value};
 
 mod apps;
 mod artwork;
+mod audio;
+mod avatar;
+mod brightness;
 mod bar;
 mod colors;
 mod cover;
+mod focus;
 #[allow(dead_code)]
 mod gamescope_clipboard;
 mod gpu;
@@ -29,8 +33,15 @@ mod icons;
 mod idle;
 mod look;
 mod media;
+mod mpris;
+mod notifications;
+mod perf;
 mod settings;
+mod settings_state;
+mod ui_state;
+mod visualizer;
 mod wallpaper;
+mod wallpaper_state;
 
 pub type Clients = Arc<Mutex<Vec<UnixStream>>>;
 
@@ -43,6 +54,7 @@ pub struct SharedState {
 pub struct Ctx {
     pub clients: Clients,
     pub state: Arc<Mutex<SharedState>>,
+    pub ui: Arc<Mutex<ui_state::UiState>>,
 }
 
 impl Ctx {
@@ -454,7 +466,9 @@ fn serve(child: Option<Child>) -> ! {
     let ctx = Ctx {
         clients: clients.clone(),
         state: state.clone(),
+        ui: Arc::new(Mutex::new(ui_state::UiState::default())),
     };
+    ui_state::publish_initial(&ctx);
 
     thread::spawn(|| {
         let _inhibitor = hold_power_key_inhibitor();
@@ -464,6 +478,38 @@ fn serve(child: Option<Child>) -> ! {
     });
     thread::spawn(bar::run);
     thread::spawn(wallpaper::run);
+    {
+        let ctx = ctx.clone();
+        thread::spawn(move || wallpaper_state::run(ctx));
+    }
+    {
+        let ctx = ctx.clone();
+        thread::spawn(move || avatar::run(ctx));
+    }
+    {
+        let ctx = ctx.clone();
+        thread::spawn(move || settings_state::run(ctx));
+    }
+    {
+        let ctx = ctx.clone();
+        thread::spawn(move || perf::run(ctx));
+    }
+    {
+        let ctx = ctx.clone();
+        thread::spawn(move || visualizer::run(ctx));
+    }
+    {
+        let ctx = ctx.clone();
+        thread::spawn(move || audio::run(ctx));
+    }
+    {
+        let ctx = ctx.clone();
+        thread::spawn(move || mpris::run(ctx));
+    }
+    {
+        let ctx = ctx.clone();
+        thread::spawn(move || notifications::run(ctx));
+    }
 
     let (idle_tx, idle_rx) = mpsc::channel::<Value>();
     let (look_tx, look_rx) = mpsc::channel::<Value>();
@@ -614,24 +660,28 @@ fn handle_command(ctx: &Ctx, routes: &Routes, message: Value) {
     if op.is_empty() {
         return;
     }
+    if settings_state::handle(ctx, &message) {
+        return;
+    }
+    if perf::handle(ctx, &message) {
+        return;
+    }
+    if visualizer::handle(ctx, &message) {
+        return;
+    }
+    if audio::handle(ctx, &message) {
+        return;
+    }
+    if mpris::handle(ctx, &message) {
+        return;
+    }
+    if notifications::handle(ctx, &message) {
+        return;
+    }
+    if ui_state::handle(ctx, &message) {
+        return;
+    }
     match op.as_str() {
-        "ui.bar" => {
-            let mut out = message.clone();
-            if let Some(obj) = out.as_object_mut() {
-                obj.remove("op");
-                obj.insert("type".to_string(), Value::String("bar_ui".to_string()));
-            }
-            ctx.publish(out);
-            return;
-        }
-        "ui.lock" => {
-            let locked = message
-                .get("locked")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            ctx.publish(json!({"type": "bar_lock", "locked": locked}));
-            return;
-        }
         "ui.notif" => {
             let count = message
                 .get("meaningful_count")
@@ -640,27 +690,38 @@ fn handle_command(ctx: &Ctx, routes: &Routes, message: Value) {
             ctx.publish(json!({"type": "bar_notif", "meaningful_count": count}));
             return;
         }
-        "settings.set" | "settings.open" | "settings.close" => {
-            let open = match op.as_str() {
-                "settings.open" => true,
-                "settings.close" => false,
-                _ => message.get("open").and_then(Value::as_bool).unwrap_or(false),
-            };
-            let mut out = json!({"type": "settings", "open": open});
-            if let Some(obj) = out.as_object_mut() {
-                if let Some(tab) = message.get("tab").and_then(Value::as_u64) {
-                    obj.insert("tab".into(), json!(tab));
-                }
-                if let Some(screen) = message.get("screen") {
-                    if screen.is_string() {
-                        obj.insert("screen".into(), screen.clone());
-                    }
-                }
-            }
-            ctx.publish(out);
+        "focus" | "focus.app" | "apps.focus" => {
+            let pid = message.get("pid").and_then(Value::as_i64).unwrap_or(-1);
+            let app = message
+                .get("app")
+                .or_else(|| message.get("desktopEntry"))
+                .or_else(|| message.get("appName"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            thread::spawn(move || focus::focus_pid(pid, &app));
             return;
         }
         _ => {}
+    }
+    if avatar::handle(ctx, &message) {
+        return;
+    }
+    if op == "brightness.set" {
+        let value = message
+            .get("value")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        thread::spawn(move || brightness::set(value));
+        return;
+    }
+    if wallpaper_state::handle(ctx, &message) {
+        if op == "wallpaper.set" {
+            if let Some(path) = message.get("path").and_then(Value::as_str) {
+                let _ = routes.look.send(json!({"op": "look.wallpaper", "path": path}));
+            }
+        }
+        return;
     }
     if let Some(sender) = route(routes, &op) {
         let _ = sender.send(message);
@@ -823,6 +884,7 @@ fn write_message(stream: &mut UnixStream, msg: &Value) {
 fn niri_loop(ctx: Ctx) {
     loop {
         let _ = niri_session(&ctx);
+        ui_state::set_overview(&ctx, false);
         ctx.broadcast(&json!({"type": "niri_status", "connected": false}));
         thread::sleep(Duration::from_secs(2));
     }
@@ -880,6 +942,13 @@ fn niri_session(ctx: &Ctx) -> io::Result<()> {
             continue;
         }
         if let Ok(event) = serde_json::from_str::<Value>(trimmed) {
+            if let Some(open) = event
+                .get("OverviewOpenedOrClosed")
+                .and_then(|value| value.get("is_open"))
+                .and_then(Value::as_bool)
+            {
+                ui_state::set_overview(ctx, open);
+            }
             ctx.broadcast(&json!({"type": "niri", "event": event}));
         }
     }
@@ -887,6 +956,13 @@ fn niri_session(ctx: &Ctx) -> io::Result<()> {
 
 fn refresh_snapshot(ctx: &Ctx) {
     if let Some(snapshot) = niri_snapshot() {
+        if let Some(open) = snapshot
+            .get("overview")
+            .and_then(|value| value.get("is_open"))
+            .and_then(Value::as_bool)
+        {
+            ui_state::set_overview(ctx, open);
+        }
         ctx.broadcast(&snapshot);
     }
 }
@@ -1337,6 +1413,11 @@ fn stats_loop(ctx: Ctx) {
         let gpu = read_gpu();
         let (backlight_available, backlight_device, backlight_value, backlight_max) =
             read_backlight();
+        let backlight_bright = if backlight_max > 0 && backlight_value >= 0 {
+            (backlight_value as f64 / backlight_max as f64).clamp(0.0, 1.0)
+        } else {
+            -1.0
+        };
 
         let message = json!({
             "type": "stats",
@@ -1350,6 +1431,7 @@ fn stats_loop(ctx: Ctx) {
             "backlight_device": backlight_device,
             "backlight_value": backlight_value,
             "backlight_max": backlight_max,
+            "backlight_bright": backlight_bright,
         });
         ctx.publish(message);
 

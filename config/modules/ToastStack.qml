@@ -45,27 +45,27 @@ Scope {
   }
 
   Connections {
-    target: ControlState
-    function onOpenChanged() {
-      if (ControlState.open) NotificationServer.hideAllPopups()
+    target: Daemon
+    function onControlOpenChanged() {
+      if (Daemon.controlOpen) Daemon.notifHideAllPopups()
     }
   }
   Connections {
-    target: ClockState
-    function onOpenChanged() {
-      if (ClockState.open) NotificationServer.hideAllPopups()
+    target: Daemon
+    function onClockOpenChanged() {
+      if (Daemon.clockOpen) Daemon.notifHideAllPopups()
     }
   }
   Connections {
-    target: SettingsState
-    function onOpenChanged() {
-      if (SettingsState.open) NotificationServer.hideAllPopups()
+    target: Daemon
+    function onSettingsOpenChanged() {
+      if (Daemon.settingsOpen) Daemon.notifHideAllPopups()
     }
   }
 
   Instantiator {
     id: inst
-    model: NotificationServer.popupModel
+    model: Daemon.notifPopupModel
     onObjectAdded: (index, obj) => toastScope.syncWindows()
     onObjectRemoved: (index, obj) => toastScope.syncWindows()
 
@@ -109,14 +109,14 @@ Scope {
       color: "transparent"
       WlrLayershell.namespace: "quickshell-modal"
       BackgroundEffect.blurRegion: Region {
-        item: TransparencyState.transparent && toastWin.blurReady ? card : null
+        item: Daemon.transparent && toastWin.blurReady ? card : null
         radius: card ? card.radius : 0
       }
       WlrLayershell.layer: WlrLayer.Overlay
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
       exclusionMode: ExclusionMode.Ignore
 
-      visible: NotificationServer.popupModel.count > 0 && !ControlState.open && !ClockState.open && !SettingsState.open
+      visible: Daemon.notifPopupModel.count > 0 && !Daemon.controlOpen && !Daemon.clockOpen && !Daemon.settingsOpen
 
       mask: Region { item: card }
 
@@ -172,10 +172,10 @@ Scope {
           if (card.hovered) toastWin.pause()
           else toastWin.resume()
         }
-        onDismissed: NotificationServer.removePopup(toastWin.notifId)
+        onDismissed: Daemon.notifRemovePopup(toastWin.notifId)
         onCloseRequested: toastWin.dismissCard()
-        onActionClicked: actId => NotificationServer.invokeAction(toastWin.notifId, actId)
-        onCardClicked: NotificationServer.focusPopup(toastWin.notifId)
+        onActionClicked: actId => Daemon.notifInvokeAction(toastWin.notifId, actId)
+        onCardClicked: Daemon.notifFocusPopup(toastWin.notifId)
       }
 
       Timer {
@@ -300,9 +300,9 @@ Scope {
     }
 
     readonly property real dragFade: 1 - Math.min(0.8, Math.abs(root.dragOff) / root.width)
-    opacity: TransparencyState.transparent ? 1 : (root.dismissing ? 0 : (root.entered ? root.dragFade : 0))
+    opacity: Daemon.transparent ? 1 : (root.dismissing ? 0 : (root.entered ? root.dragFade : 0))
     Behavior on opacity {
-      enabled: !TransparencyState.transparent
+      enabled: !Daemon.transparent
       NumberAnimation { duration: 130; easing.type: Easing.OutCubic }
     }
 

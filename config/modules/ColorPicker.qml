@@ -20,7 +20,7 @@ Scope {
 
   readonly property var focusedScreen: {
     const list = Quickshell.screens
-    const spaces = NiriState.workspaces || []
+    const spaces = Daemon.niriWorkspaces || []
     for (let i = 0; i < spaces.length; i++) {
       if (!spaces[i] || !spaces[i].is_focused || !spaces[i].output)
         continue
@@ -33,7 +33,7 @@ Scope {
   }
 
   function pick() {
-    if (root.running || LockState.locked)
+    if (root.running || Daemon.locked)
       return
     root.preparing()
     root.stage = "waiting"

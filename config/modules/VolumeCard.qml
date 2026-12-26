@@ -13,7 +13,7 @@ Rectangle {
   property bool shown: false
   property bool exiting: false
 
-  readonly property bool muted: Audio.muted || Audio.vol <= 0
+  readonly property bool muted: Daemon.audioMuted || Daemon.audioVol <= 0
 
   width: Pixel.snap(380, root.dpr)
   height: Pixel.snap(56, root.dpr)
@@ -21,8 +21,8 @@ Rectangle {
   color: M3.overlay(M3.surfaceContainer, Theme.surfaceAlpha)
   border.width: Pixel.hairline(root.dpr)
   border.color: M3.borderInactive
-  opacity: TransparencyState.transparent ? 1 : (root.shown ? 1 : 0)
-  scale: TransparencyState.transparent ? 1 : (root.shown ? 1 : 0.94)
+  opacity: Daemon.transparent ? 1 : (root.shown ? 1 : 0)
+  scale: Daemon.transparent ? 1 : (root.shown ? 1 : 0.94)
   anchors.bottomMargin: root.shown ? Pixel.snap(64, root.dpr) : -(root.height + 20)
   transformOrigin: Item.Bottom
   visible: root.shown || root.exiting
@@ -38,11 +38,11 @@ Rectangle {
   }
 
   Behavior on opacity {
-    enabled: !TransparencyState.transparent
+    enabled: !Daemon.transparent
     Anim {}
   }
   Behavior on scale {
-    enabled: !TransparencyState.transparent
+    enabled: !Daemon.transparent
     Anim {}
   }
   Behavior on anchors.bottomMargin {
@@ -71,7 +71,7 @@ Rectangle {
       QIcon {
         x: (parent.width - width) / 2
         y: (parent.height - height) / 2
-        name: Audio.icon
+        name: Daemon.audioIcon
         size: 20
         color: root.muted ? M3.errorContainerOn : M3.secondaryContainerOn
 
@@ -81,7 +81,7 @@ Rectangle {
       MouseArea {
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
-        onClicked: Audio.toggleMute()
+        onClicked: Daemon.audioToggleMute()
       }
     }
 
@@ -91,9 +91,9 @@ Rectangle {
       Layout.preferredHeight: 36
       Layout.alignment: Qt.AlignVCenter
       wavy: true
-      value: Audio.vol < 0 ? 0 : Audio.vol / 100
+      value: Daemon.audioVol < 0 ? 0 : Daemon.audioVol / 100
       onUserSet: v => {
-        Audio.setVol(v * 100)
+        Daemon.audioSetVol(v * 100)
         hideTimer.restart()
       }
     }

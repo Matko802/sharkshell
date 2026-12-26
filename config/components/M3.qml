@@ -5,7 +5,7 @@ import qs.services
 
 Singleton {
   function role(name, fallback) {
-    return DynamicTheme.role(name, fallback)
+    return Daemon.themeRole(name, fallback)
   }
 
   function overlay(c, alpha) {
@@ -37,11 +37,11 @@ Singleton {
   readonly property color errorContainer: role("error_container", "#93000a")
   readonly property color errorContainerOn: role("on_error_container", "#ffdad6")
 
-  readonly property int shapeSmall: Math.round(CornerState.radius / 2)
-  readonly property int shapeMedium: Math.round(CornerState.radius * 0.75)
-  readonly property int shapeLarge: Math.round(CornerState.radius)
-  readonly property int shapeExtraLarge: Math.round(CornerState.radius * 1.75)
-  readonly property int shapeFull: Math.round(CornerState.radius * 2)
+  readonly property int shapeSmall: Math.round(Daemon.cornerRadius / 2)
+  readonly property int shapeMedium: Math.round(Daemon.cornerRadius * 0.75)
+  readonly property int shapeLarge: Math.round(Daemon.cornerRadius)
+  readonly property int shapeExtraLarge: Math.round(Daemon.cornerRadius * 1.75)
+  readonly property int shapeFull: Math.round(Daemon.cornerRadius * 2)
 
   readonly property color borderActive: primary
   readonly property color borderInactive: outlineVariant

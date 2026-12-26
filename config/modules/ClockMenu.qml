@@ -17,8 +17,8 @@ Item {
 
   property var targetScreen: null
   property bool shown: false
-  property int activeTab: ClockState.tab
-  onActiveTabChanged: ClockState.tab = activeTab
+  property int activeTab: Daemon.clockTab
+  onActiveTabChanged: Daemon.setClockTab(activeTab)
   property date calDate: new Date()
   property bool numericMonth: false
   property int tabRepeatInterval: 200
@@ -29,8 +29,8 @@ Item {
   property bool clearingAll: false
 
   readonly property var notifGroups: {
-    NotificationServer.revision
-    const model = NotificationServer.centerModel
+    Daemon.notifRevision
+    const model = Daemon.notifCenterModel
     const map = {}
     const order = []
     for (let i = 0; i < model.count; i++) {
@@ -89,7 +89,7 @@ Item {
     onTriggered: {
       root.expandedGroups = []
       root.clearingAll = false
-      NotificationServer.clearAll()
+      Daemon.notifClearAll()
     }
   }
 
@@ -135,21 +135,21 @@ Item {
   }
 
   Connections {
-    target: SystemStats
-    function onUpdated() {
+    target: Daemon
+    function onStatsUpdated() {
       if (!root.visible || root.activeTab !== 1)
         return
       const cur = root.sysVals.slice()
       while (cur.length < 4) cur.push("--")
-      cur[0] = root.statValue(SystemStats.cpu)
-      cur[1] = root.statValue(SystemStats.mem)
-      cur[2] = root.statValue(SystemStats.disk)
-      cur[3] = root.statValue(SystemStats.gpu)
+      cur[0] = root.statValue(Daemon.statsCpu)
+      cur[1] = root.statValue(Daemon.statsMem)
+      cur[2] = root.statValue(Daemon.statsDisk)
+      cur[3] = root.statValue(Daemon.statsGpu)
       root.sysVals = cur
-      if (SystemStats.cpu >= 0) root.cpuHist = root.pushHist(root.cpuHist, SystemStats.cpu)
-      if (SystemStats.mem >= 0) root.memHist = root.pushHist(root.memHist, SystemStats.mem)
-      if (SystemStats.disk >= 0) root.diskHist = root.pushHist(root.diskHist, SystemStats.disk)
-      if (SystemStats.gpu >= 0) root.gpuHist = root.pushHist(root.gpuHist, SystemStats.gpu)
+      if (Daemon.statsCpu >= 0) root.cpuHist = root.pushHist(root.cpuHist, Daemon.statsCpu)
+      if (Daemon.statsMem >= 0) root.memHist = root.pushHist(root.memHist, Daemon.statsMem)
+      if (Daemon.statsDisk >= 0) root.diskHist = root.pushHist(root.diskHist, Daemon.statsDisk)
+      if (Daemon.statsGpu >= 0) root.gpuHist = root.pushHist(root.gpuHist, Daemon.statsGpu)
     }
   }
 
@@ -232,7 +232,7 @@ Item {
           root.endTabRepeat()
       }
     }
-    Keys.onEscapePressed: ClockState.close()
+    Keys.onEscapePressed: Daemon.closeClock()
     onActiveFocusChanged: {
       if (!activeFocus)
         root.endTabRepeat()
@@ -479,9 +479,9 @@ Item {
 
                           anchors.verticalCenter: parent.verticalCenter
                           anchors.left: parent.left
-                          anchors.leftMargin: NotificationServer.centerModel.count > 0 ? 0 : -width - 4
-                          opacity: NotificationServer.centerModel.count > 0 ? 1 : 0
-                          text: NotificationServer.centerModel.count > 0 ? String(NotificationServer.centerModel.count) : ""
+                          anchors.leftMargin: Daemon.notifCenterModel.count > 0 ? 0 : -width - 4
+                          opacity: Daemon.notifCenterModel.count > 0 ? 1 : 0
+                          text: Daemon.notifCenterModel.count > 0 ? String(Daemon.notifCenterModel.count) : ""
                           color: M3.outline
                           font.family: Theme.fontFamily
                           font.pixelSize: 12
@@ -499,7 +499,7 @@ Item {
                           implicitHeight: 22
                           icon: "clear_all"
                           iconSize: 15
-                          opacity: NotificationServer.centerModel.count > 0 ? 1 : 0
+                          opacity: Daemon.notifCenterModel.count > 0 ? 1 : 0
                           enabled: opacity > 0
                           onClicked: root.clearNotifications()
 
@@ -723,7 +723,7 @@ Item {
                                             id: dismissTimer
                                             interval: 240
                                             repeat: false
-                                            onTriggered: NotificationServer.dismissById(rowCard.modelData.notifId)
+                                            onTriggered: Daemon.notifDismissById(rowCard.modelData.notifId)
                                           }
 
                                           Behavior on implicitHeight { enabled: rowCard.leaving; NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
@@ -830,8 +830,8 @@ Item {
                                               else
                                                 rowCard.shift = 0
                                               if (!rowDrag.moved) {
-                                                NotificationServer.activate(rowCard.modelData.notifId)
-                                                ClockState.close()
+                                                Daemon.notifActivate(rowCard.modelData.notifId)
+                                                Daemon.closeClock()
                                                 rowCard.dismiss()
                                               }
                                               rowDrag.moved = false
@@ -857,7 +857,7 @@ Item {
                         Column {
                           anchors.centerIn: parent
                           spacing: 8
-                          visible: NotificationServer.centerModel.count === 0
+                          visible: Daemon.notifCenterModel.count === 0
 
                           QIcon {
                             anchors.horizontalCenter: parent.horizontalCenter
@@ -1001,8 +1001,8 @@ Item {
                       property var waveLevels: []
                       property var waveHistory: []
                       readonly property int historyCap: 2048
-                      readonly property int visBars: VisualizerState.bars
-                     property var cur: MediaState.current
+                      readonly property int visBars: Daemon.visualizerBars
+                     property var cur: Daemon.mediaCurrent
                      property string rawArt: cur && cur.trackArtUrl ? String(cur.trackArtUrl) : ""
                      property bool artFallback: false
                      onRawArtChanged: artFallback = false
@@ -1077,8 +1077,8 @@ Item {
                               clip: true
                               Process {
                                 id: visProc
-                                running: root.shown && root.activeTab === 2 && VisualizerState.visualizerAvailable && Audio.hasStreams && !LockState.locked
-                                command: Daemon.guarded(["sh", "-c", VisualizerState.command(VisualizerState.mode, VisualizerState.bars)])
+                                running: root.shown && root.activeTab === 2 && Daemon.visualizerAvailable && Daemon.audioHasStreams && !Daemon.locked
+                                command: Daemon.guarded(["sh", "-c", Daemon.visualizerCommand(Daemon.visualizerMode, Daemon.visualizerBars)])
                                 stdout: SplitParser {
                                   onRead: data => {
                                     const parts = String(data).split(";")
@@ -1088,8 +1088,8 @@ Item {
                                       if (!isNaN(v)) arr.push(Util.clampPct(v))
                                     }
                                     if (arr.length > 0) {
-                                      if (VisualizerState.mode === "wave") {
-                                        mediaSingle.waveLevels = VisualizerState.stabilize(mediaSingle.waveLevels, arr)
+                                      if (Daemon.visualizerMode === "wave") {
+                                        mediaSingle.waveLevels = Daemon.visualizerStabilize(mediaSingle.waveLevels, arr)
                                         var history = mediaSingle.waveHistory.concat(mediaSingle.waveLevels)
                                         if (history.length > mediaSingle.historyCap)
                                           history = history.slice(history.length - mediaSingle.historyCap)
@@ -1106,7 +1106,7 @@ Item {
                                 anchors.fill: parent
                                 anchors.margins: 8
                                 spacing: 2
-                                visible: VisualizerState.mode === "bars"
+                                visible: Daemon.visualizerMode === "bars"
                                 Repeater {
                                   model: mediaSingle.visBars
                                   delegate: Item {
@@ -1125,11 +1125,11 @@ Item {
                               }
                               Canvas {
                                 anchors.centerIn: parent
-                                readonly property bool square: VisualizerState.mode === "oscilloscope"
+                                readonly property bool square: Daemon.visualizerMode === "oscilloscope"
                                 width: Math.max(0, (square ? Math.min(parent.width, parent.height) : parent.width) - 16)
                                 height: square ? width : Math.max(0, parent.height - 16)
-                                visible: VisualizerState.mode !== "bars"
-                                property var pts: VisualizerState.mode === "oscilloscope" ? mediaSingle.levels : mediaSingle.waveHistory
+                                visible: Daemon.visualizerMode !== "bars"
+                                property var pts: Daemon.visualizerMode === "oscilloscope" ? mediaSingle.levels : mediaSingle.waveHistory
                                 onPtsChanged: if (visible) requestPaint()
                                 onVisibleChanged: if (visible) requestPaint()
                                 onWidthChanged: if (visible) requestPaint()
@@ -1172,7 +1172,7 @@ Item {
                                   var n = pts ? pts.length : 0
                                   if (width <= 0 || height <= 0) return
                                   ctx.lineJoin = "round"
-                                  if (VisualizerState.mode === "oscilloscope") {
+                                  if (Daemon.visualizerMode === "oscilloscope") {
                                     if (n < 4) return
                                     ctx.clearRect(0, 0, width, height)
                                     scopePath(ctx, 2, 1)
@@ -1184,10 +1184,10 @@ Item {
                                 }
                               }
                               Connections {
-                                target: VisualizerState
-                                function onModeChanged() { mediaSingle.waveLevels = []; mediaSingle.waveHistory = []; if (visProc.running) { visProc.running = false; visProc.running = true } }
-                                function onBarsChanged() { mediaSingle.waveLevels = []; mediaSingle.waveHistory = []; if (visProc.running) { visProc.running = false; visProc.running = true } }
-                                function onFpsChanged() { mediaSingle.waveLevels = []; mediaSingle.waveHistory = []; if (visProc.running) { visProc.running = false; visProc.running = true } }
+                                target: Daemon
+                                function onVisualizerModeChanged() { mediaSingle.waveLevels = []; mediaSingle.waveHistory = []; if (visProc.running) { visProc.running = false; visProc.running = true } }
+                                function onVisualizerBarsChanged() { mediaSingle.waveLevels = []; mediaSingle.waveHistory = []; if (visProc.running) { visProc.running = false; visProc.running = true } }
+                                function onVisualizerFpsChanged() { mediaSingle.waveLevels = []; mediaSingle.waveHistory = []; if (visProc.running) { visProc.running = false; visProc.running = true } }
                               }
                             }
 
@@ -1225,7 +1225,7 @@ Item {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    onPressed: MediaState.previousTrack()
+                                    onPressed: Daemon.mediaPrevious()
                                   }
                                 }
                                 Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: M3.outlineVariant }
@@ -1248,7 +1248,7 @@ Item {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    onPressed: MediaState.playPause()
+                                    onPressed: Daemon.mediaPlayPause()
                                   }
                                 }
                                 Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: M3.outlineVariant }
@@ -1275,7 +1275,7 @@ Item {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    onPressed: MediaState.nextTrack()
+                                    onPressed: Daemon.mediaNext()
                                   }
                                 }
                               }
@@ -1298,7 +1298,7 @@ Item {
                               }
                               function seek(x) {
                                 if (mediaSingle.cur && mediaSingle.cur.positionSupported)
-                                  mediaSingle.cur.position = (x / width) * mediaSingle.cur.length
+                                  Daemon.mediaSeek((x / width) * mediaSingle.cur.length)
                               }
                               Rectangle {
                                 id: progBox
@@ -1311,7 +1311,7 @@ Item {
                                 border.color: M3.outlineVariant
                                 border.width: progressBar.hovered ? 1 / root.dpr : 0
                                 clip: true
-                                property real fillW: width * Math.max(0, Math.min(1, MediaState.position / Math.max(1, MediaState.length)))
+                                property real fillW: width * Math.max(0, Math.min(1, Daemon.mediaPosition / Math.max(1, Daemon.mediaLength)))
                                 Behavior on width { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                                 Behavior on height { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                                 Rectangle {
@@ -1320,7 +1320,7 @@ Item {
                                   anchors.verticalCenter: parent.verticalCenter
                                   height: progressBar.hovered ? 8 : 6
                                   radius: M3.shapeFull
-                                  width: parent.width * Math.max(0, Math.min(1, MediaState.position / Math.max(1, MediaState.length)))
+                                  width: parent.width * Math.max(0, Math.min(1, Daemon.mediaPosition / Math.max(1, Daemon.mediaLength)))
                                   color: M3.primary
                                 }
                               }
@@ -1329,7 +1329,7 @@ Item {
                                 anchors.left: parent.left
                                 anchors.leftMargin: 6
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: progressBar.fmtTime(MediaState.position)
+                                text: progressBar.fmtTime(Daemon.mediaPosition)
                                 color: M3.surfaceVariantOn
                                 font.family: Theme.fontFamily
                                 font.pixelSize: 9
@@ -1347,7 +1347,7 @@ Item {
                                   anchors.left: parent.left
                                   anchors.leftMargin: 6
                                   anchors.verticalCenter: parent.verticalCenter
-                                  text: progressBar.fmtTime(MediaState.position)
+                                  text: progressBar.fmtTime(Daemon.mediaPosition)
                                   color: M3.primaryOn
                                   font.family: Theme.fontFamily
                                   font.pixelSize: 9
@@ -1358,7 +1358,7 @@ Item {
                                 anchors.right: parent.right
                                 anchors.rightMargin: 6
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: progressBar.fmtTime(MediaState.length)
+                                text: progressBar.fmtTime(Daemon.mediaLength)
                                 color: M3.surfaceVariantOn
                                 font.family: Theme.fontFamily
                                 font.pixelSize: 9
@@ -1375,7 +1375,7 @@ Item {
                                 Text {
                                   x: progBox.width - 6 - width
                                   anchors.verticalCenter: parent.verticalCenter
-                                  text: progressBar.fmtTime(MediaState.length)
+                                  text: progressBar.fmtTime(Daemon.mediaLength)
                                   color: M3.primaryOn
                                   font.family: Theme.fontFamily
                                   font.pixelSize: 9
@@ -1443,7 +1443,7 @@ Item {
                               anchors.bottomMargin: 6
                               width: tabRow.implicitWidth + 12
                               height: (tabHover.containsMouse) ? 16 : 10
-                              visible: Mpris.players.values && Mpris.players.values.length > 1
+                              visible: Daemon.mediaPlayerCount > 1
                               Behavior on height { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                               Rectangle {
                                 anchors.fill: parent
@@ -1457,19 +1457,19 @@ Item {
                                 anchors.centerIn: parent
                                 spacing: (tabHover.containsMouse) ? 2 : 4
                                 Repeater {
-                                  model: Mpris.players.values ? Mpris.players.values.length : 0
+                                  model: Daemon.mediaPlayerCount
                                   delegate: Rectangle {
                                     required property int index
-                                    implicitWidth: (tabHover.containsMouse) ? (index === MediaState.index ? 18 : 10) : 6
+                                    implicitWidth: (tabHover.containsMouse) ? (index === Daemon.mediaIndex ? 18 : 10) : 6
                                     implicitHeight: (tabHover.containsMouse) ? 8 : 6
                                     radius: M3.shapeFull
-                                    color: index === MediaState.index ? M3.primary : M3.surfaceVariantOn
+                                    color: index === Daemon.mediaIndex ? M3.primary : M3.surfaceVariantOn
                                     Behavior on implicitWidth { NumberAnimation { duration: 120 } }
                                     Behavior on implicitHeight { NumberAnimation { duration: 120 } }
                                     MouseArea {
                                       anchors.fill: parent
                                       cursorShape: Qt.PointingHandCursor
-                                      onClicked: MediaState.select(index)
+                                      onClicked: Daemon.mediaSelect(index)
                                     }
                                   }
                                 }
@@ -1510,9 +1510,9 @@ Item {
         type: IconButton.Tonal
         radiusMorph: false
         radius: M3.shapeFull
-        icon: NotificationServer.dnd ? "notifications-disabled" : "notifications"
+        icon: Daemon.notifDnd ? "notifications-disabled" : "notifications"
         iconSize: 18
-        onClicked: NotificationServer.setDnd(!NotificationServer.dnd)
+        onClicked: Daemon.notifSetDnd(!Daemon.notifDnd)
       }
       IconBtn {
         width: Pixel.snap(34, root.dpr)
@@ -1520,9 +1520,9 @@ Item {
         type: IconButton.Tonal
         radiusMorph: false
         radius: M3.shapeFull
-        icon: IdleState.stayAwake ? "coffee" : "coffee-off"
+        icon: Daemon.idleStayAwake ? "coffee" : "coffee-off"
         iconSize: 18
-        onClicked: IdleState.stayAwake = !IdleState.stayAwake
+        onClicked: Daemon.toggleIdleStayAwake()
       }
       IconBtn {
         width: Pixel.snap(34, root.dpr)
@@ -1532,7 +1532,7 @@ Item {
         radius: M3.shapeFull
         icon: "settings"
         iconSize: 18
-        onClicked: SettingsState.openFromClock({ screen: root.targetScreen })
+        onClicked: Daemon.openSettingsFromClock(root.targetScreen)
       }
     }
   }

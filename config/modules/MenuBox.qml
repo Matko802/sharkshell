@@ -13,7 +13,7 @@ Item {
 
   property var targetScreen: null
 
-  readonly property bool clockOpen: ClockState.open && (!ClockState.screen || ClockState.screen === root.targetScreen)
+  readonly property bool clockOpen: Daemon.clockOpen && (!Daemon.clockScreen || Daemon.clockScreen === Daemon.screenKey(root.targetScreen))
   readonly property bool open: root.clockOpen
   readonly property Item blurItem: cardBlur
 
@@ -42,9 +42,9 @@ Item {
   }
 
   Connections {
-    target: ClockState
-    function onOpenChanged() { root.syncOpen() }
-    function onScreenChanged() { root.syncOpen() }
+    target: Daemon
+    function onClockOpenChanged() { root.syncOpen() }
+    function onClockScreenChanged() { root.syncOpen() }
   }
 
   onShownChanged: {
@@ -57,7 +57,7 @@ Item {
     onClicked: mouse => {
       if (mouse.x >= card.x && mouse.x < card.x + card.width && mouse.y >= card.y && mouse.y < card.y + card.height)
         return
-      ClockState.close()
+      Daemon.closeClock()
     }
   }
 
@@ -77,7 +77,7 @@ Item {
     height: Pixel.snap(424, root.dpr)
     x: Pixel.snap((root.width - width) / 2, root.dpr)
     y: 10 - (height + 22) * root.offsetScale
-    opacity: TransparencyState.transparent ? 1 : 1 - root.offsetScale
+    opacity: Daemon.transparent ? 1 : 1 - root.offsetScale
     color: M3.overlay(M3.surfaceContainerLow, Theme.surfaceAlpha)
     border.color: M3.borderActive
     border.width: Pixel.hairline(root.dpr)

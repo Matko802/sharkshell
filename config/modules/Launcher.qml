@@ -313,7 +313,7 @@ Scope {
     color: "transparent"
     WlrLayershell.namespace: "quickshell-modal"
     BackgroundEffect.blurRegion: Region {
-      item: TransparencyState.transparent && (root.open || root.closePending) ? cardBlur : null
+      item: Daemon.transparent && (root.open || root.closePending) ? cardBlur : null
       radius: cardBlur ? cardBlur.radius : 0
     }
     WlrLayershell.layer: WlrLayer.Overlay
@@ -363,7 +363,7 @@ Scope {
       Behavior on offsetScale {
         Anim {}
       }
-      opacity: TransparencyState.transparent ? 1 : 1 - offsetScale
+      opacity: Daemon.transparent ? 1 : 1 - offsetScale
 
       ColumnLayout {
         id: col

@@ -21,12 +21,12 @@ Scope {
     id: lockContext
 
     onUnlocked: {
-      LockState.locked = false;
+      Daemon.setLocked(false);
     }
   }
 
   WlSessionLock {
-    locked: LockState.locked
+    locked: Daemon.locked
 
     surface: Component {
       WlSessionLockSurface {
@@ -34,17 +34,17 @@ Scope {
         color: Theme.lockBg
 
         property bool uiVisible: true
-        property string lockWallpaper: WallpaperState.effectiveLockPath
+        property string lockWallpaper: Daemon.effectiveLockWallpaperPath
         property bool menuOpen: false
         readonly property bool contentShown: surf.uiVisible
-        readonly property bool liquidCover: VisualizerState.followMusic && DynamicTheme.coverPath !== "" && WallpaperState.lockPath === ""
+        readonly property bool liquidCover: Daemon.visualizerFollowMusic && Daemon.themeCoverPath !== "" && Daemon.lockWallpaperPath === ""
         readonly property bool liquidReady: lockLiquidLoader.item ? lockLiquidLoader.item.ready : false
 
         Component.onCompleted: {
-          if (LockState.locked) {
+          if (Daemon.locked) {
             surf.uiVisible = true
             surf.menuOpen = false
-            PowerState.forceClose()
+            Daemon.forceClosePower()
             passwordBox.text = ""
             lockContext.currentText = ""
             idleTimer.restart()
@@ -55,14 +55,14 @@ Scope {
         function wake() {
           surf.uiVisible = true
           idleTimer.restart()
-          if (!IdleState.wakeGuard)
+          if (!Daemon.idleWakeGuard)
             passwordBox.forceActiveFocus()
         }
 
         function goIdle() {
           surf.uiVisible = false
           surf.menuOpen = false
-          PowerState.forceClose()
+          Daemon.forceClosePower()
         }
 
         function openMenu(section) {
@@ -72,19 +72,19 @@ Scope {
             surf.menuOpen = true
             surf.uiVisible = true
             idleTimer.restart()
-            Network.expanded = true
-            Network.scan()
+            Daemon.netExpanded = true
+            Daemon.netScan()
           }
         }
 
         function handleKey(event) {
-          if (event.key === Qt.Key_Escape && (surf.menuOpen || PowerState.open)) {
+          if (event.key === Qt.Key_Escape && (surf.menuOpen || Daemon.powerOpen)) {
             event.accepted = true
-            if (PowerState.open)
-              PowerState.requestClose()
+            if (Daemon.powerOpen)
+              Daemon.requestClosePower()
             if (surf.menuOpen)
               surf.menuOpen = false
-          } else if (PowerState.open) {
+          } else if (Daemon.powerOpen) {
             if (event.key === Qt.Key_Up || event.key === Qt.Key_Left) {
               lockPowerTiles.move(-1)
               event.accepted = true
@@ -114,7 +114,7 @@ Scope {
           layer.smooth: true
           layer.textureSize: Qt.size(Math.max(1, Math.round(lockBg.width / 2)), Math.max(1, Math.round(lockBg.height / 2)))
           layer.effect: GaussianBlur {
-            radius: surf.contentShown ? BlurState.radius : 0
+            radius: surf.contentShown ? Daemon.blurRadius : 0
             transparentBorder: true
             cached: true
             Behavior on radius { NumberAnimation { duration: 400; easing.type: Easing.OutCubic } }
@@ -122,9 +122,9 @@ Scope {
 
           LockWallpaper {
             anchors.fill: parent
-            filePath: WallpaperState.effectiveLockPath
-            positionX: WallpaperState.lockPositionX
-            positionY: WallpaperState.lockPositionY
+            filePath: Daemon.effectiveLockWallpaperPath
+            positionX: Daemon.lockWallpaperPositionX
+            positionY: Daemon.lockWallpaperPositionY
             visible: !(surf.liquidCover && surf.liquidReady)
             paused: surf.liquidCover && surf.liquidReady
           }
@@ -138,11 +138,11 @@ Scope {
             sourceComponent: Component {
               LiquidBackground {
                 anchors.fill: parent
-                filePath: surf.liquidCover ? DynamicTheme.coverPath : ""
-                sourceRatio: DynamicTheme.coverRatio
+                filePath: surf.liquidCover ? Daemon.themeCoverPath : ""
+                sourceRatio: Daemon.themeCoverRatio
                 backgroundColor: M3.surface
                 paused: surf.contentShown
-                playing: MediaState.playing
+                playing: Daemon.mediaPlaying
               }
             }
           }
@@ -190,7 +190,7 @@ Scope {
 
             Rectangle {
               Layout.alignment: Qt.AlignHCenter
-              visible: AvatarState.path !== ""
+              visible: Daemon.avatarPath !== ""
               Layout.preferredWidth: 96
               Layout.preferredHeight: 96
               radius: 48
@@ -200,7 +200,7 @@ Scope {
               border.width: 2 / (Window.window ? Window.window.devicePixelRatio : 1)
               Image {
                 anchors.fill: parent
-                source: AvatarState.path !== "" ? Util.fileUrl(AvatarState.path) : ""
+                source: Daemon.avatarPath !== "" ? Util.fileUrl(Daemon.avatarPath) : ""
                 sourceSize.width: 96
                 sourceSize.height: 96
                 fillMode: Image.PreserveAspectCrop
@@ -234,7 +234,7 @@ Scope {
             font.family: Theme.fontFamily
 
             Timer {
-              running: LockState.locked
+              running: Daemon.locked
               repeat: true
               interval: 1000
               triggeredOnStart: true
@@ -342,11 +342,11 @@ Scope {
           anchors.fill: parent
           hoverEnabled: false
           onPressed: function(mouse) {
-            if (PowerState.open) {
+            if (Daemon.powerOpen) {
               const onPower = mouse.x >= lockPowerTiles.x && mouse.x < lockPowerTiles.x + lockPowerTiles.width
                 && mouse.y >= lockPowerTiles.y && mouse.y < lockPowerTiles.y + lockPowerTiles.height
               if (!onPower)
-                PowerState.requestClose()
+                Daemon.requestClosePower()
             }
             if (surf.menuOpen) {
               const onBtn = mouse.y <= 30 && mouse.x >= surf.width - lockControls.qsBtnWidth
@@ -363,24 +363,24 @@ Scope {
 
         Item {
           anchors.fill: parent
-          visible: (PowerState.open || PowerState.closePending) && LockState.locked && surf.contentShown
+          visible: (Daemon.powerOpen || Daemon.powerClosePending) && Daemon.locked && surf.contentShown
 
           PowerMenuTiles {
             id: lockPowerTiles
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.top
-            anchors.topMargin: PowerState.open ? 36 : -(height + 250)
-            opacity: PowerState.open ? 1 : 0
+            anchors.topMargin: Daemon.powerOpen ? 36 : -(height + 250)
+            opacity: Daemon.powerOpen ? 1 : 0
             Behavior on anchors.topMargin { NumberAnimation { duration: 170; easing.type: Easing.OutExpo } }
             Behavior on opacity { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
-            open: PowerState.open && LockState.locked
+            open: Daemon.powerOpen && Daemon.locked
           }
         }
 
         Connections {
-          target: PowerState
-          function onOpenChanged() {
-            if (PowerState.open) {
+          target: Daemon
+          function onPowerOpenChanged() {
+            if (Daemon.powerOpen) {
               surf.menuOpen = false
               surf.wake()
             }
@@ -395,25 +395,25 @@ Scope {
           Connections {
             target: Audio
             function onVolChanged() {
-              if (LockState.locked && surf.contentShown) {
+              if (Daemon.locked && surf.contentShown) {
                 lockVolume.show()
-                if (ControlState.sliderDrags === 0)
-                  Audio.playVolumeSound()
+                if (Daemon.controlSliderDrags === 0)
+                  Daemon.playVolumeSound()
               }
             }
             function onMutedChanged() {
-              if (LockState.locked && surf.contentShown) {
+              if (Daemon.locked && surf.contentShown) {
                 lockVolume.show()
-                if (ControlState.sliderDrags === 0)
-                  Audio.playVolumeSound()
+                if (Daemon.controlSliderDrags === 0)
+                  Daemon.playVolumeSound()
               }
             }
           }
 
           Connections {
-            target: LockState
+            target: Daemon
             function onLockedChanged() {
-              if (!LockState.locked)
+              if (!Daemon.locked)
                 lockVolume.shown = false
             }
           }
@@ -448,12 +448,12 @@ Scope {
         }
 
         Connections {
-          target: LockState
+          target: Daemon
           function onLockedChanged() {
-            if (LockState.locked) {
+            if (Daemon.locked) {
               surf.uiVisible = true
               surf.menuOpen = false
-              PowerState.forceClose()
+              Daemon.forceClosePower()
               passwordBox.text = ""
               lockContext.currentText = ""
               idleTimer.restart()
@@ -461,7 +461,7 @@ Scope {
               passwordBox.text = ""
               lockContext.currentText = ""
               idleTimer.stop()
-              PowerState.forceClose()
+              Daemon.forceClosePower()
             }
           }
         }
@@ -469,7 +469,7 @@ Scope {
         Rectangle {
           anchors.fill: parent
           color: "black"
-          opacity: IdleState.dimmed ? (1 - IdleState.dimRatio) : 0
+          opacity: Daemon.idleDimmed ? (1 - Daemon.idleDimRatio) : 0
           visible: opacity > 0.001
           Behavior on opacity { NumberAnimation { duration: 350 } }
         }
@@ -477,28 +477,28 @@ Scope {
         Item {
           id: wakeGuard
           anchors.fill: parent
-          visible: IdleState.wakeGuard
-          focus: IdleState.wakeGuard
+          visible: Daemon.idleWakeGuard
+          focus: Daemon.idleWakeGuard
 
           onVisibleChanged: {
             if (visible) {
               forceActiveFocus()
-            } else if (LockState.locked) {
-              if (surf.contentShown && !PowerState.open)
+            } else if (Daemon.locked) {
+              if (surf.contentShown && !Daemon.powerOpen)
                 passwordBox.forceActiveFocus()
             }
           }
 
           Keys.onPressed: function(event) {
             event.accepted = true
-            IdleState.wake()
-            if (LockState.locked)
+            Daemon.wake()
+            if (Daemon.locked)
               surf.wake()
           }
 
           Keys.onReleased: function(event) {
             event.accepted = true
-            IdleState.wakeRelease()
+            Daemon.wakeRelease()
           }
 
           MouseArea {
@@ -507,17 +507,17 @@ Scope {
             hoverEnabled: false
             onPressed: function(mouse) {
               mouse.accepted = true
-              IdleState.wake()
-              if (LockState.locked)
+              Daemon.wake()
+              if (Daemon.locked)
                 surf.wake()
             }
             onReleased: function(mouse) {
               mouse.accepted = true
-              IdleState.wakeRelease()
+              Daemon.wakeRelease()
             }
             onWheel: function(wheel) {
               wheel.accepted = true
-              IdleState.wake()
+              Daemon.wake()
             }
           }
         }
