@@ -1422,6 +1422,10 @@ impl SettingsMenuState {
         self.open_pending = true;
     }
 
+    pub fn has_card_anim(&self) -> bool {
+        self.card_anim.is_some()
+    }
+
     pub fn begin_pending_open(&mut self, now: Instant) {
         if self.open_pending {
             self.start_open(now);

@@ -1024,7 +1024,7 @@ impl App {
         self.settings.state.begin_pending_open(now);
         let content_active = self.settings.state.content_animating(now);
         let reuse_cache = allow_cache
-            && self.settings.state.card_anim.is_some()
+            && self.settings.state.has_card_anim()
             && !content_active
             && self
                 .settings_surface
