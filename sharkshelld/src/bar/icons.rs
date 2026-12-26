@@ -261,7 +261,9 @@ impl IconCache {
             return cached.clone();
         }
         let rendered = self.resolve_themed(name, px).map(Rc::new);
-        self.by_name.insert(key, rendered.clone());
+        if rendered.is_some() {
+            self.by_name.insert(key, rendered.clone());
+        }
         rendered
     }
 
@@ -271,7 +273,9 @@ impl IconCache {
             return cached.clone();
         }
         let rendered = render_icon_file(path, px).map(Rc::new);
-        self.by_path.insert(key, rendered.clone());
+        if rendered.is_some() {
+            self.by_path.insert(key, rendered.clone());
+        }
         rendered
     }
 

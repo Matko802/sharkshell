@@ -517,6 +517,7 @@ struct App {
     last_idle_check: Instant,
     last_process_check: Instant,
     last_tray_resolve_scale: f32,
+    last_tray_retry: Instant,
     exit: bool,
     event_tx: channel::Sender<AppEvent>,
 }
@@ -575,6 +576,7 @@ impl App {
             last_idle_check: Instant::now(),
             last_process_check: Instant::now(),
             last_tray_resolve_scale: 0.0,
+            last_tray_retry: Instant::now(),
             exit: false,
             event_tx,
         };
@@ -2031,6 +2033,16 @@ impl App {
         }
         if self.sync_tray_scale() {
             dirty = true;
+        }
+        if now.duration_since(self.last_tray_retry) >= Duration::from_millis(1000) {
+            let expected = self.tray_items.iter().filter(|i| !i.passive).count();
+            let missing = self.tray_views.len() != expected
+                || self.tray_views.iter().any(|entry| entry.pixmap.is_none());
+            if missing {
+                self.last_tray_retry = now;
+                self.resolve_tray_views();
+                dirty = true;
+            }
         }
         if dirty {
             self.redraw_all();
@@ -3743,7 +3755,7 @@ fn audio_thread(tx: channel::Sender<AppEvent>) {
                 return;
             }
         }
-        thread::sleep(Duration::from_millis(1500));
+        thread::sleep(Duration::from_millis(150));
     }
 }
 
