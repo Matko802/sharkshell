@@ -20,11 +20,13 @@ name = "gamescope-clipboard"
 path = "src/gamescope_clipboard.rs"
 
 [dependencies]
+ash = { version = "0.38.0", default-features = false, features = [ "loaded", "std" ] }
 async-io = "2"
 calloop = "0.14.5"
 calloop-wayland-source = "0.4.2"
 fontdue = "0.9.5"
 futures-util = "0.3"
+glow = "0.16.0"
 image = { version = "0.25", default-features = false, features = [
   "bmp",
   "dds",
@@ -42,6 +44,7 @@ image = { version = "0.25", default-features = false, features = [
 ] }
 indexmap = "2.14.2"
 jpeg-encoder = "0.7"
+khronos-egl = { version = "6.0.0", features = [ "dynamic" ] }
 libc = "0.2"
 material-colors = { version = "0.5", features = [ "quantize" ] }
 resvg = { version = "0.45.1", default-features = false }
@@ -53,6 +56,9 @@ turbojpeg = "1.6.0"
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", default-features = false, features = [ "client", "staging" ] }
 zbus = { version = "6.8.0", default-features = false, features = [ "default-rt", "proxy", "service" ] }
+
+[build-dependencies]
+naga = { version = "25.0.1", features = [ "wgsl-in", "spv-out", "glsl-out" ] }
 
 [profile.release]
 opt-level = "s"

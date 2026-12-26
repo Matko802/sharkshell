@@ -1,0 +1,377 @@
+use std::ffi::c_void;
+use std::ptr;
+
+use glow::HasContext;
+use khronos_egl as egl;
+use tiny_skia::Pixmap;
+
+use super::prepare::{prepare, vertex_bytes, Vertex};
+use super::scene::Scene;
+
+const VERTEX_STRIDE: i32 = std::mem::size_of::<Vertex>() as i32;
+
+pub struct Renderer {
+    egl: egl::DynamicInstance<egl::EGL1_5>,
+    display: egl::Display,
+    context: egl::Context,
+    surface: egl::Surface,
+    gl: glow::Context,
+    program: glow::Program,
+    vao: glow::VertexArray,
+    vbo: glow::Buffer,
+    atlas: glow::Texture,
+    target: Option<glow::Texture>,
+    fbo: glow::Framebuffer,
+    target_w: u32,
+    target_h: u32,
+    uniform: Option<glow::UniformLocation>,
+    device_name: String,
+    max_tex: u32,
+}
+
+impl Renderer {
+    pub fn new(allow_software: bool) -> Result<Self, String> {
+        let egl = unsafe { egl::DynamicInstance::<egl::EGL1_5>::load_required() }
+            .map_err(|err| format!("load libEGL: {}", err))?;
+        let display = unsafe {
+            egl.get_platform_display(0x31DD, ptr::null_mut(), &[egl::ATTRIB_NONE])
+                .or_else(|_| {
+                    egl.get_display(egl::DEFAULT_DISPLAY)
+                        .ok_or(egl::Error::NotInitialized)
+                })
+        }
+        .map_err(|err| format!("egl display: {}", err))?;
+        egl.initialize(display)
+            .map_err(|err| format!("egl initialize: {}", err))?;
+        egl.bind_api(egl::OPENGL_API)
+            .map_err(|err| format!("egl bind api: {}", err))?;
+        let config_attribs = [
+            egl::SURFACE_TYPE,
+            egl::PBUFFER_BIT,
+            egl::RENDERABLE_TYPE,
+            egl::OPENGL_BIT,
+            egl::RED_SIZE,
+            8,
+            egl::GREEN_SIZE,
+            8,
+            egl::BLUE_SIZE,
+            8,
+            egl::ALPHA_SIZE,
+            8,
+            egl::NONE,
+        ];
+        let config = egl
+            .choose_first_config(display, &config_attribs)
+            .map_err(|err| format!("egl config: {}", err))?
+            .ok_or_else(|| "no egl config".to_string())?;
+        let context_attribs = [
+            egl::CONTEXT_MAJOR_VERSION,
+            3,
+            egl::CONTEXT_MINOR_VERSION,
+            3,
+            egl::CONTEXT_OPENGL_PROFILE_MASK,
+            egl::CONTEXT_OPENGL_CORE_PROFILE_BIT,
+            egl::NONE,
+        ];
+        let context = egl
+            .create_context(display, config, None, &context_attribs)
+            .map_err(|err| format!("egl context: {}", err))?;
+        let surface_attribs = [egl::WIDTH, 1, egl::HEIGHT, 1, egl::NONE];
+        let surface = egl
+            .create_pbuffer_surface(display, config, &surface_attribs)
+            .map_err(|err| format!("egl pbuffer: {}", err))?;
+        egl.make_current(display, Some(surface), Some(surface), Some(context))
+            .map_err(|err| format!("egl make current: {}", err))?;
+        let gl = unsafe {
+            glow::Context::from_loader_function(|name| {
+                egl.get_proc_address(name)
+                    .map_or(ptr::null(), |proc| proc as *const c_void)
+            })
+        };
+        let device_name = unsafe { gl.get_parameter_string(glow::RENDERER) };
+        let software = is_software_name(&device_name);
+        if software && !allow_software {
+            let _ = egl.make_current(display, None, None, None);
+            let _ = egl.destroy_surface(display, surface);
+            let _ = egl.destroy_context(display, context);
+            let _ = egl.terminate(display);
+            return Err(format!("software renderer rejected: {}", device_name));
+        }
+        let max_tex = unsafe {
+            let value = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE);
+            if value > 0 {
+                value as u32
+            } else {
+                2048
+            }
+        };
+        let program = unsafe { create_program(&gl) }.inspect_err(|_| {
+            let _ = egl.make_current(display, None, None, None);
+            let _ = egl.destroy_surface(display, surface);
+            let _ = egl.destroy_context(display, context);
+            let _ = egl.terminate(display);
+        })?;
+        let uniform = unsafe {
+            gl.get_uniform_location(program, "_group_0_binding_0_fs")
+                .or_else(|| gl.get_uniform_location(program, "atlas_tex"))
+        };
+        let vao = unsafe { gl.create_vertex_array().map_err(|err| format!("vao: {}", err))? };
+        let vbo = unsafe { gl.create_buffer().map_err(|err| format!("vbo: {}", err))? };
+        let atlas = unsafe { gl.create_texture().map_err(|err| format!("texture: {}", err))? };
+        let fbo =
+            unsafe { gl.create_framebuffer().map_err(|err| format!("framebuffer: {}", err))? };
+        unsafe {
+            gl.bind_vertex_array(Some(vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+            let sizes = [2i32, 2, 4, 4, 4, 4, 4, 4];
+            let mut offset = 0i32;
+            for (index, size) in sizes.into_iter().enumerate() {
+                gl.enable_vertex_attrib_array(index as u32);
+                gl.vertex_attrib_pointer_f32(
+                    index as u32,
+                    size,
+                    glow::FLOAT,
+                    false,
+                    VERTEX_STRIDE,
+                    offset,
+                );
+                offset += size * 4;
+            }
+            gl.bind_vertex_array(None);
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+            gl.bind_texture(glow::TEXTURE_2D, Some(atlas));
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_WRAP_S,
+                glow::CLAMP_TO_EDGE as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_WRAP_T,
+                glow::CLAMP_TO_EDGE as i32,
+            );
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            gl.disable(glow::DEPTH_TEST);
+            gl.disable(glow::CULL_FACE);
+            gl.disable(glow::SCISSOR_TEST);
+            gl.enable(glow::BLEND);
+            gl.blend_func_separate(
+                glow::ONE,
+                glow::ONE_MINUS_SRC_ALPHA,
+                glow::ONE,
+                glow::ONE_MINUS_SRC_ALPHA,
+            );
+            gl.color_mask(true, true, true, true);
+        }
+        Ok(Renderer {
+            egl,
+            display,
+            context,
+            surface,
+            gl,
+            program,
+            vao,
+            vbo,
+            atlas,
+            target: None,
+            fbo,
+            target_w: 0,
+            target_h: 0,
+            uniform,
+            device_name,
+            max_tex,
+        })
+    }
+
+    pub fn device_name(&self) -> &str {
+        &self.device_name
+    }
+
+    pub fn render(&mut self, scene: &Scene, pixmap: &mut Pixmap) -> Result<(), String> {
+        let prepared = prepare(scene, pixmap, self.max_tex)?;
+        let width = pixmap.width();
+        let height = pixmap.height();
+        if width == 0 || height == 0 {
+            return Err("zero target".to_string());
+        }
+        unsafe {
+            self.ensure_target(width, height)?;
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
+            self.gl.viewport(0, 0, width as i32, height as i32);
+            self.gl.clear_color(0.0, 0.0, 0.0, 0.0);
+            self.gl.clear(glow::COLOR_BUFFER_BIT);
+            if !prepared.vertices.is_empty() {
+                self.gl.use_program(Some(self.program));
+                if let Some(uniform) = self.uniform.as_ref() {
+                    self.gl.uniform_1_i32(Some(uniform), 0);
+                }
+                self.gl.bind_vertex_array(Some(self.vao));
+                self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
+                self.gl.buffer_data_u8_slice(
+                    glow::ARRAY_BUFFER,
+                    vertex_bytes(&prepared.vertices),
+                    glow::DYNAMIC_DRAW,
+                );
+                self.gl.active_texture(glow::TEXTURE0);
+                self.gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
+                self.gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA8 as i32,
+                    prepared.atlas_w as i32,
+                    prepared.atlas_h as i32,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(Some(&prepared.atlas_data)),
+                );
+                self.gl.draw_arrays(glow::TRIANGLES, 0, prepared.vertices.len() as i32);
+            }
+            self.gl.read_pixels(
+                0,
+                0,
+                width as i32,
+                height as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(pixmap.data_mut())),
+            );
+            self.gl.bind_vertex_array(None);
+            self.gl.bind_texture(glow::TEXTURE_2D, None);
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        }
+        Ok(())
+    }
+
+    unsafe fn ensure_target(&mut self, width: u32, height: u32) -> Result<(), String> {
+        if self.target_w == width && self.target_h == height && self.target.is_some() {
+            return Ok(());
+        }
+        if let Some(target) = self.target.take() {
+            unsafe {
+                self.gl.delete_texture(target);
+            }
+        }
+        let target = unsafe { self.gl.create_texture().map_err(|err| format!("texture: {}", err))? };
+        unsafe {
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(target));
+            self.gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                width as i32,
+                height as i32,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(None),
+            );
+            self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+            self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+            self.gl.bind_texture(glow::TEXTURE_2D, None);
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
+            self.gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(target),
+                0,
+            );
+            let status = self.gl.check_framebuffer_status(glow::FRAMEBUFFER);
+            if status != glow::FRAMEBUFFER_COMPLETE {
+                self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                self.gl.delete_texture(target);
+                return Err(format!("framebuffer incomplete: {:#x}", status));
+            }
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        }
+        self.target = Some(target);
+        self.target_w = width;
+        self.target_h = height;
+        Ok(())
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some(target) = self.target.take() {
+                self.gl.delete_texture(target);
+            }
+            self.gl.delete_framebuffer(self.fbo);
+            self.gl.delete_texture(self.atlas);
+            self.gl.delete_buffer(self.vbo);
+            self.gl.delete_vertex_array(self.vao);
+            self.gl.delete_program(self.program);
+            let _ = self.egl.make_current(self.display, None, None, None);
+            let _ = self.egl.destroy_surface(self.display, self.surface);
+            let _ = self.egl.destroy_context(self.display, self.context);
+            let _ = self.egl.terminate(self.display);
+        }
+    }
+}
+
+unsafe fn compile_shader(gl: &glow::Context, kind: u32, source: &str) -> Result<glow::Shader, String> {
+    let shader = unsafe { gl.create_shader(kind).map_err(|err| format!("shader: {}", err))? };
+    unsafe {
+        gl.shader_source(shader, source);
+        gl.compile_shader(shader);
+        if !gl.get_shader_compile_status(shader) {
+            let log = gl.get_shader_info_log(shader);
+            gl.delete_shader(shader);
+            return Err(format!("shader compile failed: {}", log));
+        }
+    }
+    Ok(shader)
+}
+
+unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program, String> {
+    let vertex_source = include_str!(concat!(env!("OUT_DIR"), "/shader.vert.glsl"));
+    let fragment_source = include_str!(concat!(env!("OUT_DIR"), "/shader.frag.glsl"));
+    let vertex = unsafe { compile_shader(gl, glow::VERTEX_SHADER, vertex_source)? };
+    let fragment = match unsafe { compile_shader(gl, glow::FRAGMENT_SHADER, fragment_source) } {
+        Ok(shader) => shader,
+        Err(err) => {
+            unsafe {
+                gl.delete_shader(vertex);
+            }
+            return Err(err);
+        }
+    };
+    let program = unsafe { gl.create_program().map_err(|err| format!("program: {}", err))? };
+    unsafe {
+        gl.attach_shader(program, vertex);
+        gl.attach_shader(program, fragment);
+        gl.link_program(program);
+        let linked = gl.get_program_link_status(program);
+        let log = if linked {
+            String::new()
+        } else {
+            gl.get_program_info_log(program)
+        };
+        gl.detach_shader(program, vertex);
+        gl.detach_shader(program, fragment);
+        gl.delete_shader(vertex);
+        gl.delete_shader(fragment);
+        if !linked {
+            gl.delete_program(program);
+            return Err(format!("program link failed: {}", log));
+        }
+    }
+    Ok(program)
+}
+
+fn is_software_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("llvmpipe")
+        || lower.contains("softpipe")
+        || lower.contains("swrast")
+        || lower.contains("swiftshader")
+        || lower.contains("software")
+        || lower.contains("basic render driver")
+}

@@ -1,0 +1,399 @@
+use tiny_skia::{
+    FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, PathBuilder, Pixmap, PixmapMut,
+    PixmapPaint, PixmapRef, Rect, Stroke, Transform,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filter {
+    Nearest,
+    Bilinear,
+}
+
+#[derive(Clone)]
+pub enum Command {
+    Rect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        color: [u8; 4],
+    },
+    RRect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        color: [u8; 4],
+    },
+    RRectStroke {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        width: f32,
+        color: [u8; 4],
+    },
+    CircleClip {
+        clip_x: f32,
+        clip_y: f32,
+        clip_w: f32,
+        clip_h: f32,
+        clip_radius: f32,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        color: [u8; 4],
+    },
+    Segment {
+        ax: f32,
+        ay: f32,
+        bx: f32,
+        by: f32,
+        width: f32,
+        color: [u8; 4],
+    },
+    Glyph {
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        data: Vec<u8>,
+        color: [u8; 4],
+    },
+    Pixmap {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        src_w: u32,
+        src_h: u32,
+        data: Vec<u8>,
+        opacity: f32,
+        filter: Filter,
+    },
+}
+
+#[derive(Clone)]
+pub struct Scene {
+    pub commands: Vec<Command>,
+}
+
+impl Scene {
+    pub fn new() -> Self {
+        Scene {
+            commands: Vec::new(),
+        }
+    }
+
+    fn paint(color: [u8; 4]) -> Paint<'static> {
+        let mut paint = Paint::default();
+        paint.anti_alias = true;
+        paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
+        paint
+    }
+
+    fn rrect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<tiny_skia::Path> {
+        let r = radius.max(0.0).min(w / 2.0).min(h / 2.0);
+        let mut pb = PathBuilder::new();
+        if r <= 0.01 {
+            let rect = Rect::from_xywh(x, y, w, h)?;
+            pb.push_rect(rect);
+            return pb.finish();
+        }
+        pb.move_to(x + r, y);
+        pb.line_to(x + w - r, y);
+        pb.quad_to(x + w, y, x + w, y + r);
+        pb.line_to(x + w, y + h - r);
+        pb.quad_to(x + w, y + h, x + w - r, y + h);
+        pb.line_to(x + r, y + h);
+        pb.quad_to(x, y + h, x, y + h - r);
+        pb.line_to(x, y + r);
+        pb.quad_to(x, y, x + r, y);
+        pb.close();
+        pb.finish()
+    }
+
+    fn blend_glyph(pixmap: &mut Pixmap, metrics: (u32, u32), bitmap: &[u8], gx: i32, gy: i32, color: [u8; 4]) {
+        let (mw, mh) = metrics;
+        if color[3] == 0 || mw == 0 || mh == 0 {
+            return;
+        }
+        let pw = pixmap.width() as i32;
+        let ph = pixmap.height() as i32;
+        let data = pixmap.data_mut();
+        let cr = color[0] as u32;
+        let cg = color[1] as u32;
+        let cb = color[2] as u32;
+        let ca = color[3] as u32;
+        for row in 0..mh {
+            let py = gy + row as i32;
+            if py < 0 || py >= ph {
+                continue;
+            }
+            let src_row = &bitmap[row as usize * mw as usize..(row as usize + 1) * mw as usize];
+            for col in 0..mw {
+                let px = gx + col as i32;
+                if px < 0 || px >= pw {
+                    continue;
+                }
+                let cov = src_row[col as usize] as u32;
+                if cov == 0 {
+                    continue;
+                }
+                let sa = (ca * cov + 127) / 255;
+                if sa == 0 {
+                    continue;
+                }
+                let inv = 255 - sa;
+                let idx = ((py * pw + px) * 4) as usize;
+                let dr = data[idx] as u32;
+                let dg = data[idx + 1] as u32;
+                let db = data[idx + 2] as u32;
+                let da = data[idx + 3] as u32;
+                data[idx] = ((cr * sa + dr * inv + 127) / 255) as u8;
+                data[idx + 1] = ((cg * sa + dg * inv + 127) / 255) as u8;
+                data[idx + 2] = ((cb * sa + db * inv + 127) / 255) as u8;
+                data[idx + 3] = (sa + (da * inv + 127) / 255) as u8;
+            }
+        }
+    }
+
+    pub fn render_cpu(&self, pixmap: &mut Pixmap) {
+        for command in &self.commands {
+            match command {
+                Command::Rect { x, y, w, h, color } => {
+                    if color[3] == 0 || *w <= 0.0 || *h <= 0.0 {
+                        continue;
+                    }
+                    let Some(rect) = Rect::from_xywh(*x, *y, *w, *h) else {
+                        continue;
+                    };
+                    pixmap
+                        .as_mut()
+                        .fill_rect(rect, &Self::paint(*color), Transform::identity(), None);
+                }
+                Command::RRect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    radius,
+                    color,
+                } => {
+                    if color[3] == 0 || *w <= 0.0 || *h <= 0.0 {
+                        continue;
+                    }
+                    let Some(path) = Self::rrect_path(*x, *y, *w, *h, *radius) else {
+                        continue;
+                    };
+                    pixmap.as_mut().fill_path(
+                        &path,
+                        &Self::paint(*color),
+                        FillRule::Winding,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+                Command::RRectStroke {
+                    x,
+                    y,
+                    w,
+                    h,
+                    radius,
+                    width,
+                    color,
+                } => {
+                    if color[3] == 0 || *w <= 0.0 || *h <= 0.0 || *width <= 0.0 || *width >= *w || *width >= *h {
+                        continue;
+                    }
+                    let inset = *width / 2.0;
+                    let Some(path) =
+                        Self::rrect_path(*x + inset, *y + inset, *w - *width, *h - *width, *radius - inset)
+                    else {
+                        continue;
+                    };
+                    let stroke = Stroke {
+                        width: *width,
+                        ..Default::default()
+                    };
+                    pixmap.as_mut().stroke_path(
+                        &path,
+                        &Self::paint(*color),
+                        &stroke,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+                Command::CircleClip {
+                    clip_x,
+                    clip_y,
+                    clip_w,
+                    clip_h,
+                    clip_radius,
+                    cx,
+                    cy,
+                    radius,
+                    color,
+                } => {
+                    if color[3] == 0 || *radius <= 0.0 || *clip_w <= 0.0 || *clip_h <= 0.0 {
+                        continue;
+                    }
+                    let pw = pixmap.width() as i32;
+                    let ph = pixmap.height() as i32;
+                    let bx0 = (cx - radius - 1.0)
+                        .floor()
+                        .max(clip_x.floor())
+                        .max(0.0) as i32;
+                    let by0 = (cy - radius - 1.0)
+                        .floor()
+                        .max(clip_y.floor())
+                        .max(0.0) as i32;
+                    let bx1 = (cx + radius + 1.0)
+                        .ceil()
+                        .min((clip_x + clip_w).ceil())
+                        .min(pw as f32) as i32;
+                    let by1 = (cy + radius + 1.0)
+                        .ceil()
+                        .min((clip_y + clip_h).ceil())
+                        .min(ph as f32) as i32;
+                    if bx0 >= bx1 || by0 >= by1 {
+                        continue;
+                    }
+                    let bw = (bx1 - bx0) as u32;
+                    let bh = (by1 - by0) as u32;
+                    let Some(mut tmp) = Pixmap::new(bw, bh) else {
+                        continue;
+                    };
+                    let ox = bx0 as f32;
+                    let oy = by0 as f32;
+                    let r = clip_radius
+                        .max(0.0)
+                        .min(*clip_w / 2.0)
+                        .min(*clip_h / 2.0);
+                    let lx = *clip_x - ox;
+                    let ly = *clip_y - oy;
+                    let Some(clip_path) = Self::rrect_path(lx, ly, *clip_w, *clip_h, r) else {
+                        continue;
+                    };
+                    let Some(mut mask) = Mask::new(bw, bh) else {
+                        continue;
+                    };
+                    mask.fill_path(&clip_path, FillRule::Winding, true, Transform::identity());
+                    let mut circle = PathBuilder::new();
+                    circle.push_circle(*cx - ox, *cy - oy, *radius);
+                    let Some(circle_path) = circle.finish() else {
+                        continue;
+                    };
+                    tmp.as_mut().fill_path(
+                        &circle_path,
+                        &Self::paint(*color),
+                        FillRule::Winding,
+                        Transform::identity(),
+                        Some(&mask),
+                    );
+                    let pw_full = pixmap.width();
+                    let ph_full = pixmap.height();
+                    let Some(mut canvas) = PixmapMut::from_bytes(pixmap.data_mut(), pw_full, ph_full)
+                    else {
+                        continue;
+                    };
+                    let paint = PixmapPaint {
+                        quality: FilterQuality::Nearest,
+                        ..Default::default()
+                    };
+                    canvas.draw_pixmap(
+                        bx0,
+                        by0,
+                        tmp.as_ref(),
+                        &paint,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+                Command::Segment {
+                    ax,
+                    ay,
+                    bx,
+                    by,
+                    width,
+                    color,
+                } => {
+                    if color[3] == 0 || *width <= 0.0 {
+                        continue;
+                    }
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(*ax, *ay);
+                    pb.line_to(*bx, *by);
+                    let Some(path) = pb.finish() else {
+                        continue;
+                    };
+                    let stroke = Stroke {
+                        width: *width,
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        ..Default::default()
+                    };
+                    pixmap.as_mut().stroke_path(
+                        &path,
+                        &Self::paint(*color),
+                        &stroke,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+                Command::Glyph {
+                    x,
+                    y,
+                    w,
+                    h,
+                    data,
+                    color,
+                } => {
+                    Self::blend_glyph(pixmap, (*w, *h), data, *x, *y, *color);
+                }
+                Command::Pixmap {
+                    x,
+                    y,
+                    w,
+                    h,
+                    src_w,
+                    src_h,
+                    data,
+                    opacity,
+                    filter,
+                } => {
+                    if *opacity <= 0.0 || *w <= 0.0 || *h <= 0.0 || *src_w == 0 || *src_h == 0 {
+                        continue;
+                    }
+                    let Some(source) = PixmapRef::from_bytes(data, *src_w, *src_h) else {
+                        continue;
+                    };
+                    let (w0, h0) = (pixmap.width(), pixmap.height());
+                    let Some(mut canvas) = PixmapMut::from_bytes(pixmap.data_mut(), w0, h0) else {
+                        continue;
+                    };
+                    let paint = PixmapPaint {
+                        quality: match filter {
+                            Filter::Nearest => FilterQuality::Nearest,
+                            Filter::Bilinear => FilterQuality::Bilinear,
+                        },
+                        opacity: opacity.clamp(0.0, 1.0),
+                        ..Default::default()
+                    };
+                    let sx = *w / *src_w as f32;
+                    let sy = *h / *src_h as f32;
+                    canvas.draw_pixmap(
+                        0,
+                        0,
+                        source,
+                        &paint,
+                        Transform::from_row(sx, 0.0, 0.0, sy, *x, *y),
+                        None,
+                    );
+                }
+            }
+        }
+    }
+}

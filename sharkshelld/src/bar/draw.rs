@@ -12,6 +12,7 @@ use crate::bar::model::{
     AudioState, BatteryState, Color, DaemonState, Theme, VisMode, VisSettings,
 };
 use crate::bar::tray::MenuEntry;
+use crate::gpu::{self, Command as GpuCommand};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HitKind {
@@ -41,6 +42,7 @@ impl HitBox {
 #[derive(Clone, Debug, Default)]
 pub struct Layout {
     pub hits: Vec<HitBox>,
+    pub vis_rect: Option<(f32, f32, f32, f32)>,
 }
 
 impl Layout {
@@ -77,6 +79,7 @@ pub struct Painter<'a> {
     scale: f32,
     fonts: &'a Fonts,
     icons: &'a mut IconCache,
+    scene: Option<gpu::Scene>,
 }
 
 impl<'a> Painter<'a> {
@@ -86,10 +89,29 @@ impl<'a> Painter<'a> {
             scale,
             fonts,
             icons,
+            scene: gpu::new_scene(),
         }
     }
 
-    pub(crate) fn into_pixmap(self) -> Pixmap {
+    pub(crate) fn new_on_existing(
+        pixmap: Pixmap,
+        scale: f32,
+        fonts: &'a Fonts,
+        icons: &'a mut IconCache,
+    ) -> Self {
+        Painter {
+            pixmap,
+            scale,
+            fonts,
+            icons,
+            scene: None,
+        }
+    }
+
+    pub(crate) fn into_pixmap(mut self) -> Pixmap {
+        if let Some(scene) = self.scene.take() {
+            gpu::draw_scene(&scene, &mut self.pixmap);
+        }
         self.pixmap
     }
 
@@ -105,6 +127,16 @@ impl<'a> Painter<'a> {
             return;
         }
         let s = self.scale;
+        if let Some(scene) = self.scene.as_mut() {
+            scene.commands.push(GpuCommand::Rect {
+                x: x * s,
+                y: y * s,
+                w: w * s,
+                h: h * s,
+                color: [color.r, color.g, color.b, color.a],
+            });
+            return;
+        }
         let Some(rect) = Rect::from_xywh(x * s, y * s, w * s, h * s) else {
             return;
         };
@@ -119,6 +151,20 @@ impl<'a> Painter<'a> {
             return;
         }
         let s = self.scale;
+        if let Some(scene) = self.scene.as_mut() {
+            let sw = w * s;
+            let sh = h * s;
+            let r = (radius * s).max(0.0).min(sw / 2.0).min(sh / 2.0);
+            scene.commands.push(GpuCommand::RRect {
+                x: x * s,
+                y: y * s,
+                w: sw,
+                h: sh,
+                radius: r,
+                color: [color.r, color.g, color.b, color.a],
+            });
+            return;
+        }
         let (x, y, w, h) = (x * s, y * s, w * s, h * s);
         let r = (radius * s).max(0.0).min(w / 2.0).min(h / 2.0);
         if r <= 0.01 {
@@ -163,6 +209,20 @@ impl<'a> Painter<'a> {
             return;
         }
         let s = self.scale;
+        if let Some(scene) = self.scene.as_mut() {
+            scene.commands.push(GpuCommand::CircleClip {
+                clip_x: clip_x * s,
+                clip_y: clip_y * s,
+                clip_w: clip_w * s,
+                clip_h: clip_h * s,
+                clip_radius: clip_radius * s,
+                cx: cx * s,
+                cy: cy * s,
+                radius: radius * s,
+                color: [color.r, color.g, color.b, color.a],
+            });
+            return;
+        }
         let pw = self.pixmap.width() as i32;
         let ph = self.pixmap.height() as i32;
         let (x, y, w, h) = (clip_x * s, clip_y * s, clip_w * s, clip_h * s);
@@ -277,6 +337,17 @@ impl<'a> Painter<'a> {
 
     fn blend_glyph(&mut self, metrics: fontdue::Metrics, bitmap: &[u8], gx: i32, gy: i32, color: Color) {
         if color.a == 0 || metrics.width == 0 || metrics.height == 0 {
+            return;
+        }
+        if let Some(scene) = self.scene.as_mut() {
+            scene.commands.push(GpuCommand::Glyph {
+                x: gx,
+                y: gy,
+                w: metrics.width as u32,
+                h: metrics.height as u32,
+                data: bitmap.to_vec(),
+                color: [color.r, color.g, color.b, color.a],
+            });
             return;
         }
         let pw = self.pixmap.width() as i32;
@@ -419,6 +490,20 @@ impl<'a> Painter<'a> {
         let k = (dw as f32 / pw).min(dh as f32 / ph);
         let ox = x as f32 + (dw as f32 - pw * k) / 2.0;
         let oy = y as f32 + (dh as f32 - ph * k) / 2.0;
+        if let Some(scene) = self.scene.as_mut() {
+            scene.commands.push(GpuCommand::Pixmap {
+                x: ox,
+                y: oy,
+                w: pw * k,
+                h: ph * k,
+                src_w: pix.width(),
+                src_h: pix.height(),
+                data: pix.data().to_vec(),
+                opacity: 1.0,
+                filter: gpu::Filter::Bilinear,
+            });
+            return;
+        }
         let paint = PixmapPaint {
             quality: tiny_skia::FilterQuality::Bicubic,
             ..Default::default()
@@ -438,6 +523,25 @@ impl<'a> Painter<'a> {
     pub(crate) fn draw_pixmap_at(&mut self, pix: &Pixmap, x: f32, y: f32) {
         let px = (x * self.scale).round() as i32;
         let py = (y * self.scale).round() as i32;
+        let src_w = pix.width();
+        let src_h = pix.height();
+        if src_w == 0 || src_h == 0 {
+            return;
+        }
+        if let Some(scene) = self.scene.as_mut() {
+            scene.commands.push(GpuCommand::Pixmap {
+                x: px as f32,
+                y: py as f32,
+                w: src_w as f32,
+                h: src_h as f32,
+                src_w,
+                src_h,
+                data: pix.data().to_vec(),
+                opacity: 1.0,
+                filter: gpu::Filter::Nearest,
+            });
+            return;
+        }
         let (w0, h0) = (self.pixmap.width(), self.pixmap.height());
         let Some(mut canvas) = PixmapMut::from_bytes(self.pixmap.data_mut(), w0, h0) else {
             return;
@@ -450,10 +554,22 @@ impl<'a> Painter<'a> {
     }
 
     pub(crate) fn stroke_rrect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, width: f32, color: Color) {
-        if color.a == 0 || w <= 0.0 || h <= 0.0 || width <= 0.0 {
+        if color.a == 0 || w <= 0.0 || h <= 0.0 || width <= 0.0 || width >= w || width >= h {
             return;
         }
         let s = self.scale;
+        if let Some(scene) = self.scene.as_mut() {
+            scene.commands.push(GpuCommand::RRectStroke {
+                x: x * s,
+                y: y * s,
+                w: w * s,
+                h: h * s,
+                radius: radius * s,
+                width: width * s,
+                color: [color.r, color.g, color.b, color.a],
+            });
+            return;
+        }
         let inset = width / 2.0;
         let (x, y, w, h) = ((x + inset) * s, (y + inset) * s, (w - width) * s, (h - width) * s);
         if w <= 0.0 || h <= 0.0 {
@@ -512,6 +628,19 @@ impl<'a> Painter<'a> {
             return;
         }
         let s = self.scale;
+        if let Some(scene) = self.scene.as_mut() {
+            for pair in points.windows(2) {
+                scene.commands.push(GpuCommand::Segment {
+                    ax: pair[0].0 * s,
+                    ay: pair[0].1 * s,
+                    bx: pair[1].0 * s,
+                    by: pair[1].1 * s,
+                    width: width * s,
+                    color: [color.r, color.g, color.b, color.a],
+                });
+            }
+            return;
+        }
         let mut pb = PathBuilder::new();
         pb.move_to(points[0].0 * s, points[0].1 * s);
         for &(px, py) in &points[1..] {
@@ -535,21 +664,19 @@ impl<'a> Painter<'a> {
     }
 }
 
-pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width: f32, height: f32, scale: f32, hover: Option<&HitKind>) -> (Pixmap, Layout) {
+pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width: f32, height: f32, scale: f32, hover: Option<&HitKind>, reuse: Option<Pixmap>) -> (Pixmap, Layout) {
     let pw = (width * scale).round().max(1.0) as u32;
     let ph = (height * scale).round().max(1.0) as u32;
-    let mut pixmap = Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+    let mut pixmap = match reuse {
+        Some(pixmap) if pixmap.width() == pw && pixmap.height() == ph => pixmap,
+        _ => Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
+    };
     pixmap.fill(tiny_skia::Color::TRANSPARENT);
     let mut layout = Layout::default();
     let state = data.state;
     let theme = &state.theme;
     let menu_open = state.ui.menu_on_screen(data.screen);
-    let mut painter = Painter {
-        pixmap,
-        scale,
-        fonts,
-        icons,
-    };
+    let mut painter = Painter::new(pixmap, scale, fonts, icons);
     painter.fill_rect(0.0, 0.0, width, height, theme.bar_bg());
 
     let mid_y = height / 2.0;
@@ -717,6 +844,7 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
                 height,
                 theme.fg,
             );
+            layout.vis_rect = Some((rx, 0.0, *item_w, height));
             layout.hits.push(HitBox {
                 kind: HitKind::Visualizer,
                 x: rx,
@@ -799,7 +927,43 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
     }
 
     let _ = mid_y;
-    (painter.pixmap, layout)
+    (painter.into_pixmap(), layout)
+}
+
+pub fn draw_visualizer_region(
+    data: &BarData<'_>,
+    fonts: &Fonts,
+    icons: &mut IconCache,
+    x: f32,
+    width: f32,
+    height: f32,
+    scale: f32,
+    px_x0: u32,
+    px_w: u32,
+    reuse: Option<Pixmap>,
+) -> Pixmap {
+    let ph = (height * scale).round().max(1.0) as u32;
+    let mut pixmap = match reuse {
+        Some(pixmap) if pixmap.width() == px_w && pixmap.height() == ph => pixmap,
+        _ => Pixmap::new(px_w, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
+    };
+    pixmap.fill(tiny_skia::Color::TRANSPARENT);
+    let mut painter = Painter::new(pixmap, scale, fonts, icons);
+    let local_w = px_w as f32 / scale;
+    painter.fill_rect(0.0, 0.0, local_w, height, data.state.theme.bar_bg());
+    let local_x = (x * scale - px_x0 as f32) / scale;
+    draw_visualizer(
+        &mut painter,
+        data.vis,
+        data.vis_levels,
+        data.vis_wave,
+        local_x,
+        0.0,
+        width,
+        height,
+        data.state.theme.fg,
+    );
+    painter.into_pixmap()
 }
 
 fn draw_visualizer(
@@ -1112,12 +1276,7 @@ pub fn draw_tray_menu(
     let mut content = Pixmap::new(cw, ch).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
     content.fill(tiny_skia::Color::TRANSPARENT);
     {
-        let mut p = Painter {
-            pixmap: content,
-            scale: s,
-            fonts,
-            icons,
-        };
+        let mut p = Painter::new(content, s, fonts, icons);
         if specs.is_empty() {
             p.draw_text_centered(
                 "No actions",
@@ -1150,14 +1309,9 @@ pub fn draw_tray_menu(
                 y += h;
             }
         }
-        content = p.pixmap;
+        content = p.into_pixmap();
     }
-    let mut painter = Painter {
-        pixmap,
-        scale: s,
-        fonts,
-        icons,
-    };
+    let mut painter = Painter::new(pixmap, s, fonts, icons);
     let card_color = theme
         .surface_container_low
         .with_alpha(theme.surface_alpha());
@@ -1174,7 +1328,7 @@ pub fn draw_tray_menu(
         theme.primary,
     );
     painter.draw_pixmap_at(&content, viewport_x, viewport_y);
-    (painter.pixmap, layout)
+    (painter.into_pixmap(), layout)
 }
 
 fn draw_tray_menu_row(

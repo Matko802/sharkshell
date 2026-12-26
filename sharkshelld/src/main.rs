@@ -24,6 +24,7 @@ mod colors;
 mod cover;
 #[allow(dead_code)]
 mod gamescope_clipboard;
+mod gpu;
 mod icons;
 mod idle;
 mod look;
@@ -392,6 +393,10 @@ fn prepare_runtime() {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.get(1).map(String::as_str) == Some("probe-renderer") {
+        println!("{}", gpu::probe_backend().as_str());
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("spawn-detached") {
         spawn_detached_guard(&args);
     }

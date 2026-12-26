@@ -4536,7 +4536,7 @@ pub fn draw_settings_menu(
     }
     let scrollbar_alpha = state.scrollbar_alpha(now);
     if layout.max_scroll > 0.0 && scrollbar_alpha > 0.001 {
-        let mut painter = Painter::new(main_pix, scale, fonts, icons);
+        let mut painter = Painter::new_on_existing(main_pix, scale, fonts, icons);
         let track_x = layout.content_x + layout.content_w - 11.0;
         let track_y = layout.content_y;
         let track_h = layout.content_h;

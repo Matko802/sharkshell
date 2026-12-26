@@ -67,11 +67,12 @@ let
         --set LIBVA_MESSAGING_LEVEL 1 \
         --set MALLOC_ARENA_MAX 2 \
         --set MALLOC_CONF "narenas:2,tcache_max:4096,dirty_decay_ms:0,muzzy_decay_ms:0" \
-        --set QSG_RHI_BACKEND vulkan \
+        --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [ pkgs.vulkan-loader pkgs.libglvnd ]}:/run/opengl-driver/lib" \
         --set QSG_NO_DEPTH_BUFFER 1 \
         --set QSG_NO_STENCIL_BUFFER 1 \
         --prefix PATH : "${lib.makeBinPath [ pkgs.imagemagick pkgs.ffmpeg-headless pkgs.networkmanager pkgs.cliphist pkgs.coreutils pkgs.gnugrep pkgs.grim pkgs.xdg-utils pkgs.xclip pkgs.iproute2 pkgs.openrgb-with-all-plugins sharkshelld ]}:$out/bin" \
         --prefix XDG_DATA_DIRS : "$out/share" \
+        --prefix XDG_DATA_DIRS : "/run/opengl-driver/share" \
         --prefix QT_PLUGIN_PATH : "${pkgs.qt6.qtbase}/${pkgs.qt6.qtbase.qtPluginPrefix}" \
         --prefix QT_PLUGIN_PATH : "${pkgs.qt6Packages.qtdeclarative}/${pkgs.qt6.qtbase.qtPluginPrefix}" \
         --prefix QT_PLUGIN_PATH : "${pkgs.qt6Packages.qtwayland}/${pkgs.qt6.qtbase.qtPluginPrefix}" \
@@ -89,6 +90,7 @@ let
         --prefix QML_IMPORT_PATH : "${pkgs.qt6.qtmultimedia}/${pkgs.qt6.qtbase.qtQmlPrefix}" \
         --suffix QML2_IMPORT_PATH : "''${SHARKSHELL_EXTRA_QML_PATH-}" \
         --suffix QML_IMPORT_PATH : "''${SHARKSHELL_EXTRA_QML_PATH-}" \
+        --run 'if [ -z "''${QSG_RHI_BACKEND-}" ] && [ -z "''${QT_QUICK_BACKEND-}" ]; then renderer="''${SHARKSHELL_RENDERER:-auto}"; renderer="''${renderer,,}"; case "$renderer" in vulkan|vk) export QSG_RHI_BACKEND=vulkan; unset QT_QUICK_BACKEND ;; opengl|gl|egl|gles) export QSG_RHI_BACKEND=opengl; unset QT_QUICK_BACKEND ;; software|cpu|skia) export QT_QUICK_BACKEND=software; unset QSG_RHI_BACKEND ;; *) backend="$(${sharkshelld}/bin/sharkshelld probe-renderer 2>/dev/null || true)"; case "$backend" in vulkan) export QSG_RHI_BACKEND=vulkan; unset QT_QUICK_BACKEND ;; opengl) export QSG_RHI_BACKEND=opengl; unset QT_QUICK_BACKEND ;; *) export QT_QUICK_BACKEND=software; unset QSG_RHI_BACKEND ;; esac ;; esac; fi' \
         --run 'mkdir -p "''${XDG_CACHE_HOME:-$HOME/.cache}/sharkshell/qmlcache"; export QML_DISK_CACHE_PATH="''${XDG_CACHE_HOME:-$HOME/.cache}/sharkshell/qmlcache"' \
         --run 'if [ ! -e /proc/driver/nvidia/version ]; then export VDPAU_DRIVER=va_gl VDPAU_DRIVER_PATH="${pkgs.libvdpau-va-gl}/lib/vdpau"; fi' \
         --run 'export QT_LOGGING_RULES="''${QT_LOGGING_RULES:+$QT_LOGGING_RULES;}default.info=false;qt.multimedia.ffmpeg.info=false;qt.multimedia.ffmpeg.mediadataholder.info=false"'
@@ -101,6 +103,7 @@ let
         --set SHARKSHELL_MATERIAL_ICON_FONT "${qsConfig}/quickshell/fonts/material-icons.ttf" \
         --set MALLOC_ARENA_MAX 1 \
         --set MALLOC_TRIM_THRESHOLD_ 131072 \
+        --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [ pkgs.vulkan-loader pkgs.libglvnd ]}:/run/opengl-driver/lib" \
         --prefix PATH : "$out/libexec:$out/bin:${lib.makeBinPath [ pkgs.networkmanager pkgs.imagemagick pkgs.ffmpeg-headless pkgs.xclip pkgs.iproute2 pkgs.openrgb-with-all-plugins pkgs.gtk3 pkgs.fontconfig ]}"
       rm -f "$out/bin/sharkshellctl"
       cp ${sharkshelld}/bin/sharkshellctl "$out/bin/sharkshellctl"

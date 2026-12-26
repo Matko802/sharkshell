@@ -43,6 +43,7 @@ use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use crate::bar::SurfaceBuffers;
+use crate::gpu::{self, Command as GpuCommand, Filter as GpuFilter};
 use wayland_client::{Connection, QueueHandle};
 
 const MAX_WIDTH: u32 = 1920;
@@ -976,6 +977,43 @@ fn draw_media(
         .draw_pixmap(0, 0, source.as_ref(), &paint, transform, None);
 }
 
+fn push_media_scene(
+    scene: &mut gpu::Scene,
+    target_w: f32,
+    target_h: f32,
+    media: &Media,
+    pos_x: f32,
+    pos_y: f32,
+    opacity: f32,
+) {
+    let Some(source) = current_source(media) else {
+        return;
+    };
+    let src_w = source.width();
+    let src_h = source.height();
+    if src_w == 0 || src_h == 0 || opacity <= 0.0 {
+        return;
+    }
+    let src_wf = src_w as f32;
+    let src_hf = src_h as f32;
+    let cover = (target_w / src_wf).max(target_h / src_hf);
+    let draw_w = src_wf * cover;
+    let draw_h = src_hf * cover;
+    let dx = (target_w - draw_w) * pos_x.clamp(0.0, 1.0);
+    let dy = (target_h - draw_h) * pos_y.clamp(0.0, 1.0);
+    scene.commands.push(GpuCommand::Pixmap {
+        x: dx,
+        y: dy,
+        w: draw_w,
+        h: draw_h,
+        src_w,
+        src_h,
+        data: source.data().to_vec(),
+        opacity: opacity.clamp(0.0, 1.0),
+        filter: GpuFilter::Bilinear,
+    });
+}
+
 fn render_pixmap(
     media: Option<&Media>,
     fade: Option<&Fade>,
@@ -988,6 +1026,39 @@ fn render_pixmap(
     let pw = ((surface.width.max(1) as f32) * scale).round().max(1.0) as u32;
     let ph = ((surface.height.max(1) as f32) * scale).round().max(1.0) as u32;
     let mut pixmap = Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+    if let Some(mut scene) = gpu::new_scene() {
+        let tw = pw as f32;
+        let th = ph as f32;
+        scene.commands.push(GpuCommand::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: tw,
+            h: th,
+            color: [bg.r, bg.g, bg.b, 255],
+        });
+        if let Some(fade) = fade {
+            push_media_scene(
+                &mut scene,
+                tw,
+                th,
+                &fade.outgoing,
+                fade.old_pos_x,
+                fade.old_pos_y,
+                1.0,
+            );
+            if let Some(alpha) = fade_alpha(fade) {
+                if let Some(media) = media {
+                    if current_source(media).is_some() {
+                        push_media_scene(&mut scene, tw, th, media, pos_x, pos_y, alpha);
+                    }
+                }
+            }
+        } else if let Some(media) = media {
+            push_media_scene(&mut scene, tw, th, media, pos_x, pos_y, 1.0);
+        }
+        gpu::draw_scene(&scene, &mut pixmap);
+        return pixmap;
+    }
     pixmap.fill(bg.skia());
     if let Some(fade) = fade {
         draw_media(&mut pixmap, &fade.outgoing, fade.old_pos_x, fade.old_pos_y, 1.0);

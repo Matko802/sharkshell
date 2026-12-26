@@ -2,9 +2,11 @@
 let
   version = (pkgs.lib.importTOML ./sharkshelld/Cargo.toml).package.version;
   depsSrc = pkgs.runCommand "source" { } ''
-    mkdir -p $out/src
+    mkdir -p $out/src/gpu
     cp ${./sharkshelld/Cargo.toml} $out/Cargo.toml
     cp ${./sharkshelld/Cargo.lock} $out/Cargo.lock
+    cp ${./sharkshelld/build.rs} $out/build.rs
+    cp ${./sharkshelld/src/gpu/shader.wgsl} $out/src/gpu/shader.wgsl
     printf 'fn main() {}\n' > $out/src/main.rs
     printf 'fn main() {}\n' > $out/src/ctl.rs
     printf 'fn main() {}\n' > $out/src/colors.rs
@@ -14,6 +16,7 @@ let
     mkdir -p $out/fonts $out/assets
     cp ${./sharkshelld/Cargo.toml} $out/Cargo.toml
     cp ${./sharkshelld/Cargo.lock} $out/Cargo.lock
+    cp ${./sharkshelld/build.rs} $out/build.rs
     cp -r ${./sharkshelld/src} $out/src
     cp ${./config/fonts/material-icons.ttf} $out/fonts/material-icons.ttf
     cp ${./config/assets/watchshark.png} $out/assets/watchshark.png

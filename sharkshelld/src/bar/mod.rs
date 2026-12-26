@@ -59,8 +59,8 @@ use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use draw::{
-    draw_bar, draw_tray_menu, tray_menu_card_size, BarData, HitKind, Layout, TrayEntry,
-    TrayMenuData, TrayMenuLayout,
+    draw_bar, draw_tray_menu, draw_visualizer_region, tray_menu_card_size, BarData, HitKind,
+    Layout, TrayEntry, TrayMenuData, TrayMenuLayout,
 };
 use icons::{Fonts, IconCache};
 use settings_menu::{
@@ -166,6 +166,12 @@ struct BarSurface {
     layout: Layout,
     hover: Option<HitKind>,
     pointer: (f32, f32),
+    scratch: Option<Pixmap>,
+    vis_scratch: Option<Pixmap>,
+    synced: [bool; 2],
+    applied_scale: Option<(u32, u32, i32, bool)>,
+    applied_input: Option<(bool, u32, u32)>,
+    applied_zone: Option<i32>,
 }
 
 struct TrayMenuState {
@@ -210,6 +216,7 @@ struct SettingsSurface {
     height: u32,
     card_x: f32,
     card_y: f32,
+    margin_x: i32,
     scale: ScaleState,
     configured: bool,
     layout: SettingsLayout,
@@ -727,6 +734,43 @@ impl App {
         self.close_tray_menu();
         let info = self.output_state.info(&output);
         let scale_factor = info.as_ref().map(|i| i.scale_factor).unwrap_or(1).max(1);
+        let screen_w = info
+            .as_ref()
+            .and_then(|i| i.logical_size)
+            .map(|(w, _)| w.max(1) as f32)
+            .unwrap_or(1280.0);
+        let margin_x = ((screen_w - CARD_WIDTH) / 2.0).round().max(0.0) as i32;
+        let backdrop_surface = self.compositor_state.create_surface(qh);
+        let backdrop_viewport = self
+            .viewporter
+            .as_ref()
+            .map(|viewporter| viewporter.get_viewport(&backdrop_surface, qh, ()));
+        backdrop_surface.set_buffer_scale(1);
+        let backdrop_layer = self.layer_shell.create_layer_surface(
+            qh,
+            backdrop_surface,
+            Layer::Overlay,
+            Some("sharkshell-settings-backdrop"),
+            Some(&output),
+        );
+        backdrop_layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        backdrop_layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        backdrop_layer.set_exclusive_zone(-1);
+        backdrop_layer.set_size(0, 0);
+        backdrop_layer.commit();
+        let Ok(backdrop_pool) = SlotPool::new(64, &self.shm) else {
+            return;
+        };
+        self.settings_backdrop = Some(TrayMenuBackdrop {
+            output: output.clone(),
+            layer: backdrop_layer,
+            pool: backdrop_pool,
+            buffers: SurfaceBuffers::new(),
+            viewport: backdrop_viewport,
+            width: 0,
+            height: 0,
+            configured: false,
+        });
         let surface = self.compositor_state.create_surface(qh);
         let scale = self.create_scale_state(&surface, qh, scale_factor);
         let background = self.background_effect.get_background_effect(&surface, qh).ok();
@@ -737,10 +781,11 @@ impl App {
             Some("sharkshell-settings-menu"),
             Some(&output),
         );
-        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        layer.set_anchor(Anchor::TOP | Anchor::LEFT);
         layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer.set_exclusive_zone(-1);
-        layer.set_size(0, 0);
+        layer.set_size(CARD_WIDTH.round() as u32, (CARD_HEIGHT + 10.0).round() as u32);
+        layer.set_margin(0, 0, 0, margin_x);
         layer.commit();
         let Ok(pool) = SlotPool::new(256, &self.shm) else {
             return;
@@ -757,6 +802,7 @@ impl App {
             height: 0,
             card_x: 0.0,
             card_y: 0.0,
+            margin_x,
             scale,
             configured: false,
             layout: SettingsLayout::default(),
@@ -1400,6 +1446,12 @@ impl App {
             layout: Layout::default(),
             hover: None,
             pointer: (-1.0, -1.0),
+            scratch: None,
+            vis_scratch: None,
+            synced: [false, false],
+            applied_scale: None,
+            applied_input: None,
+            applied_zone: None,
         });
     }
 
@@ -1549,11 +1601,11 @@ impl App {
         self.vis.hide_deadline = None;
         self.vis.last_sound = Some(now);
         self.vis.last_active = Some(now);
+        let had_audio = self.vis.has_audio;
         self.vis.has_audio = true;
         let interval = self.vis.display_interval();
         if let Some(last_display) = self.vis.last_display {
             if now.duration_since(last_display) < interval {
-                self.redraw_all();
                 return;
             }
         }
@@ -1563,8 +1615,8 @@ impl App {
                 .vis
                 .settings
                 .stabilize(&self.vis.wave_levels, &arr);
-            self.vis.wave_levels = stabilized.clone();
-            self.vis.wave_history.extend(stabilized);
+            self.vis.wave_history.extend(stabilized.iter().copied());
+            self.vis.wave_levels = stabilized;
             let len = self.vis.wave_history.len();
             if len > 48 {
                 self.vis.wave_history.drain(0..len - 48);
@@ -1572,7 +1624,11 @@ impl App {
         } else {
             self.vis.levels = arr;
         }
-        self.redraw_all();
+        if had_audio {
+            self.redraw_vis_surfaces();
+        } else {
+            self.redraw_all();
+        }
     }
 
     fn handle_event(&mut self, qh: &QueueHandle<App>, event: AppEvent) {
@@ -1689,7 +1745,7 @@ impl App {
             dirty = true;
         }
         let now = Instant::now();
-        let mut settings_delay = Duration::from_millis(100);
+        let mut settings_delay: Option<Duration> = None;
         if self.settings_surface.is_some() {
             if self.settings.state.advance_tab_repeat(now) {
                 match self.settings.state.tab {
@@ -1711,7 +1767,7 @@ impl App {
                     self.finish_close_settings_menu();
                 } else {
                     self.redraw_settings();
-                    settings_delay = Duration::from_millis(16);
+                    settings_delay = Some(Duration::from_millis(16));
                 }
             } else {
                 let active = self.settings.state.animating(now);
@@ -1724,7 +1780,7 @@ impl App {
                 let still = self.settings.state.animating(now);
                 self.settings.state.anim_active_last = still || skipped;
                 if active || still || skipped {
-                    settings_delay = Duration::from_millis(16);
+                    settings_delay = Some(Duration::from_millis(16));
                 }
             }
             if self.settings_surface.is_some()
@@ -1734,6 +1790,28 @@ impl App {
                 if self.settings.reload() {
                     self.redraw_settings();
                 }
+            }
+            if self.settings_surface.is_some() && settings_delay.is_none() {
+                let reload_due = (self.settings_last_reload + Duration::from_millis(400))
+                    .saturating_duration_since(now)
+                    .max(Duration::from_millis(16));
+                let mut delay = reload_due;
+                if self.settings.state.tab_repeat_dir.is_some() {
+                    delay = delay.min(Duration::from_millis(50));
+                }
+                if let Some(at) = self.settings.state.tab_repeat_at {
+                    delay = delay.min(
+                        at.saturating_duration_since(now)
+                            .max(Duration::from_millis(16)),
+                    );
+                }
+                if let Some(at) = self.settings.state.scroll_active_until {
+                    delay = delay.min(
+                        at.saturating_duration_since(now)
+                            .max(Duration::from_millis(16)),
+                    );
+                }
+                settings_delay = Some(delay);
             }
         }
         if now.duration_since(self.last_settings_check) >= Duration::from_secs(1) {
@@ -1845,17 +1923,215 @@ impl App {
                 pending_redraw = true;
             }
         }
-        if pending_redraw {
-            Duration::from_millis(16)
-        } else {
-            settings_delay
+        let subsec_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.subsec_millis())
+            .unwrap_or(0);
+        let until_second = Duration::from_millis(
+            1000u64
+                .saturating_sub(subsec_ms as u64)
+                .max(16),
+        );
+        let mut delay = until_second;
+        let settings_due = (self.last_settings_check + Duration::from_secs(1))
+            .saturating_duration_since(now)
+            .max(Duration::from_millis(16));
+        delay = delay.min(settings_due);
+        if let Some(deadline) = self.vis.restart_deadline {
+            delay = delay.min(
+                deadline
+                    .saturating_duration_since(now)
+                    .max(Duration::from_millis(16)),
+            );
         }
+        if let Some(deadline) = self.vis.hide_deadline {
+            delay = delay.min(
+                deadline
+                    .saturating_duration_since(now)
+                    .max(Duration::from_millis(16)),
+            );
+        }
+        if self.vis.wanted {
+            if self.vis.child.is_none() {
+                delay = delay.min(Duration::from_millis(100));
+            } else {
+                delay = delay.min(Duration::from_millis(500));
+            }
+        }
+        if self.vis.has_audio {
+            delay = delay.min(Duration::from_millis(500));
+        }
+        if let Some(settings_delay) = settings_delay {
+            delay = delay.min(settings_delay);
+        }
+        if pending_redraw {
+            delay = delay.min(Duration::from_millis(16));
+        }
+        delay.max(Duration::from_millis(16))
     }
 
     fn redraw_all(&mut self) {
         for i in 0..self.surfaces.len() {
             self.redraw_surface(i);
         }
+    }
+
+    fn redraw_vis_surfaces(&mut self) {
+        let media_menu_open = self.state.ui.clock_open && self.state.ui.clock_tab == 2;
+        let vis_visible = self.vis.topbar_visible(self.state.locked, media_menu_open);
+        if !self.state.ui.bar_shown || !vis_visible {
+            return;
+        }
+        for i in 0..self.surfaces.len() {
+            let can_fast = {
+                let surface = &self.surfaces[i];
+                surface.configured
+                    && !surface.pending
+                    && surface.layout.vis_rect.is_some()
+                    && surface.scratch.is_some()
+            };
+            if can_fast {
+                self.redraw_surface_visualizer(i);
+            } else {
+                self.redraw_surface(i);
+            }
+        }
+    }
+
+    fn redraw_surface_visualizer(&mut self, index: usize) {
+        let (width, height, scale, px_w, px_h, rect) = {
+            let surface = &self.surfaces[index];
+            let width = surface.width.max(1) as f32;
+            let height = surface.height.max(1) as f32;
+            let scale = surface.scale.render_scale();
+            let px_w = (width * scale).round().max(1.0) as u32;
+            let px_h = (height * scale).round().max(1.0) as u32;
+            let Some(rect) = surface.layout.vis_rect else {
+                return;
+            };
+            (width, height, scale, px_w, px_h, rect)
+        };
+        let x0 = ((rect.0 * scale).floor().max(0.0) as u32).min(px_w);
+        let x1 = (((rect.0 + rect.2) * scale).ceil().max(0.0) as u32).min(px_w);
+        if x1 <= x0 {
+            return;
+        }
+        let region_w = x1 - x0;
+        let vis_reuse = self.surfaces[index].vis_scratch.take();
+        let screen = self.surfaces[index].name.clone();
+        let data = BarData {
+            state: &self.state,
+            audio: &self.audio,
+            battery: &self.battery,
+            vis: &self.vis.settings,
+            vis_visible: true,
+            vis_levels: &self.vis.levels,
+            vis_wave: &self.vis.wave_history,
+            tray: &self.tray_views,
+            clock_text: &self.clock_text,
+            screen: screen.as_deref(),
+        };
+        let vis_pix = draw_visualizer_region(
+            &data,
+            &self.fonts,
+            &mut self.icons,
+            rect.0,
+            rect.2,
+            height,
+            scale,
+            x0,
+            region_w,
+            vis_reuse,
+        );
+        let surface = &mut self.surfaces[index];
+        let copied = {
+            let Some(scratch) = surface.scratch.as_mut() else {
+                surface.vis_scratch = Some(vis_pix);
+                return;
+            };
+            let src = vis_pix.data();
+            let dst = scratch.data_mut();
+            let src_stride = region_w as usize * 4;
+            let dst_stride = px_w as usize * 4;
+            let x0_bytes = x0 as usize * 4;
+            if dst.len() < dst_stride * px_h as usize {
+                false
+            } else {
+                for row in 0..px_h as usize {
+                    let so = row * src_stride;
+                    let doff = row * dst_stride + x0_bytes;
+                    if so + src_stride > src.len() || doff + src_stride > dst.len() {
+                        break;
+                    }
+                    dst[doff..doff + src_stride].copy_from_slice(&src[so..so + src_stride]);
+                }
+                true
+            }
+        };
+        if !copied {
+            surface.vis_scratch = Some(vis_pix);
+            self.redraw_surface(index);
+            return;
+        }
+        let Some(index_buf) = surface.buffers.acquire(&mut surface.pool, px_w, px_h) else {
+            surface.vis_scratch = Some(vis_pix);
+            surface.pending = true;
+            return;
+        };
+        let need_full = !surface.synced[index_buf];
+        let wrote = {
+            let Some(scratch) = surface.scratch.as_ref() else {
+                surface.vis_scratch = Some(vis_pix);
+                return;
+            };
+            let BarSurface { buffers, pool, .. } = surface;
+            match buffers.canvas(index_buf, pool) {
+                Some(canvas) => {
+                    if need_full {
+                        for (dst, px) in canvas.chunks_exact_mut(4).zip(scratch.data().chunks_exact(4)) {
+                            dst[0] = px[2];
+                            dst[1] = px[1];
+                            dst[2] = px[0];
+                            dst[3] = px[3];
+                        }
+                    } else {
+                        let stride = px_w as usize * 4;
+                        let start_x = x0 as usize * 4;
+                        let row_bytes = region_w as usize * 4;
+                        for row in 0..px_h as usize {
+                            let off = row * stride + start_x;
+                            let row_slice = &mut canvas[off..off + row_bytes];
+                            for (dst, px) in row_slice
+                                .chunks_exact_mut(4)
+                                .zip(vis_pix.data()[row * row_bytes..(row + 1) * row_bytes].chunks_exact(4))
+                            {
+                                dst[0] = px[2];
+                                dst[1] = px[1];
+                                dst[2] = px[0];
+                                dst[3] = px[3];
+                            }
+                        }
+                    }
+                    true
+                }
+                None => false,
+            }
+        };
+        surface.vis_scratch = Some(vis_pix);
+        if !wrote {
+            surface.pending = true;
+            return;
+        }
+        surface.synced[index_buf] = true;
+        let wl = surface.layer.wl_surface();
+        wl.damage_buffer(x0 as i32, 0, region_w as i32, px_h as i32);
+        if !surface.buffers.attach(index_buf, &wl) {
+            surface.pending = true;
+            return;
+        }
+        surface.layer.commit();
+        surface.pending = false;
+        let _ = width;
     }
 
     fn update_surface_blur(&mut self, index: usize, visible: bool) {
@@ -1939,6 +2215,7 @@ impl App {
             clock_text: &self.clock_text,
             screen: screen.as_deref(),
         };
+        let scratch = surface.scratch.take();
         let (pixmap, layout) = if visible {
             draw_bar(
                 &data,
@@ -1948,13 +2225,18 @@ impl App {
                 height,
                 scale,
                 hover.as_ref(),
+                scratch,
             )
         } else {
-            let pixmap = Pixmap::new(px_w, px_h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+            let mut pixmap = match scratch {
+                Some(pixmap) if pixmap.width() == px_w && pixmap.height() == px_h => pixmap,
+                _ => Pixmap::new(px_w, px_h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
+            };
+            pixmap.fill(tiny_skia::Color::TRANSPARENT);
             (pixmap, Layout::default())
         };
-        let src = pixmap.data();
         let wrote = {
+            let src = pixmap.data();
             let BarSurface { buffers, pool, .. } = surface;
             match buffers.canvas(index_buf, pool) {
                 Some(canvas) => {
@@ -1969,28 +2251,47 @@ impl App {
                 None => false,
             }
         };
+        surface.scratch = Some(pixmap);
         if !wrote {
             surface.pending = true;
             return;
         }
+        surface.synced[index_buf] = true;
+        surface.synced[1 - index_buf] = false;
         let wl = surface.layer.wl_surface();
-        if let Some(viewport) = &surface.scale.viewport {
-            viewport.set_destination(surface.width.max(1) as i32, surface.height.max(1) as i32);
-            wl.set_buffer_scale(1);
-        } else {
-            wl.set_buffer_scale(surface.scale.scale_factor.max(1));
+        let scale_key = (
+            surface.width.max(1),
+            surface.height.max(1),
+            surface.scale.scale_factor.max(1),
+            surface.scale.viewport.is_some(),
+        );
+        if surface.applied_scale != Some(scale_key) {
+            if let Some(viewport) = &surface.scale.viewport {
+                viewport.set_destination(scale_key.0 as i32, scale_key.1 as i32);
+                wl.set_buffer_scale(1);
+            } else {
+                wl.set_buffer_scale(scale_key.2);
+            }
+            surface.applied_scale = Some(scale_key);
         }
         let zone = if visible && !self.state.ui.overview {
             31
         } else {
             0
         };
-        surface.layer.set_exclusive_zone(zone);
-        if let Ok(region) = Region::new(&self.compositor_state) {
-            if visible {
-                region.add(0, 0, width as i32, height as i32);
+        if surface.applied_zone != Some(zone) {
+            surface.layer.set_exclusive_zone(zone);
+            surface.applied_zone = Some(zone);
+        }
+        let input_key = (visible, surface.width.max(1), surface.height.max(1));
+        if surface.applied_input != Some(input_key) {
+            if let Ok(region) = Region::new(&self.compositor_state) {
+                if visible {
+                    region.add(0, 0, width as i32, height as i32);
+                }
+                wl.set_input_region(Some(region.wl_region()));
             }
-            wl.set_input_region(Some(region.wl_region()));
+            surface.applied_input = Some(input_key);
         }
         wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
         if !surface.buffers.attach(index_buf, &wl) {
@@ -2193,15 +2494,15 @@ impl App {
     fn handle_settings_pointer(&mut self, conn: &Connection, event: &PointerEvent) {
         let x = event.position.0 as f32;
         let y = event.position.1 as f32;
-        let (card_x, card_y, layout) = match self.settings_surface.as_ref() {
-            Some(surface) => (surface.card_x, surface.card_y, surface.layout.clone()),
+        let (card_y, layout) = match self.settings_surface.as_ref() {
+            Some(surface) => (surface.card_y, surface.layout.clone()),
             None => return,
         };
-        let inside = x >= card_x
-            && x < card_x + CARD_WIDTH
+        let inside = x >= 0.0
+            && x < CARD_WIDTH
             && y >= card_y
             && y < card_y + CARD_HEIGHT;
-        let cx = x - card_x;
+        let cx = x;
         let cy = y - card_y;
         match event.kind {
             PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
@@ -2665,16 +2966,18 @@ impl OutputHandler for App {
                 }
             }
             if self.settings_surface.as_ref().map_or(false, |s| s.output == output) {
+                let logical_w = info.logical_size.map(|(w, _)| w as u32).unwrap_or(1280);
+                let margin = ((logical_w as f32 - CARD_WIDTH) / 2.0)
+                    .round()
+                    .max(0.0) as i32;
                 if let Some(surface) = self.settings_surface.as_mut() {
                     if surface.scale.set_output_scale(info.scale_factor) {
                         changed = true;
                     }
-                    let logical_w = info.logical_size.map(|(w, _)| w as u32).unwrap_or(1280);
-                    let logical_h = info.logical_size.map(|(_, h)| h as u32).unwrap_or(720);
-                    if surface.width != logical_w.max(1) || surface.height != logical_h.max(1) {
-                        surface.width = logical_w.max(1);
-                        surface.height = logical_h.max(1);
-                        changed = true;
+                    if surface.margin_x != margin {
+                        surface.margin_x = margin;
+                        surface.layer.set_margin(0, 0, 0, margin);
+                        surface.layer.commit();
                     }
                 }
             }
@@ -2839,25 +3142,17 @@ impl LayerShellHandler for App {
                 .map(|i| i.scale_factor)
                 .unwrap_or(1)
                 .max(1);
-            let logical_w = info
-                .as_ref()
-                .and_then(|i| i.logical_size)
-                .map(|(w, _)| w as u32)
-                .unwrap_or(1280);
-            let logical_h = info
-                .as_ref()
-                .and_then(|i| i.logical_size)
-                .map(|(_, h)| h as u32)
-                .unwrap_or(720);
+            let default_w = CARD_WIDTH.round().max(1.0) as u32;
+            let default_h = (CARD_HEIGHT + 10.0).round().max(1.0) as u32;
             let new_w = if configure.new_size.0 > 0 {
                 configure.new_size.0
             } else {
-                logical_w
+                default_w
             };
             let new_h = if configure.new_size.1 > 0 {
                 configure.new_size.1
             } else {
-                logical_h
+                default_h
             };
             if let Some(surface) = self.settings_surface.as_mut() {
                 surface.scale.set_output_scale(output_scale);
@@ -2966,6 +3261,7 @@ impl LayerShellHandler for App {
         };
         surface.width = new_w.max(1);
         surface.height = new_h.max(1);
+        surface.synced = [false, false];
         surface.configured = true;
         self.redraw_surface(index);
     }
@@ -3280,7 +3576,9 @@ fn daemon_thread(tx: channel::Sender<AppEvent>) {
 
 fn audio_thread(tx: channel::Sender<AppEvent>) {
     let mut last = AudioState::default();
+    let mut last_stream_check: Option<Instant> = None;
     loop {
+        let now = Instant::now();
         let mut state = AudioState::default();
         if let Ok(output) = Command::new("wpctl")
             .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
@@ -3300,7 +3598,12 @@ fn audio_thread(tx: channel::Sender<AppEvent>) {
                 }
             }
         }
-        state.has_streams = has_active_output_stream();
+        if last_stream_check.map_or(true, |t| now.duration_since(t) >= Duration::from_secs(3)) {
+            last_stream_check = Some(now);
+            state.has_streams = has_active_output_stream();
+        } else {
+            state.has_streams = last.has_streams;
+        }
         if state != last {
             last = state.clone();
             if tx.send(AppEvent::Audio(state)).is_err() {
@@ -3312,15 +3615,13 @@ fn audio_thread(tx: channel::Sender<AppEvent>) {
 }
 
 fn has_active_output_stream() -> bool {
-    if let Ok(output) = Command::new("pactl")
-        .args(["list", "sink-inputs"])
+    if let Ok(output) = Command::new("wpctl")
+        .arg("status")
         .stderr(Stdio::null())
         .output()
     {
         if output.status.success() {
-            return String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .any(|line| line.trim_start().starts_with("Corked: no"));
+            return wpctl_has_active_audio_stream(&String::from_utf8_lossy(&output.stdout));
         }
     }
     if let Ok(output) = Command::new("pw-dump")
@@ -3330,6 +3631,36 @@ fn has_active_output_stream() -> bool {
         if output.status.success() {
             if let Ok(value) = serde_json::from_slice::<Value>(&output.stdout) {
                 return pw_has_active_output_stream(&value);
+            }
+        }
+    }
+    false
+}
+
+fn wpctl_has_active_audio_stream(text: &str) -> bool {
+    let mut in_audio = false;
+    let mut in_streams = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !line.starts_with(' ') && !line.starts_with('\t') {
+            in_audio = trimmed == "Audio";
+            in_streams = false;
+            continue;
+        }
+        if !in_audio {
+            continue;
+        }
+        if trimmed == "├─ Streams:" || trimmed == "└─ Streams:" {
+            in_streams = true;
+            continue;
+        }
+        if in_streams {
+            if trimmed.is_empty() {
+                in_streams = false;
+                continue;
+            }
+            if trimmed.ends_with("[active]") {
+                return true;
             }
         }
     }
