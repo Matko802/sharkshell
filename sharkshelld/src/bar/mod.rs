@@ -17,7 +17,6 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use calloop::channel;
-use calloop::timer::{TimeoutAction, Timer};
 use calloop::EventLoop;
 use calloop_wayland_source::WaylandSource;
 use serde_json::Value;
@@ -220,6 +219,8 @@ struct SettingsSurface {
     scale: ScaleState,
     configured: bool,
     layout: SettingsLayout,
+    card_cache: Option<Pixmap>,
+    cache_clean: bool,
     pointer: (f32, f32),
     hover: Option<SettingsHit>,
     blur_rect: Option<(i32, i32, i32, i32)>,
@@ -272,22 +273,25 @@ fn blit_card_to_shm(
     let cols = (x1 - x0) as usize;
     let rows = (y1 - y0) as usize;
     for row in 0..rows {
-        let s_base = (sy0 + row) * src_w;
+        let s_base = (sy0 + row) * src_w + sx0;
+        let src_row = &src_data[s_base * 4..(s_base + cols) * 4];
         let d_start = (((y0 as usize) + row) * width as usize + x0 as usize) * 4;
         let dst_row = &mut canvas[d_start..d_start + cols * 4];
         if op == 255 {
-            for col in 0..cols {
-                let s = &src_data[(s_base + sx0 + col) * 4..][..4];
-                let d = &mut dst_row[col * 4..][..4];
+            for (s, d) in src_row
+                .chunks_exact(4)
+                .zip(dst_row.chunks_exact_mut(4))
+            {
                 d[0] = s[2];
                 d[1] = s[1];
                 d[2] = s[0];
                 d[3] = s[3];
             }
         } else {
-            for col in 0..cols {
-                let s = &src_data[(s_base + sx0 + col) * 4..][..4];
-                let d = &mut dst_row[col * 4..][..4];
+            for (s, d) in src_row
+                .chunks_exact(4)
+                .zip(dst_row.chunks_exact_mut(4))
+            {
                 let r = (s[0] as u32 * op + 127) / 255;
                 let g = (s[1] as u32 * op + 127) / 255;
                 let b = (s[2] as u32 * op + 127) / 255;
@@ -815,12 +819,14 @@ impl App {
             scale,
             configured: false,
             layout: SettingsLayout::default(),
+            card_cache: None,
+            cache_clean: false,
             pointer: (-1.0, -1.0),
             hover: None,
             blur_rect: None,
         });
         let outcome = self.settings.open(tab);
-        self.settings.state.fresh_open(now);
+        self.settings.state.fresh_open();
         self.apply_settings_outcome(outcome);
     }
 
@@ -985,6 +991,14 @@ impl App {
     }
 
     fn redraw_settings(&mut self) -> bool {
+        self.redraw_settings_inner(false)
+    }
+
+    fn redraw_settings_animation(&mut self) -> bool {
+        self.redraw_settings_inner(true)
+    }
+
+    fn redraw_settings_inner(&mut self, allow_cache: bool) -> bool {
         let now = Instant::now();
         let Some((surface_w, scale, full_w, full_h)) = self.settings_surface.as_ref().and_then(|s| {
             if !s.configured || s.width == 0 || s.height == 0 {
@@ -1007,6 +1021,30 @@ impl App {
                 None => return false,
             }
         };
+        self.settings.state.begin_pending_open(now);
+        let content_active = self.settings.state.content_animating(now);
+        let reuse_cache = allow_cache
+            && self.settings.state.card_anim.is_some()
+            && !content_active
+            && self
+                .settings_surface
+                .as_ref()
+                .map_or(false, |s| s.card_cache.is_some() && s.cache_clean);
+        let rendered = if reuse_cache {
+            None
+        } else {
+            Some(draw_settings_menu(
+                &self.settings.data,
+                &mut self.settings.state,
+                &self.state.theme,
+                &self.fonts,
+                &mut self.icons,
+                CARD_WIDTH,
+                CARD_HEIGHT,
+                scale,
+                now,
+            ))
+        };
         let offset = self.settings.state.card_offset(now);
         let card_x = ((surface_w - CARD_WIDTH) / 2.0).round().max(0.0);
         let card_y = 10.0 - (CARD_HEIGHT + 22.0) * offset;
@@ -1026,36 +1064,38 @@ impl App {
             None
         };
         self.update_settings_blur(blur_rect);
-        let (card_pix, layout) = draw_settings_menu(
-            &self.settings.data,
-            &mut self.settings.state,
-            &self.state.theme,
-            &self.fonts,
-            &mut self.icons,
-            CARD_WIDTH,
-            CARD_HEIGHT,
-            scale,
-            now,
-        );
         let Some(surface) = self.settings_surface.as_mut() else {
             return false;
         };
+        if let Some((card_pix, layout)) = rendered {
+            surface.layout = layout;
+            surface.card_cache = Some(card_pix);
+            surface.cache_clean = !content_active;
+        }
         let old_rect = surface.buffer_dirty[index];
         let card_px_x = (card_x * scale).round() as i32;
         let card_px_y = (card_y * scale).round() as i32;
         let patch = {
-            let SettingsSurface { buffers, pool, .. } = surface;
+            let SettingsSurface {
+                buffers,
+                pool,
+                card_cache,
+                ..
+            } = surface;
             let Some(canvas) = buffers.canvas(index, pool) else {
                 return false;
             };
             if let Some(rect) = old_rect {
                 clear_shm_rect(canvas, full_w, full_h, rect);
             }
+            let Some(card_pix) = card_cache.as_ref() else {
+                return false;
+            };
             blit_card_to_shm(
                 canvas,
                 full_w,
                 full_h,
-                &card_pix,
+                card_pix,
                 card_px_x,
                 card_px_y,
                 opacity,
@@ -1091,7 +1131,6 @@ impl App {
         surface.buffer_dirty[index] = patch;
         surface.card_x = card_x;
         surface.card_y = card_y;
-        surface.layout = layout;
         true
     }
 
@@ -1842,14 +1881,14 @@ impl App {
                 if done {
                     self.finish_close_settings_menu();
                 } else {
-                    self.redraw_settings();
+                    self.redraw_settings_animation();
                     settings_animating = self.settings_surface.is_some();
                 }
             } else {
                 let active = self.settings.state.animating(now);
                 let mut skipped = false;
                 if active || self.settings.state.anim_active_last {
-                    if !self.redraw_settings() && self.settings_surface.is_some() {
+                    if !self.redraw_settings_animation() && self.settings_surface.is_some() {
                         skipped = true;
                     }
                 }
@@ -3965,14 +4004,6 @@ pub fn run() {
     }
     tray::start(tray_tx);
 
-    let timer = Timer::from_duration(Duration::from_millis(100));
-    handle
-        .insert_source(timer, |_, _, app: &mut App| {
-            let delay = app.tick();
-            TimeoutAction::ToDuration(delay)
-        })
-        .expect("timer source");
-
     let _ = event_queue.roundtrip(&mut app);
     app.sync_outputs(&qh);
     app.redraw_all();
@@ -3980,14 +4011,16 @@ pub fn run() {
         .insert(handle)
         .expect("wayland source");
 
+    let mut timeout = Duration::from_millis(100);
     loop {
-        if let Err(err) = event_loop.dispatch(None, &mut app) {
+        if let Err(err) = event_loop.dispatch(timeout, &mut app) {
             eprintln!("sharkshelld: bar event loop error: {}", err);
             break;
         }
         if app.exit {
             break;
         }
+        timeout = app.tick();
     }
     app.stop_vis_process();
 }

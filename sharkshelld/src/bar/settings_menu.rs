@@ -1329,6 +1329,7 @@ pub struct SettingsMenuState {
     pub page_anim: Option<ScalarAnim>,
     pub card_offset: f32,
     pub card_anim: Option<ScalarAnim>,
+    pub open_pending: bool,
     pub closing: bool,
     pub color_anims: HashMap<String, ColorAnim>,
     pub toggle_anims: HashMap<String, ScalarAnim>,
@@ -1362,6 +1363,7 @@ impl Default for SettingsMenuState {
             page_anim: None,
             card_offset: 0.0,
             card_anim: None,
+            open_pending: false,
             closing: false,
             color_anims: HashMap::new(),
             toggle_anims: HashMap::new(),
@@ -1413,20 +1415,29 @@ impl SettingsMenuState {
         self.toggle_press_anims.clear();
     }
 
-    pub fn fresh_open(&mut self, now: Instant) {
+    pub fn fresh_open(&mut self) {
         self.card_anim = None;
         self.card_offset = 1.0;
-        self.start_open(now);
+        self.closing = false;
+        self.open_pending = true;
+    }
+
+    pub fn begin_pending_open(&mut self, now: Instant) {
+        if self.open_pending {
+            self.start_open(now);
+        }
     }
 
     pub fn reset_closed_card(&mut self) {
         self.card_anim = None;
         self.card_offset = 0.0;
+        self.open_pending = false;
         self.closing = false;
     }
 
     pub fn start_open(&mut self, now: Instant) {
         let from = self.card_offset(now);
+        self.open_pending = false;
         self.closing = false;
         self.card_offset = from;
         self.card_anim = Some(ScalarAnim::new(
@@ -1443,6 +1454,7 @@ impl SettingsMenuState {
             return;
         }
         let from = self.card_offset(now);
+        self.open_pending = false;
         self.pressed = None;
         self.press_pos = None;
         self.dragging = None;
@@ -1834,7 +1846,11 @@ impl SettingsMenuState {
 
     pub fn animating(&self, now: Instant) -> bool {
         self.card_anim.as_ref().map(|a| a.active(now)).unwrap_or(false)
-            || self.page_anim.as_ref().map(|a| a.active(now)).unwrap_or(false)
+            || self.content_animating(now)
+    }
+
+    pub fn content_animating(&self, now: Instant) -> bool {
+        self.page_anim.as_ref().map(|a| a.active(now)).unwrap_or(false)
             || self.tab_repeat_dir.is_some()
             || self.toggle_anims.values().any(|a| a.active(now))
             || self.toggle_press_anims.values().any(|a| a.active(now))
@@ -4040,11 +4056,11 @@ fn draw_content_painted(
                 let active_row = active.map(|i| i == state.sel).unwrap_or(false);
                 if visible {
                     let hovered = state.hover == Some(SettingsHit::Row(action.clone()));
-                    let on = *selected || active_row;
+                    let on = *selected;
                     let row_key = format!("{:?}", action);
                     let target_bg = if on {
                         theme.primary
-                    } else if hovered && !*dimmed {
+                    } else if (hovered || active_row) && !*dimmed {
                         blend(theme.on_surface, 0.08)
                     } else {
                         Color::TRANSPARENT
