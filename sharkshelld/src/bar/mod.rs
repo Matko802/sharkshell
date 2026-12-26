@@ -326,14 +326,6 @@ impl SurfaceBuffers {
             return None;
         }
         if self.size != (width, height) {
-            let any_active = self
-                .slots
-                .iter()
-                .flatten()
-                .any(|buffer| buffer.slot().has_active_buffers());
-            if any_active {
-                return None;
-            }
             self.slots = [None, None];
             self.size = (width, height);
             self.next = 0;
