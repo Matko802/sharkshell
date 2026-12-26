@@ -11,7 +11,7 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -3720,43 +3720,207 @@ fn daemon_thread(tx: channel::Sender<AppEvent>) {
 }
 
 fn audio_thread(tx: channel::Sender<AppEvent>) {
+    let (signal_tx, signal_rx) = std::sync::mpsc::channel::<()>();
+    let watcher_alive = Arc::new(AtomicBool::new(false));
+    {
+        let watcher_alive = watcher_alive.clone();
+        thread::spawn(move || pipewire_volume_watch(signal_tx, watcher_alive));
+    }
     let mut last = AudioState::default();
     let mut last_stream_check: Option<Instant> = None;
+    let mut last_volume_check: Option<Instant> = None;
+    let mut volume_signaled = false;
     loop {
         let now = Instant::now();
-        let mut state = AudioState::default();
-        if let Ok(output) = Command::new("wpctl")
-            .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
-            .stderr(Stdio::null())
-            .output()
-        {
-            let text = String::from_utf8_lossy(&output.stdout);
-            state.muted = text.contains("[MUTED]");
-            if let Some(pos) = text.find("Volume:") {
-                let rest = text[pos + 7..].trim_start();
-                let token: String = rest
-                    .chars()
-                    .take_while(|c| c.is_ascii_digit() || *c == '.')
-                    .collect();
-                if let Ok(v) = token.parse::<f64>() {
-                    state.vol = (v * 100.0).round() as i32;
+        let fallback = if watcher_alive.load(Ordering::Relaxed) {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_millis(80)
+        };
+        let stream_due = last_stream_check
+            .map_or(true, |t| now.duration_since(t) >= Duration::from_secs(3));
+        let periodic_volume_due = last_volume_check
+            .map_or(true, |t| now.duration_since(t) >= fallback);
+        let signaled_volume_due = volume_signaled
+            && last_volume_check
+                .map_or(true, |t| now.duration_since(t) >= Duration::from_millis(25));
+        let volume_due = periodic_volume_due || signaled_volume_due;
+        if stream_due || volume_due {
+            let mut state = last.clone();
+            if volume_due {
+                if let Some((vol, muted)) = read_output_volume() {
+                    state.vol = vol;
+                    state.muted = muted;
+                }
+                last_volume_check = Some(Instant::now());
+                volume_signaled = false;
+            }
+            if stream_due {
+                state.has_streams = has_active_output_stream();
+                last_stream_check = Some(Instant::now());
+            }
+            if state != last {
+                last = state.clone();
+                if tx.send(AppEvent::Audio(state)).is_err() {
+                    return;
                 }
             }
         }
-        if last_stream_check.map_or(true, |t| now.duration_since(t) >= Duration::from_secs(3)) {
-            last_stream_check = Some(now);
-            state.has_streams = has_active_output_stream();
+        let now = Instant::now();
+        let fallback = if watcher_alive.load(Ordering::Relaxed) {
+            Duration::from_secs(2)
         } else {
-            state.has_streams = last.has_streams;
+            Duration::from_millis(80)
+        };
+        let mut wait = Duration::from_secs(60);
+        if let Some(t) = last_stream_check {
+            wait = wait.min((t + Duration::from_secs(3)).saturating_duration_since(now));
         }
-        if state != last {
-            last = state.clone();
-            if tx.send(AppEvent::Audio(state)).is_err() {
-                return;
+        if let Some(t) = last_volume_check {
+            wait = wait.min((t + fallback).saturating_duration_since(now));
+        }
+        if volume_signaled {
+            let signal_wait = last_volume_check
+                .map(|t| {
+                    (t + Duration::from_millis(25)).saturating_duration_since(now)
+                })
+                .unwrap_or(Duration::ZERO);
+            wait = wait.min(signal_wait);
+        }
+        wait = wait.max(Duration::from_millis(1));
+        match signal_rx.recv_timeout(wait) {
+            Ok(()) => {
+                while signal_rx.try_recv().is_ok() {}
+                volume_signaled = true;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                thread::sleep(Duration::from_millis(80));
             }
         }
-        thread::sleep(Duration::from_millis(150));
     }
+}
+
+fn pipewire_volume_watch(signal: std::sync::mpsc::Sender<()>, alive: Arc<AtomicBool>) {
+    loop {
+        let mut child = match Command::new("pw-mon")
+            .args(["-N", "-o", "-a", "-p"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(_) => {
+                alive.store(false, Ordering::Relaxed);
+                thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+        };
+        alive.store(true, Ordering::Relaxed);
+        let mut sink_id = default_sink_id();
+        let mut stop = false;
+        if let Some(stdout) = child.stdout.take() {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            let mut changed = false;
+            let mut node = false;
+            let mut metadata = false;
+            let mut object_id: Option<u64> = None;
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    if changed && metadata {
+                        let next = default_sink_id();
+                        if next != sink_id {
+                            sink_id = next;
+                            if signal.send(()).is_err() {
+                                stop = true;
+                                break;
+                            }
+                        }
+                    } else if changed && node {
+                        if sink_id.is_none() {
+                            sink_id = default_sink_id();
+                        }
+                        if object_id.is_some() && object_id == sink_id {
+                            if signal.send(()).is_err() {
+                                stop = true;
+                                break;
+                            }
+                        }
+                    }
+                    changed = false;
+                    node = false;
+                    metadata = false;
+                    object_id = None;
+                    continue;
+                }
+                if trimmed == "changed:" {
+                    changed = true;
+                    node = false;
+                    metadata = false;
+                    object_id = None;
+                } else if changed {
+                    if let Some(rest) = trimmed.strip_prefix("id:") {
+                        object_id = rest.trim().parse::<u64>().ok();
+                    } else if let Some(rest) = trimmed.strip_prefix("type:") {
+                        node = rest.contains("PipeWire:Interface:Node");
+                        metadata = rest.contains("PipeWire:Interface:Metadata");
+                    }
+                }
+            }
+        }
+        alive.store(false, Ordering::Relaxed);
+        let _ = child.kill();
+        let _ = child.wait();
+        if stop {
+            return;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn default_sink_id() -> Option<u64> {
+    let output = Command::new("wpctl")
+        .args(["inspect", "@DEFAULT_AUDIO_SINK@"])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let first = text.lines().next()?.trim();
+    let rest = first.strip_prefix("id")?.trim_start();
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u64>().ok()
+}
+
+fn read_output_volume() -> Option<(i32, bool)> {
+    let output = Command::new("wpctl")
+        .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let muted = text.contains("[MUTED]");
+    let pos = text.find("Volume:")?;
+    let rest = text[pos + 7..].trim_start();
+    let token: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let v = token.parse::<f64>().ok()?;
+    Some(((v * 100.0).round() as i32, muted))
 }
 
 fn has_active_output_stream() -> bool {
