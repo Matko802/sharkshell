@@ -1,15 +1,31 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use zbus::message::Header;
+use zbus::proxy::{Builder, CacheProperties};
 use zbus::OwnedObjectPath;
 
 use crate::bar::icons::TrayIconSource;
 
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
+
+async fn open_proxy<'a>(
+    conn: &'a zbus::Connection,
+    bus: &'a str,
+    path: &'a str,
+    interface: &'a str,
+) -> Result<zbus::Proxy<'a>, zbus::Error> {
+    Builder::<zbus::Proxy<'a>>::new(conn)
+        .destination(bus)
+        .path(path)
+        .interface(interface)
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await
+}
 
 #[derive(Clone, Debug)]
 pub struct TrayItem {
@@ -109,6 +125,30 @@ pub fn start(tx: calloop::channel::Sender<Vec<TrayItem>>) {
             });
         });
     }
+    let discover_registrations = registrations.clone();
+    let discover_owned = owned.clone();
+    thread::spawn(move || {
+        zbus::block_on(async move {
+            let conn = match zbus::connection::Builder::session()
+                .method_timeout(Duration::from_millis(500))
+                .build()
+                .await
+            {
+                Ok(conn) => conn,
+                Err(_) => return,
+            };
+            let dbus = zbus::fdo::DBusProxy::new(&conn).await.ok();
+            loop {
+                let is_owner = discover_owned.lock().map(|v| *v).unwrap_or(false);
+                if is_owner {
+                    discover_items(&conn, &dbus, &discover_registrations).await;
+                    async_io::Timer::after(Duration::from_secs(5)).await;
+                } else {
+                    async_io::Timer::after(Duration::from_millis(500)).await;
+                }
+            }
+        });
+    });
     thread::spawn(move || {
         zbus::block_on(async move {
             let conn = match zbus::connection::Builder::session()
@@ -124,10 +164,9 @@ pub fn start(tx: calloop::channel::Sender<Vec<TrayItem>>) {
             };
             let mut last_sig = String::from("<none>");
             let dbus = zbus::fdo::DBusProxy::new(&conn).await.ok();
-            let mut next_scan = Instant::now();
             loop {
                 let is_owner = owned.lock().map(|v| *v).unwrap_or(false);
-                let mut entries = if is_owner {
+                let entries = if is_owner {
                     registrations
                         .lock()
                         .map(|l| l.clone())
@@ -135,10 +174,6 @@ pub fn start(tx: calloop::channel::Sender<Vec<TrayItem>>) {
                 } else {
                     fetch_registered(&conn).await
                 };
-                if is_owner && Instant::now() >= next_scan {
-                    discover_items(&conn, &dbus, &mut entries, &registrations).await;
-                    next_scan = Instant::now() + Duration::from_secs(5);
-                }
                 let mut items = Vec::new();
                 for entry in entries {
                     let (bus, path) = split_entry(&entry);
@@ -180,7 +215,6 @@ pub fn start(tx: calloop::channel::Sender<Vec<TrayItem>>) {
 async fn discover_items(
     conn: &zbus::Connection,
     dbus: &Option<zbus::fdo::DBusProxy<'_>>,
-    entries: &mut Vec<String>,
     registrations: &Arc<Mutex<Vec<String>>>,
 ) {
     let Some(dbus) = dbus else {
@@ -189,6 +223,10 @@ async fn discover_items(
     let Ok(names) = dbus.list_names().await else {
         return;
     };
+    let entries = registrations
+        .lock()
+        .map(|l| l.clone())
+        .unwrap_or_default();
     let own = conn.unique_name().map(|name| name.to_string());
     let mut known = HashSet::new();
     for entry in entries.iter() {
@@ -205,6 +243,7 @@ async fn discover_items(
             }
         }
     }
+    let mut found = Vec::new();
     for name in names {
         let name = name.to_string();
         if name == WATCHER || Some(&name) == own.as_ref() || known.contains(&name) {
@@ -222,41 +261,31 @@ async fn discover_items(
                 }
             }
         }
-        let Ok(proxy) = zbus::Proxy::new(
-            conn,
-            name.as_str(),
-            "/StatusNotifierItem",
-            "org.kde.StatusNotifierItem",
-        )
-        .await
-        else {
+        let Ok(proxy) = open_proxy(conn, name.as_str(), "/StatusNotifierItem", "org.kde.StatusNotifierItem").await else {
             continue;
         };
         if proxy.get_property::<String>("Id").await.is_err() {
             continue;
         }
         let entry = format!("{}/StatusNotifierItem", name);
-        let added = if let Ok(mut list) = registrations.lock() {
-            if list.contains(&entry) {
-                false
-            } else {
-                list.push(entry.clone());
-                true
+        known.insert(name);
+        found.push(entry);
+    }
+    if found.is_empty() {
+        return;
+    }
+    if let Ok(mut list) = registrations.lock() {
+        for entry in found {
+            if !list.contains(&entry) {
+                list.push(entry);
             }
-        } else {
-            false
-        };
-        if added {
-            known.insert(name);
-            entries.push(entry);
         }
     }
 }
 
 async fn fetch_registered(conn: &zbus::Connection) -> Vec<String> {
-    let proxy = match zbus::Proxy::new(conn, WATCHER, WATCHER_PATH, WATCHER).await {
-        Ok(proxy) => proxy,
-        Err(_) => return Vec::new(),
+    let Ok(proxy) = open_proxy(conn, WATCHER, WATCHER_PATH, WATCHER).await else {
+        return Vec::new();
     };
     proxy
         .get_property::<Vec<String>>("RegisteredStatusNotifierItems")
@@ -276,9 +305,7 @@ fn split_entry(entry: &str) -> (String, String) {
 }
 
 async fn read_item(conn: &zbus::Connection, bus: &str, path: &str) -> Option<TrayItem> {
-    let proxy = zbus::Proxy::new(conn, bus, path, "org.kde.StatusNotifierItem")
-        .await
-        .ok()?;
+    let proxy = open_proxy(conn, bus, path, "org.kde.StatusNotifierItem").await.ok()?;
     let id = proxy.get_property::<String>("Id").await.ok()?;
     let title = proxy
         .get_property::<String>("Title")
@@ -372,7 +399,7 @@ pub fn activate(bus: String, path: String, x: i32, y: i32) {
     thread::spawn(move || {
         zbus::block_on(async move {
             if let Ok(conn) = zbus::Connection::session().await {
-                if let Ok(proxy) = zbus::Proxy::new(&conn, bus.as_str(), path.as_str(), "org.kde.StatusNotifierItem").await {
+                if let Ok(proxy) = open_proxy(&conn, bus.as_str(), path.as_str(), "org.kde.StatusNotifierItem").await {
                     let _ = proxy.call_method("Activate", &(x, y)).await;
                 }
             }
@@ -384,7 +411,7 @@ pub fn secondary_activate(bus: String, path: String, x: i32, y: i32) {
     thread::spawn(move || {
         zbus::block_on(async move {
             if let Ok(conn) = zbus::Connection::session().await {
-                if let Ok(proxy) = zbus::Proxy::new(&conn, bus.as_str(), path.as_str(), "org.kde.StatusNotifierItem").await {
+                if let Ok(proxy) = open_proxy(&conn, bus.as_str(), path.as_str(), "org.kde.StatusNotifierItem").await {
                     let _ = proxy.call_method("SecondaryActivate", &(x, y)).await;
                 }
             }
@@ -396,7 +423,7 @@ pub fn scroll(bus: String, path: String, delta: i32) {
     thread::spawn(move || {
         zbus::block_on(async move {
             if let Ok(conn) = zbus::Connection::session().await {
-                if let Ok(proxy) = zbus::Proxy::new(&conn, bus.as_str(), path.as_str(), "org.kde.StatusNotifierItem").await {
+                if let Ok(proxy) = open_proxy(&conn, bus.as_str(), path.as_str(), "org.kde.StatusNotifierItem").await {
                     let _ = proxy.call_method("Scroll", &(delta, "vertical")).await;
                 }
             }
@@ -542,7 +569,7 @@ pub fn fetch_menu(bus: String, menu_path: String) -> Option<Vec<MenuEntry>> {
             .build()
             .await
             .ok()?;
-        let proxy = zbus::Proxy::new(&conn, bus.as_str(), menu_path.as_str(), "com.canonical.dbusmenu")
+        let proxy = open_proxy(&conn, bus.as_str(), menu_path.as_str(), "com.canonical.dbusmenu")
             .await
             .ok()?;
         let _ = proxy.call_method("AboutToShow", &0i32).await;
@@ -564,7 +591,7 @@ pub fn send_menu_event(bus: String, menu_path: String, id: i32) {
     thread::spawn(move || {
         zbus::block_on(async move {
             if let Ok(conn) = zbus::Connection::session().await {
-                if let Ok(proxy) = zbus::Proxy::new(&conn, bus.as_str(), menu_path.as_str(), "com.canonical.dbusmenu").await {
+                if let Ok(proxy) = open_proxy(&conn, bus.as_str(), menu_path.as_str(), "com.canonical.dbusmenu").await {
                     let data = zbus::Variant::new(0i32);
                     let _ = proxy.call_method("Event", &(id, "clicked", data, 0u32)).await;
                 }
