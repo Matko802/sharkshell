@@ -1,3 +1,4 @@
+mod clock_menu;
 mod draw;
 mod icons;
 mod model;
