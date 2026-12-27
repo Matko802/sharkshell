@@ -3633,6 +3633,110 @@ impl App {
         }
     }
 
+    fn handle_volume_pointer(
+        &mut self,
+        conn: &Connection,
+        qh: &QueueHandle<App>,
+        event: &PointerEvent,
+    ) {
+        let Some(index) = self
+            .volume_surfaces
+            .iter()
+            .position(|s| s.layer.wl_surface() == &event.surface)
+        else {
+            return;
+        };
+        let (width, height) = {
+            let surface = &self.volume_surfaces[index];
+            (surface.width.max(1) as f32, surface.height.max(1) as f32)
+        };
+        let now = Instant::now();
+        let x = event.position.0 as f32;
+        let y = event.position.1 as f32;
+        let (card_x, card_y, card_w, card_h) =
+            self.volume_osd.card_rect(width, height, now);
+        let lx = x - card_x;
+        let ly = y - card_y;
+        let inside = lx >= 0.0 && lx < card_w && ly >= 0.0 && ly < card_h;
+        match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                let force = matches!(event.kind, PointerEventKind::Enter { .. });
+                let hover = if inside {
+                    self.volume_osd.hit_at(lx, ly)
+                } else {
+                    None
+                };
+                if let Some(surface) = self.volume_surfaces.get_mut(index) {
+                    surface.pointer = (x, y);
+                    surface.hover = hover;
+                }
+                let dragging = self.volume_osd.is_dragging();
+                if dragging {
+                    let outcome = self.volume_osd.pointer_motion(lx, &self.audio, now);
+                    self.apply_volume_outcome(qh, outcome);
+                }
+                let hovered = self
+                    .volume_surfaces
+                    .get(index)
+                    .and_then(|s| s.hover)
+                    .is_some();
+                let cursor = if hovered || dragging {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                };
+                self.set_cursor_icon(conn, cursor, force);
+            }
+            PointerEventKind::Leave { .. } => {
+                let outcome = self.volume_osd.pointer_cancel();
+                self.apply_volume_outcome(qh, outcome);
+                if let Some(surface) = self.volume_surfaces.get_mut(index) {
+                    surface.hover = None;
+                    surface.pointer = (-1.0, -1.0);
+                }
+                self.set_cursor_icon(conn, CursorIcon::Default, true);
+            }
+            PointerEventKind::Press { button, .. } => {
+                if button == 272 && inside {
+                    let outcome = self.volume_osd.pointer_press(lx, ly, &self.audio, now);
+                    self.apply_volume_outcome(qh, outcome);
+                }
+            }
+            PointerEventKind::Release { button, .. } => {
+                if button == 272 {
+                    let outcome =
+                        self.volume_osd
+                            .pointer_release(lx, ly, &self.audio, now);
+                    self.apply_volume_outcome(qh, outcome);
+                }
+            }
+            PointerEventKind::Axis { vertical, .. } => {
+                if vertical.is_none() {
+                    return;
+                }
+                let v = if vertical.value120 != 0 {
+                    vertical.value120
+                } else if vertical.discrete != 0 {
+                    vertical.discrete
+                } else if vertical.absolute > 0.0 {
+                    1
+                } else if vertical.absolute < 0.0 {
+                    -1
+                } else {
+                    0
+                };
+                if v == 0 {
+                    return;
+                }
+                let up = v < 0;
+                if inside && self.volume_osd.hit_at(lx, ly) == Some(VolumeHit::Slider) {
+                    let outcome = self.volume_osd.wheel(up, &self.audio, now);
+                    self.apply_volume_outcome(qh, outcome);
+                }
+            }
+        }
+    }
+
     fn handle_clock_pointer(&mut self, conn: &Connection, event: &PointerEvent) {
         let x = event.position.0 as f32;
         let y = event.position.1 as f32;
@@ -4872,6 +4976,14 @@ impl PointerHandler for App {
                 .map_or(false, |s| s.layer.wl_surface() == &event.surface);
             if is_menu_surface {
                 self.handle_menu_pointer(conn, event);
+                continue;
+            }
+            if self
+                .volume_surfaces
+                .iter()
+                .any(|s| s.layer.wl_surface() == &event.surface)
+            {
+                self.handle_volume_pointer(conn, qh, event);
                 continue;
             }
             let Some(index) = self
