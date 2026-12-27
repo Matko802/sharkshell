@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde_json::json;
+use serde_json::{Value, json};
 use smithay_client_toolkit::seat::keyboard::{Keysym, Modifiers};
 use tiny_skia::Pixmap;
 
@@ -762,6 +762,14 @@ impl ClockMenuState {
         );
     }
 
+    fn release_ripples(&mut self, now: Instant) {
+        for ripple in self.ripples.values_mut() {
+            if ripple.fade_start.is_none() && now.saturating_duration_since(ripple.start) >= DURATION_RIPPLE {
+                ripple.fade_start = Some(now);
+            }
+        }
+    }
+
     fn ripple(
         &mut self,
         key: &str,
@@ -777,11 +785,16 @@ impl ClockMenuState {
         let eased = ease_value(Ease::Curve(&CURVE_STANDARD), progress);
         let radius = end_radius * eased;
         let mut fade_start = anim.fade_start;
-        if fade_start.is_none() && !pressed && (elapsed >= DURATION_RIPPLE || radius > end_radius * 0.99)
-        {
-            fade_start = Some(now);
-            if let Some(entry) = self.ripples.get_mut(key) {
-                entry.fade_start = fade_start;
+        if fade_start.is_none() && !pressed {
+            if elapsed >= DURATION_RIPPLE {
+                fade_start = Some(anim.start + DURATION_RIPPLE);
+            } else if radius > end_radius * 0.99 {
+                fade_start = Some(now);
+            }
+            if fade_start.is_some() {
+                if let Some(entry) = self.ripples.get_mut(key) {
+                    entry.fade_start = fade_start;
+                }
             }
         }
         let alpha = if let Some(start) = fade_start {
@@ -1231,6 +1244,7 @@ impl ClockHub {
             return outcome;
         }
         let pressed = self.state.pressed.take();
+        self.state.release_ripples(now);
         self.state.press_pos = None;
         if let Some(hit) = pressed {
             if matches!(
@@ -1291,6 +1305,7 @@ impl ClockHub {
             changed = true;
         }
         if self.state.pressed.take().is_some() {
+            self.state.release_ripples(now);
             changed = true;
         }
         self.state.press_pos = None;
@@ -1310,14 +1325,11 @@ impl ClockHub {
         now: Instant,
     ) -> ClockOutcome {
         match hit {
-            ClockHit::Dnd => {
-                let value = flip_toggle(daemon, &ClockHit::Dnd).unwrap_or(false);
-                send_daemon(json!({"op": "notif.dnd", "value": value}));
-                ClockOutcome::redraw()
-            }
-            ClockHit::StayAwake => {
-                let value = flip_toggle(daemon, &ClockHit::StayAwake).unwrap_or(false);
-                send_daemon(json!({"op": "idle.setStayAwake", "value": value}));
+            ClockHit::Dnd | ClockHit::StayAwake => {
+                let value = flip_toggle(daemon, &hit).unwrap_or(false);
+                if let Some(command) = toggle_command(&hit, value) {
+                    send_daemon(command);
+                }
                 ClockOutcome::redraw()
             }
             ClockHit::Settings => {
@@ -3644,6 +3656,14 @@ pub fn draw_clock_menu(
     (pix, layout)
 }
 
+fn toggle_command(hit: &ClockHit, value: bool) -> Option<Value> {
+    match hit {
+        ClockHit::Dnd => Some(json!({"op": "notif.dnd", "value": value})),
+        ClockHit::StayAwake => Some(json!({"op": "idle.setStayAwake", "value": value})),
+        _ => None,
+    }
+}
+
 fn flip_toggle(daemon: &mut DaemonState, hit: &ClockHit) -> Option<bool> {
     match hit {
         ClockHit::Dnd => {
@@ -3739,5 +3759,57 @@ mod tests {
         let faded = fade_start + DURATION_SLOW_EFFECTS;
         assert!(state.ripple("dnd", 34.0, 34.0, faded, false).is_none());
         assert!(!state.animating(faded + Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn stale_ripple_expires_without_replay() {
+        let start = Instant::now();
+        let mut state = ClockMenuState::default();
+        state.start_ripple("media_prev", 22.0, 18.0, start);
+        let mid = start + DURATION_RIPPLE + Duration::from_millis(100);
+        let (_, _, _, alpha) = state.ripple("media_prev", 44.0, 36.0, mid, false).unwrap();
+        assert!(alpha > 0.0 && alpha < 0.1);
+        assert!(state.animating(mid));
+        let done = start + DURATION_RIPPLE + DURATION_SLOW_EFFECTS;
+        assert!(state.ripple("media_prev", 44.0, 36.0, done, false).is_none());
+        assert!(state.ripples.is_empty());
+        assert!(!state.animating(done));
+    }
+
+    #[test]
+    fn toggle_clicks_flip_state_and_emit_matching_commands() {
+        let now = Instant::now();
+        let mut hub = ClockHub::new();
+        let mut daemon = DaemonState::default();
+        let mut layout = ClockLayout::default();
+        layout.push_hit(0.0, 0.0, 34.0, 34.0, ClockHit::Dnd);
+        hub.handle_pointer_press(&daemon, 10.0, 10.0, true, 272, &layout, now);
+        assert_eq!(hub.state.pressed, Some(ClockHit::Dnd));
+        let outcome = hub.handle_pointer_release(&mut daemon, 10.0, 10.0, true, &layout, now);
+        assert!(daemon.notif_dnd);
+        assert!(outcome.redraw);
+        assert_eq!(
+            toggle_command(&ClockHit::Dnd, daemon.notif_dnd),
+            Some(json!({"op": "notif.dnd", "value": true}))
+        );
+        hub.handle_pointer_press(&daemon, 10.0, 10.0, true, 272, &layout, now);
+        let outcome = hub.handle_pointer_release(&mut daemon, 10.0, 10.0, true, &layout, now);
+        assert!(!daemon.notif_dnd);
+        assert!(outcome.redraw);
+        assert_eq!(
+            toggle_command(&ClockHit::Dnd, daemon.notif_dnd),
+            Some(json!({"op": "notif.dnd", "value": false}))
+        );
+
+        let mut layout = ClockLayout::default();
+        layout.push_hit(0.0, 0.0, 34.0, 34.0, ClockHit::StayAwake);
+        hub.handle_pointer_press(&daemon, 10.0, 10.0, true, 272, &layout, now);
+        let outcome = hub.handle_pointer_release(&mut daemon, 10.0, 10.0, true, &layout, now);
+        assert!(daemon.idle_stay_awake);
+        assert!(outcome.redraw);
+        assert_eq!(
+            toggle_command(&ClockHit::StayAwake, daemon.idle_stay_awake),
+            Some(json!({"op": "idle.setStayAwake", "value": true}))
+        );
     }
 }

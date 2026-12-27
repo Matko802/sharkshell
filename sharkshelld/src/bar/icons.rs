@@ -99,14 +99,19 @@ fn load_material_font() -> Option<Vec<u8>> {
 }
 
 fn load_material_outlined_font() -> Option<Vec<u8>> {
-    if let Ok(path) = env::var("SHARKSHELL_MATERIAL_OUTLINED_FONT") {
+    let env_path = env::var("SHARKSHELL_MATERIAL_OUTLINED_FONT").ok();
+    let home = env::var("HOME").unwrap_or_default();
+    load_material_outlined_font_from(env_path.as_deref(), &home)
+}
+
+fn load_material_outlined_font_from(env_path: Option<&str>, home: &str) -> Option<Vec<u8>> {
+    if let Some(path) = env_path {
         if !path.is_empty() {
             if let Ok(bytes) = fs::read(path) {
                 return Some(bytes);
             }
         }
     }
-    let home = env::var("HOME").unwrap_or_default();
     let candidates = [
         format!("{}/.config/quickshell/fonts/material-icons-outlined.otf", home),
         format!("{}/.local/share/fonts/material-icons-outlined.otf", home),
@@ -259,6 +264,7 @@ pub fn material_codepoint(name: &str) -> Option<u32> {
         "player-skip-back" => 0xE045,
         "player-skip-forward" => 0xE044,
         "player-play" => 0xE037,
+        "new-releases" => 0xE031,
         "search" => 0xE8B6,
         "push_pin" => 0xF10D,
         _ => return None,
@@ -789,6 +795,18 @@ mod tests {
         assert!(!material_icon_outlined("coffee"));
         let fonts = Fonts::load();
         assert!(fonts.material_outlined.is_some());
-        assert!(fonts.glyph_outlined('\u{efef}', 18.0).is_some());
+        let glyph = fonts.glyph_outlined('\u{efef}', 18.0).unwrap();
+        assert!(glyph.metrics.width > 0 && glyph.metrics.height > 0);
+        assert!(glyph.bitmap.iter().any(|pixel| *pixel > 0));
+    }
+
+    #[test]
+    fn outlined_font_falls_back_to_bundled_bytes() {
+        let bytes = load_material_outlined_font_from(None, "/nonexistent-sharkshell-home").unwrap();
+        assert_eq!(bytes, MATERIAL_OUTLINED_FONT_BYTES);
+        let font = Font::from_bytes(bytes, FontSettings::default()).unwrap();
+        let (metrics, bitmap) = font.rasterize('\u{efef}', 18.0);
+        assert!(metrics.width > 0 && metrics.height > 0);
+        assert!(bitmap.iter().any(|pixel| *pixel > 0));
     }
 }
