@@ -988,7 +988,7 @@ Rectangle {
             height: card.tileSlotSize
             radius: Math.min(M3.shapeFull, width / 2)
             color: "transparent"
-            border.width: 1
+            border.width: Pixel.hairline(card.dpr)
             border.color: M3.borderInactive
             opacity: card.editing ? 0.55 : 0
             scale: card.editing ? 1 : 0.85
@@ -1421,7 +1421,7 @@ Rectangle {
                 radius: Math.min(implicitHeight / 2, M3.shapeFull)
                 color: card.qsTrack
                 border.color: pwInput.activeFocus ? card.qsAccent : "transparent"
-                border.width: pwInput.activeFocus ? 1.5 : 0
+                border.width: pwInput.activeFocus ? Pixel.snap(1.5, card.dpr) : 0
 
                 TextInput {
                   id: pwInput

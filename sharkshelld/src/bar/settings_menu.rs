@@ -2661,9 +2661,14 @@ enum PageItem {
     AboutHeader,
 }
 
+fn snap(v: f32, scale: f32) -> f32 {
+    let s = scale.max(0.01);
+    (v * s).round() / s
+}
+
 impl PageItem {
-    fn height(&self) -> f32 {
-        match self {
+    fn height(&self, scale: f32) -> f32 {
+        let h = match self {
             PageItem::Gap(h) => *h,
             PageItem::GroupBegin | PageItem::GroupEnd => 0.0,
             PageItem::Divider { .. } => 1.0,
@@ -2681,7 +2686,8 @@ impl PageItem {
             PageItem::Profile { .. } => 82.0,
             PageItem::AvatarFile { .. } => 62.0,
             PageItem::AboutHeader => 124.0,
-        }
+        };
+        snap(h, scale)
     }
 
     fn action(&self) -> Option<Action> {
@@ -3386,7 +3392,7 @@ fn draw_content_painted(
     let mut y = 0.0 - scroll;
     let mut group_start: Option<f32> = None;
     for item in items {
-        let h = item.height();
+        let h = item.height(scale);
         let visible = y + h > 0.0 && y < height;
         match item {
             PageItem::Gap(_) => {}
@@ -3970,10 +3976,13 @@ fn draw_content_painted(
                             w0 - 62.0 - 14.0 - 51.0 - 14.0,
                         );
                     }
-                    let sw = 51.0;
-                    let sh = 30.0;
-                    let sx = x0 + w0 - 14.0 - sw;
-                    let sy = cy - sh / 2.0;
+                    let s = scale.max(0.01);
+                    let sw = (51.0 * s / 2.0).round() * 2.0 / s;
+                    let sh = (30.0 * s / 2.0).round() * 2.0 / s;
+                    let knob = (26.0 * s / 2.0).round() * 2.0 / s;
+                    let inset = 2.0 / s;
+                    let sx = snap(x0 + w0 - 14.0, s) - sw;
+                    let sy = snap(cy - sh / 2.0, s);
                     let toggle_pressed = state.pressed.as_ref()
                         == Some(&SettingsHit::Row(action.clone()))
                         && state
@@ -4008,11 +4017,10 @@ fn draw_content_painted(
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
                     painter.fill_rrect(sx, sy, sw, sh, theme.shape_full(), track_color);
-                    let knob = 26.0 + 5.2 * press_progress;
-                    let kx_off = sx + 2.0;
-                    let kx_on = sx + sw - knob - 2.0;
+                    let kx_off = sx + inset;
+                    let kx_on = sx + sw - knob - inset;
                     let kx = kx_off + (kx_on - kx_off) * progress;
-                    let ky = sy + 2.0;
+                    let ky = sy + inset;
                     let knob_color = state.color_anim(
                         &format!("knob:{}", row_key),
                         if *checked {
@@ -4658,20 +4666,20 @@ pub fn draw_settings_menu(
     reuse: Option<Pixmap>,
 ) -> (Pixmap, SettingsLayout) {
     let mut layout = SettingsLayout {
-        content_x: 208.0,
-        content_y: 64.0,
-        content_w: width - 208.0,
-        content_h: (height - 74.0).max(1.0),
+        content_x: snap(208.0, scale),
+        content_y: snap(64.0, scale),
+        content_w: snap(width - 208.0, scale),
+        content_h: snap((height - 74.0).max(1.0), scale),
         ..Default::default()
     };
     let target_items = build_page_items(data, state, state.tab);
-    let total_h: f32 = target_items.iter().map(PageItem::height).sum();
+    let total_h: f32 = target_items.iter().map(|item| item.height(scale)).sum();
     let max_scroll = (total_h - layout.content_h).max(0.0);
     state.scroll = state.scroll.clamp(0.0, max_scroll);
     let mut y = 0.0;
     let mut selectables = Vec::new();
     for item in &target_items {
-        let h = item.height();
+        let h = item.height(scale);
         if item.is_selectable() {
             if let (Some(index), Some(action)) = (item.active_index(), item.action()) {
                 selectables.push((index, y, h, action));

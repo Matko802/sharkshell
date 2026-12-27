@@ -24,8 +24,6 @@ Switch {
     implicitHeight: Pixel.even(M3.bodyMedium + M3.paddingSmall * 2, root.dpr)
 
     StyledRect {
-      readonly property real nonAnimWidth: root.pressed ? implicitHeight * 1.2 : implicitHeight
-
       radius: M3.shapeFull
       color: {
         if (!root.enabled)
@@ -34,7 +32,7 @@ Switch {
       }
 
       x: Pixel.snap(root.checked ? parent.implicitWidth - implicitWidth - M3.paddingExtraSmall / 2 : M3.paddingExtraSmall / 2, root.dpr)
-      implicitWidth: Pixel.even(nonAnimWidth, root.dpr)
+      implicitWidth: implicitHeight
       implicitHeight: Pixel.even(parent.implicitHeight - M3.paddingExtraSmall, root.dpr)
       y: Pixel.snap((parent.height - implicitHeight) / 2, root.dpr)
 
@@ -142,12 +140,6 @@ Switch {
       }
 
       Behavior on x {
-        Anim {
-          type: Anim.FastSpatial
-        }
-      }
-
-      Behavior on implicitWidth {
         Anim {
           type: Anim.FastSpatial
         }

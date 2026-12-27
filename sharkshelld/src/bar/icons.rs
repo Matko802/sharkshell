@@ -613,11 +613,9 @@ fn render_svg(data: &[u8], px: u32) -> Option<Pixmap> {
     let w = size.width().max(1.0);
     let h = size.height().max(1.0);
     let scale = px as f32 / w.max(h);
-    let dw = (w * scale).max(1.0).round() as u32;
-    let dh = (h * scale).max(1.0).round() as u32;
     let mut pix = Pixmap::new(px, px)?;
-    let dx = (px as f32 - dw as f32) / 2.0;
-    let dy = (px as f32 - dh as f32) / 2.0;
+    let dx = ((px as f32 - w * scale) / 2.0).round();
+    let dy = ((px as f32 - h * scale) / 2.0).round();
     let ts = tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, dx, dy);
     resvg::render(&tree, ts, &mut pix.as_mut());
     Some(pix)
@@ -640,7 +638,10 @@ fn rgba_to_fitted_pixmap(w: u32, h: u32, data: &[u8], px: u32) -> Option<Pixmap>
     }
     let mut out = Pixmap::new(px, px)?;
     let k = px as f32 / w.max(h) as f32;
-    let (dx, dy) = ((px as f32 - w as f32 * k) / 2.0, (px as f32 - h as f32 * k) / 2.0);
+    let (dx, dy) = (
+        ((px as f32 - w as f32 * k) / 2.0).round(),
+        ((px as f32 - h as f32 * k) / 2.0).round(),
+    );
     out.draw_pixmap(
         0,
         0,
@@ -682,7 +683,10 @@ fn pixmaps_to_pixmap(list: &[(i32, i32, Vec<u8>)], px: u32) -> Option<Pixmap> {
     }
     let mut out = Pixmap::new(px, px)?;
     let k = px as f32 / w.max(h) as f32;
-    let (dx, dy) = ((px as f32 - w as f32 * k) / 2.0, (px as f32 - h as f32 * k) / 2.0);
+    let (dx, dy) = (
+        ((px as f32 - w as f32 * k) / 2.0).round(),
+        ((px as f32 - h as f32 * k) / 2.0).round(),
+    );
     out.draw_pixmap(
         0,
         0,
