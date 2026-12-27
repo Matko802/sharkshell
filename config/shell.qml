@@ -159,52 +159,6 @@ ShellRoot {
     model: Quickshell.screens
     delegate: Component {
       PanelWindow {
-        id: barWindow
-        required property var modelData
-        screen: modelData
-        anchors.top: true
-        anchors.left: true
-        anchors.right: true
-        implicitHeight: menuBox.shown ? modelData.height : Theme.barHeight
-        color: "transparent"
-        exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "quickshell"
-        WlrLayershell.layer: WlrLayer.Top
-        WlrLayershell.keyboardFocus: Daemon.clockOpen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
-        visible: menuBox.shown
-        mask: Region { item: menuBox.shown ? inputMenu : null }
-        BackgroundEffect.blurRegion: Region {
-          item: Daemon.transparent && menuBox.shown ? menuBox.blurItem : null
-          radius: menuBox.blurItem ? menuBox.blurItem.radius : 0
-        }
-        Item {
-          id: inputMenu
-          anchors.top: parent.top
-          anchors.topMargin: Theme.barHeight
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.bottom: parent.bottom
-        }
-        Item {
-          anchors.top: parent.top
-          anchors.topMargin: Theme.barHeight
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.bottom: parent.bottom
-          clip: true
-          MenuBox {
-            id: menuBox
-            targetScreen: modelData
-          }
-        }
-      }
-    }
-  }
-
-  Variants {
-    model: Quickshell.screens
-    delegate: Component {
-      PanelWindow {
         id: qsWindow
         required property var modelData
         screen: modelData
