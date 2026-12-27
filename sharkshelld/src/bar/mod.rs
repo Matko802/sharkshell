@@ -58,6 +58,7 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1:
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
+use clock_menu::{draw_clock_menu, ClockHit, ClockHub, ClockLayout, ClockOutcome};
 use draw::{
     draw_bar, draw_tray_menu, draw_visualizer_region, tray_menu_card_size, BarData, HitKind,
     Layout, TrayEntry, TrayMenuData, TrayMenuLayout,
@@ -222,6 +223,168 @@ struct SettingsSurface {
     pointer: (f32, f32),
     hover: Option<SettingsHit>,
     blur_rect: Option<(i32, i32, i32, i32)>,
+}
+
+const CLOCK_CARD_CURVE: [f32; 6] = [0.38, 1.21, 0.22, 1.0, 1.0, 1.0];
+
+#[derive(Clone, Copy)]
+struct ClockCardAnim {
+    from: f32,
+    to: f32,
+    start: Instant,
+    duration: Duration,
+}
+
+impl ClockCardAnim {
+    fn new(from: f32, to: f32, start: Instant, duration: Duration) -> Self {
+        ClockCardAnim {
+            from,
+            to,
+            start,
+            duration,
+        }
+    }
+
+    fn eval(&self, now: Instant) -> f32 {
+        if self.duration.is_zero() {
+            return self.to;
+        }
+        let elapsed = now.saturating_duration_since(self.start).as_secs_f32();
+        let progress = elapsed / self.duration.as_secs_f32();
+        if progress <= 0.0 {
+            return self.from;
+        }
+        if progress >= 1.0 {
+            return self.to;
+        }
+        let x1 = CLOCK_CARD_CURVE[0];
+        let y1 = CLOCK_CARD_CURVE[1];
+        let x2 = CLOCK_CARD_CURVE[2];
+        let y2 = CLOCK_CARD_CURVE[3];
+        let x3 = CLOCK_CARD_CURVE[4];
+        let y3 = CLOCK_CARD_CURVE[5];
+        let mut lo = 0.0_f32;
+        let mut hi = 1.0_f32;
+        for _ in 0..24 {
+            let t = (lo + hi) * 0.5;
+            let mt = 1.0 - t;
+            let x = 3.0 * mt * mt * t * x1 + 3.0 * mt * t * t * x2 + t * t * t * x3;
+            if x < progress {
+                lo = t;
+            } else {
+                hi = t;
+            }
+        }
+        let t = (lo + hi) * 0.5;
+        let mt = 1.0 - t;
+        let eased = 3.0 * mt * mt * t * y1 + 3.0 * mt * t * t * y2 + t * t * t * y3;
+        self.from + (self.to - self.from) * eased
+    }
+
+    fn active(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.start) < self.duration
+            && (self.to - self.from).abs() > 0.0001
+    }
+
+    fn finished(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.start) >= self.duration
+    }
+}
+
+struct ClockSurface {
+    output: wl_output::WlOutput,
+    layer: LayerSurface,
+    background: Option<ExtBackgroundEffectSurfaceV1>,
+    blur_applied: bool,
+    pool: SlotPool,
+    buffers: SurfaceBuffers,
+    buffer_dirty: [Option<(i32, i32, i32, i32)>; 2],
+    width: u32,
+    height: u32,
+    card_x: f32,
+    card_y: f32,
+    margin_x: i32,
+    scale: ScaleState,
+    configured: bool,
+    layout: ClockLayout,
+    card_cache: Option<Pixmap>,
+    cache_clean: bool,
+    pointer: (f32, f32),
+    hover: Option<ClockHit>,
+    blur_rect: Option<(i32, i32, i32, i32)>,
+    card_offset: f32,
+    card_anim: Option<ClockCardAnim>,
+    open_pending: bool,
+    closing: bool,
+}
+
+impl ClockSurface {
+    fn card_offset(&self, now: Instant) -> f32 {
+        self.card_anim
+            .as_ref()
+            .map(|anim| anim.eval(now))
+            .unwrap_or(self.card_offset)
+    }
+
+    fn has_card_anim(&self) -> bool {
+        self.card_anim.is_some()
+    }
+
+    fn fresh_open(&mut self) {
+        self.card_anim = None;
+        self.card_offset = 1.0;
+        self.open_pending = true;
+        self.closing = false;
+    }
+
+    fn begin_pending_open(&mut self, now: Instant) {
+        if self.open_pending {
+            self.start_open(now);
+        }
+    }
+
+    fn start_open(&mut self, now: Instant) {
+        let from = self.card_offset(now);
+        self.open_pending = false;
+        self.closing = false;
+        self.card_offset = from;
+        self.card_anim = Some(ClockCardAnim::new(
+            from,
+            0.0,
+            now,
+            Duration::from_millis(500),
+        ));
+    }
+
+    fn start_close(&mut self, now: Instant) {
+        if self.closing {
+            return;
+        }
+        let from = self.card_offset(now);
+        self.open_pending = false;
+        self.closing = true;
+        self.card_offset = from;
+        self.card_anim = Some(ClockCardAnim::new(
+            from,
+            1.0,
+            now,
+            Duration::from_millis(500),
+        ));
+    }
+
+    fn card_animating(&self, now: Instant) -> bool {
+        self.card_anim
+            .as_ref()
+            .map(|anim| anim.active(now))
+            .unwrap_or(false)
+    }
+
+    fn close_anim_finished(&self, now: Instant) -> bool {
+        self.card_anim
+            .as_ref()
+            .map(|anim| anim.finished(now))
+            .unwrap_or(true)
+    }
 }
 
 fn clear_shm_rect(canvas: &mut [u8], width: u32, height: u32, rect: (i32, i32, i32, i32)) {
@@ -486,6 +649,9 @@ struct App {
     settings_surface: Option<SettingsSurface>,
     settings_backdrop: Option<TrayMenuBackdrop>,
     settings_last_reload: Instant,
+    clock: ClockHub,
+    clock_surface: Option<ClockSurface>,
+    clock_backdrop: Option<TrayMenuBackdrop>,
     settings_info_gen: u64,
     settings_audio_gen: u64,
     settings_perf_gen: u64,
@@ -544,6 +710,9 @@ impl App {
             settings_surface: None,
             settings_backdrop: None,
             settings_last_reload: Instant::now(),
+            clock: ClockHub::new(),
+            clock_surface: None,
+            clock_backdrop: None,
             settings_info_gen: 0,
             settings_audio_gen: 0,
             settings_perf_gen: 0,
@@ -640,6 +809,9 @@ impl App {
         if self.settings_surface.is_some() {
             self.redraw_settings();
         }
+        if self.clock_surface.is_some() {
+            self.redraw_clock();
+        }
     }
 
     fn sync_tray_scale(&mut self) -> bool {
@@ -708,6 +880,7 @@ impl App {
         let Some(output) = self.pick_settings_output(screen) else {
             return;
         };
+        self.finish_close_clock_menu();
         let now = Instant::now();
         if let Some(surface) = self.settings_surface.as_ref() {
             if surface.output == output {
@@ -867,6 +1040,451 @@ impl App {
         } else if outcome.redraw {
             self.redraw_settings();
         }
+    }
+
+    fn clock_tab_visible(&self, tab: usize) -> bool {
+        self.state.ui.clock_open
+            && self
+                .clock_surface
+                .as_ref()
+                .map_or(false, |s| !s.closing)
+            && self.clock.state.tab == tab
+    }
+
+    fn clock_media_visible(&self) -> bool {
+        self.clock_tab_visible(2)
+    }
+
+    fn open_clock_menu(
+        &mut self,
+        qh: &QueueHandle<App>,
+        screen: Option<&str>,
+        tab: usize,
+    ) {
+        let Some(output) = self.pick_settings_output(screen) else {
+            return;
+        };
+        let tab = tab.min(2);
+        let now = Instant::now();
+        if let Some(surface) = self.clock_surface.as_ref() {
+            if surface.output == output {
+                self.clock.set_screen(screen.map(str::to_string));
+                if surface.closing {
+                    if let Some(surface) = self.clock_surface.as_mut() {
+                        surface.start_open(now);
+                    }
+                    self.apply_clock_outcome(ClockOutcome {
+                        redraw: true,
+                        ..Default::default()
+                    });
+                } else if self.clock.state.tab != tab {
+                    self.clock.state.set_tab(tab, now);
+                    self.apply_clock_outcome(ClockOutcome {
+                        redraw: true,
+                        ..Default::default()
+                    });
+                }
+                return;
+            }
+        }
+        self.finish_close_clock_menu();
+        self.finish_close_settings_menu();
+        self.close_tray_menu();
+        let info = self.output_state.info(&output);
+        let scale_factor = info.as_ref().map(|i| i.scale_factor).unwrap_or(1).max(1);
+        let screen_w = info
+            .as_ref()
+            .and_then(|i| i.logical_size)
+            .map(|(w, _)| w.max(1) as f32)
+            .unwrap_or(1280.0);
+        let margin_x = ((screen_w - CARD_WIDTH) / 2.0).round().max(0.0) as i32;
+        let backdrop_surface = self.compositor_state.create_surface(qh);
+        let backdrop_viewport = self
+            .viewporter
+            .as_ref()
+            .map(|viewporter| viewporter.get_viewport(&backdrop_surface, qh, ()));
+        backdrop_surface.set_buffer_scale(1);
+        let backdrop_layer = self.layer_shell.create_layer_surface(
+            qh,
+            backdrop_surface,
+            Layer::Overlay,
+            Some("sharkshell-clock-backdrop"),
+            Some(&output),
+        );
+        backdrop_layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        backdrop_layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        backdrop_layer.set_exclusive_zone(-1);
+        backdrop_layer.set_size(0, 0);
+        backdrop_layer.commit();
+        let Ok(backdrop_pool) = SlotPool::new(64, &self.shm) else {
+            return;
+        };
+        self.clock_backdrop = Some(TrayMenuBackdrop {
+            output: output.clone(),
+            layer: backdrop_layer,
+            pool: backdrop_pool,
+            buffers: SurfaceBuffers::new(),
+            viewport: backdrop_viewport,
+            width: 0,
+            height: 0,
+            configured: false,
+        });
+        let surface = self.compositor_state.create_surface(qh);
+        let scale = self.create_scale_state(&surface, qh, scale_factor);
+        let background = self.background_effect.get_background_effect(&surface, qh).ok();
+        let layer = self.layer_shell.create_layer_surface(
+            qh,
+            surface,
+            Layer::Overlay,
+            Some("sharkshell-clock-menu"),
+            Some(&output),
+        );
+        layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        layer.set_exclusive_zone(-1);
+        layer.set_size(
+            CARD_WIDTH.round() as u32,
+            CARD_SURFACE_HEIGHT.round() as u32,
+        );
+        layer.set_margin(BAR_HEIGHT as i32, 0, 0, margin_x);
+        layer.commit();
+        let Ok(pool) = SlotPool::new(256, &self.shm) else {
+            return;
+        };
+        self.clock_surface = Some(ClockSurface {
+            output,
+            layer,
+            background,
+            blur_applied: false,
+            pool,
+            buffers: SurfaceBuffers::new(),
+            buffer_dirty: [None, None],
+            width: 0,
+            height: 0,
+            card_x: 0.0,
+            card_y: 0.0,
+            margin_x,
+            scale,
+            configured: false,
+            layout: ClockLayout::default(),
+            card_cache: None,
+            cache_clean: false,
+            pointer: (-1.0, -1.0),
+            hover: None,
+            blur_rect: None,
+            card_offset: 1.0,
+            card_anim: None,
+            open_pending: true,
+            closing: false,
+        });
+        self.clock.set_screen(screen.map(str::to_string));
+        let outcome = self.clock.prepare(tab, now);
+        if let Some(surface) = self.clock_surface.as_mut() {
+            surface.fresh_open();
+        }
+        self.apply_clock_outcome(outcome);
+    }
+
+    fn finish_close_clock_menu(&mut self) {
+        self.clock_surface = None;
+        self.clock_backdrop = None;
+        self.clock.reset_closed();
+        self.clock.reset_vis();
+        self.clock.set_screen(None);
+        self.update_vis_wanted();
+    }
+
+    fn close_clock_menu(&mut self, notify: bool) {
+        if self.clock_surface.is_none() {
+            self.clock_backdrop = None;
+            return;
+        }
+        if self
+            .clock_surface
+            .as_ref()
+            .map_or(false, |s| s.closing)
+        {
+            return;
+        }
+        let now = Instant::now();
+        if let Some(surface) = self.clock_surface.as_mut() {
+            surface.start_close(now);
+        }
+        if notify {
+            send_daemon(serde_json::json!({"op": "ui.clock.close"}));
+        }
+        self.redraw_clock();
+        self.update_vis_wanted();
+    }
+
+    fn apply_clock_outcome(&mut self, outcome: ClockOutcome) {
+        if outcome.close {
+            self.close_clock_menu(outcome.close_notify);
+        } else if outcome.redraw {
+            self.redraw_clock();
+        }
+        self.update_vis_wanted();
+    }
+
+    fn sync_clock_menu(&mut self, qh: &QueueHandle<App>) {
+        let tab = self.state.ui.clock_tab.clamp(0, 2) as usize;
+        let screen = self.state.ui.clock_screen.clone();
+        if self.state.ui.clock_open {
+            let desired = self.pick_settings_output(screen.as_deref());
+            let same_output = match (&self.clock_surface, desired.as_ref()) {
+                (Some(surface), Some(output)) => &surface.output == output,
+                _ => false,
+            };
+            if same_output {
+                let now = Instant::now();
+                let mut redraw = false;
+                if let Some(surface) = self.clock_surface.as_mut() {
+                    if surface.closing {
+                        surface.start_open(now);
+                        redraw = true;
+                    }
+                }
+                if self.clock.state.tab != tab {
+                    self.clock.state.set_tab(tab, now);
+                    redraw = true;
+                }
+                if redraw {
+                    self.apply_clock_outcome(ClockOutcome {
+                        redraw: true,
+                        ..Default::default()
+                    });
+                }
+            } else {
+                self.open_clock_menu(qh, screen.as_deref(), tab);
+            }
+        } else if self.clock_surface.is_some() || self.clock_backdrop.is_some() {
+            self.close_clock_menu(false);
+        }
+    }
+
+    fn update_clock_blur(&mut self, rect: Option<(i32, i32, i32, i32)>) {
+        let supported = self
+            .background_effect
+            .capabilities()
+            .map(|caps| caps.contains(BackgroundEffectCapability::Blur))
+            .unwrap_or(false);
+        let Some(surface) = self.clock_surface.as_ref() else {
+            return;
+        };
+        let want = supported && rect.is_some();
+        if surface.blur_applied == want && surface.blur_rect == rect {
+            return;
+        }
+        let Some(background) = surface.background.clone() else {
+            return;
+        };
+        if want {
+            let (x, y, w, h) = rect.unwrap();
+            if w > 0 && h > 0 {
+                if let Ok(region) = Region::new(&self.compositor_state) {
+                    region.add(x, y, w, h);
+                    background.set_blur_region(Some(region.wl_region()));
+                }
+            } else {
+                background.set_blur_region(None);
+            }
+        } else {
+            background.set_blur_region(None);
+        }
+        if let Some(surface) = self.clock_surface.as_mut() {
+            surface.blur_applied = want;
+            surface.blur_rect = if want { rect } else { None };
+        }
+    }
+
+    fn redraw_clock(&mut self) -> bool {
+        self.redraw_clock_inner(false)
+    }
+
+    fn redraw_clock_animation(&mut self) -> bool {
+        self.redraw_clock_inner(true)
+    }
+
+    fn redraw_clock_inner(&mut self, allow_cache: bool) -> bool {
+        let now = Instant::now();
+        let Some((surface_w, scale, full_w, full_h)) = self.clock_surface.as_ref().and_then(|s| {
+            if !s.configured || s.width == 0 || s.height == 0 {
+                None
+            } else {
+                let scale = s.scale.render_scale();
+                let full_w = (s.width as f32 * scale).round().max(1.0) as u32;
+                let full_h = (s.height as f32 * scale).round().max(1.0) as u32;
+                Some((s.width as f32, scale, full_w, full_h))
+            }
+        }) else {
+            return false;
+        };
+        let index = {
+            let Some(surface) = self.clock_surface.as_mut() else {
+                return false;
+            };
+            match surface.buffers.acquire(&mut surface.pool, full_w, full_h) {
+                Some(index) => index,
+                None => return false,
+            }
+        };
+        if let Some(surface) = self.clock_surface.as_mut() {
+            surface.begin_pending_open(now);
+        }
+        let content_active = self.clock.animating(now);
+        let reuse_cache = allow_cache
+            && self.clock_surface.as_ref().map_or(false, |s| {
+                s.has_card_anim()
+                    && !content_active
+                    && s.card_cache.is_some()
+                    && s.cache_clean
+            });
+        let rendered = if reuse_cache {
+            None
+        } else {
+            let reuse = self
+                .clock_surface
+                .as_mut()
+                .and_then(|s| s.card_cache.take());
+            Some(draw_clock_menu(
+                &self.state,
+                &mut self.clock,
+                &self.fonts,
+                &mut self.icons,
+                CARD_WIDTH,
+                CARD_HEIGHT,
+                scale,
+                now,
+                reuse,
+            ))
+        };
+        let offset = self
+            .clock_surface
+            .as_ref()
+            .map(|s| s.card_offset(now))
+            .unwrap_or(0.0);
+        let card_x = ((surface_w - CARD_WIDTH) / 2.0).round().max(0.0);
+        let card_y = 10.0 - (CARD_HEIGHT + 22.0) * offset;
+        let opacity = if self.state.theme.transparent {
+            1.0
+        } else {
+            (1.0 - offset).clamp(0.0, 1.0)
+        };
+        let blur_rect = if self.state.theme.transparent && !self.state.locked {
+            Some((
+                (card_x + 1.0).round() as i32,
+                (card_y + 1.0).round() as i32,
+                (CARD_WIDTH - 2.0).round() as i32,
+                (CARD_HEIGHT - 2.0).round() as i32,
+            ))
+        } else {
+            None
+        };
+        self.update_clock_blur(blur_rect);
+        let Some(surface) = self.clock_surface.as_mut() else {
+            return false;
+        };
+        if let Some((card_pix, layout)) = rendered {
+            surface.layout = layout;
+            surface.card_cache = Some(card_pix);
+            surface.cache_clean = !content_active;
+        }
+        let old_rect = surface.buffer_dirty[index];
+        let card_px_x = (card_x * scale).round() as i32;
+        let card_px_y = (card_y * scale).round() as i32;
+        let patch = {
+            let ClockSurface {
+                buffers,
+                pool,
+                card_cache,
+                ..
+            } = surface;
+            let Some(canvas) = buffers.canvas(index, pool) else {
+                return false;
+            };
+            if let Some(rect) = old_rect {
+                clear_shm_rect(canvas, full_w, full_h, rect);
+            }
+            let Some(card_pix) = card_cache.as_ref() else {
+                return false;
+            };
+            blit_card_to_shm(
+                canvas,
+                full_w,
+                full_h,
+                card_pix,
+                card_px_x,
+                card_px_y,
+                opacity,
+            )
+        };
+        let damage = if old_rect.is_none() {
+            Some((0, 0, full_w as i32, full_h as i32))
+        } else {
+            match (old_rect, patch) {
+                (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            }
+        };
+        let wl = surface.layer.wl_surface();
+        if let Some(viewport) = &surface.scale.viewport {
+            viewport.set_destination(surface.width.max(1) as i32, surface.height.max(1) as i32);
+            wl.set_buffer_scale(1);
+        } else {
+            wl.set_buffer_scale(surface.scale.scale_factor.max(1));
+        }
+        wl.set_input_region(None);
+        if let Some((x0, y0, x1, y1)) = damage {
+            if x1 > x0 && y1 > y0 {
+                wl.damage_buffer(x0, y0, x1 - x0, y1 - y0);
+            }
+        }
+        if !surface.buffers.attach(index, &wl) {
+            return false;
+        }
+        surface.layer.commit();
+        surface.buffer_dirty[index] = patch;
+        surface.card_x = card_x;
+        surface.card_y = card_y;
+        true
+    }
+
+    fn redraw_clock_backdrop(&mut self) {
+        let Some(backdrop) = self.clock_backdrop.as_mut() else {
+            return;
+        };
+        if !backdrop.configured {
+            return;
+        }
+        let width = backdrop.width.max(1);
+        let height = backdrop.height.max(1);
+        let (px_w, px_h) = if backdrop.viewport.is_some() {
+            (1, 1)
+        } else {
+            (width, height)
+        };
+        let Some(index) = backdrop.buffers.acquire(&mut backdrop.pool, px_w, px_h) else {
+            return;
+        };
+        {
+            let TrayMenuBackdrop { buffers, pool, .. } = backdrop;
+            let Some(canvas) = buffers.canvas(index, pool) else {
+                return;
+            };
+            canvas.fill(0);
+        }
+        let wl = backdrop.layer.wl_surface();
+        if let Some(viewport) = &backdrop.viewport {
+            viewport.set_destination(width as i32, height as i32);
+        }
+        wl.set_buffer_scale(1);
+        wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
+        if !backdrop.buffers.attach(index, &wl) {
+            return;
+        }
+        backdrop.layer.commit();
     }
 
     fn next_audio_gen(&mut self) -> u64 {
@@ -1554,14 +2172,14 @@ impl App {
     }
 
     fn update_vis_wanted(&mut self) -> bool {
-        let media_menu_open = self.state.ui.clock_open && self.state.ui.clock_tab == 2;
-        let bar_visible = self.state.ui.bar_shown;
-        let wanted = self.vis.settings.topbar
-            && self.vis.visualizer_available
+        let media_menu_open = self.clock_media_visible();
+        let topbar_wanted = self.vis.settings.topbar
+            && self.state.ui.bar_shown
+            && !media_menu_open;
+        let wanted = self.vis.visualizer_available
             && self.audio.has_streams
             && !self.state.locked
-            && !media_menu_open
-            && bar_visible;
+            && (topbar_wanted || media_menu_open);
         if wanted != self.vis.wanted {
             self.vis.wanted = wanted;
             if !wanted {
@@ -1570,6 +2188,10 @@ impl App {
                 self.vis.has_audio = false;
                 self.vis.last_sound = None;
                 self.stop_vis_process();
+                self.clock.reset_vis();
+                if self.clock_surface.is_some() {
+                    self.redraw_clock();
+                }
             }
             return true;
         }
@@ -1593,6 +2215,10 @@ impl App {
         self.vis.last_restart = Some(Instant::now());
         self.stop_vis_process();
         self.vis.restart_deadline = Some(Instant::now() + Duration::from_millis(200));
+        self.clock.reset_vis();
+        if self.clock_surface.is_some() {
+            self.redraw_clock();
+        }
     }
 
     fn spawn_vis_process(&mut self) {
@@ -1660,6 +2286,10 @@ impl App {
         self.vis.child = None;
         self.vis.hide_deadline = None;
         self.vis.clear_visual();
+        self.clock.reset_vis();
+        if self.clock_surface.is_some() {
+            self.redraw_clock();
+        }
         self.redraw_all();
     }
 
@@ -1695,6 +2325,10 @@ impl App {
             }
         }
         self.vis.last_display = Some(now);
+        let mut clock_changed = false;
+        if self.clock_media_visible() && self.clock.push_vis_frame(&self.state, &arr) {
+            clock_changed = true;
+        }
         if self.vis.settings.mode == VisMode::Wave {
             let stabilized = self
                 .vis
@@ -1713,6 +2347,9 @@ impl App {
             self.redraw_vis_surfaces();
         } else {
             self.redraw_all();
+        }
+        if clock_changed {
+            self.redraw_clock();
         }
     }
 
@@ -1736,6 +2373,7 @@ impl App {
                         self.update_vis_wanted();
                         if self.state.locked {
                             self.close_settings_menu(false);
+                            self.close_clock_menu(false);
                         }
                     }
                     self.update_vis_wanted();
@@ -1746,6 +2384,17 @@ impl App {
                     if self.menu.is_some() {
                         self.redraw_menu_and_refresh();
                     }
+                }
+                let mut clock_needs_redraw = state_changed || is_theme;
+                if kind == "bar_ui" {
+                    self.sync_clock_menu(qh);
+                }
+                if kind == "stats" {
+                    let visible = self.clock_tab_visible(1);
+                    clock_needs_redraw = self.clock.on_stats(&self.state, visible);
+                }
+                if self.clock_surface.is_some() && clock_needs_redraw {
+                    self.redraw_clock();
                 }
                 if kind == "settings" {
                     let open = value.get("open").and_then(Value::as_bool).unwrap_or(false);
@@ -1836,6 +2485,7 @@ impl App {
         };
         let mut settings_delay: Option<Duration> = None;
         let mut settings_animating = false;
+        let mut clock_animating = false;
         if self.settings_surface.is_some() {
             if self.settings.state.advance_tab_repeat(now) {
                 match self.settings.state.tab {
@@ -1904,6 +2554,53 @@ impl App {
                 settings_delay = Some(delay);
             }
         }
+        if self.clock_surface.is_some() {
+            let closing = self.clock_surface.as_ref().map_or(false, |s| s.closing);
+            if closing {
+                let done = self
+                    .clock_surface
+                    .as_ref()
+                    .map_or(true, |s| s.close_anim_finished(now));
+                if done {
+                    self.finish_close_clock_menu();
+                } else {
+                    self.redraw_clock_animation();
+                    clock_animating = self.clock_surface.is_some();
+                }
+            } else {
+                let outcome = self.clock.tick(&self.state, now);
+                if outcome.close {
+                    self.close_clock_menu(outcome.close_notify);
+                    clock_animating = self.clock_surface.is_some();
+                } else {
+                    let active = self
+                        .clock_surface
+                        .as_ref()
+                        .map_or(false, |s| s.card_animating(now))
+                        || self.clock.animating(now);
+                    let mut skipped = false;
+                    let mut drew = false;
+                    if active || self.clock.state.anim_active_last {
+                        if !self.redraw_clock_animation() && self.clock_surface.is_some() {
+                            skipped = true;
+                        }
+                        drew = true;
+                    }
+                    let still = self
+                        .clock_surface
+                        .as_ref()
+                        .map_or(false, |s| s.card_animating(now))
+                        || self.clock.animating(now);
+                    self.clock.state.anim_active_last = still || skipped;
+                    if !drew && outcome.redraw {
+                        self.redraw_clock();
+                    }
+                    if active || still || skipped || outcome.redraw {
+                        clock_animating = self.clock_surface.is_some();
+                    }
+                }
+            }
+        }
         if now.duration_since(self.last_settings_check) >= Duration::from_secs(1) {
             self.last_settings_check = now;
             let old_mode = self.vis.settings.mode;
@@ -1947,6 +2644,10 @@ impl App {
                 self.vis.last_sound = None;
                 self.vis.has_audio = false;
                 self.vis.clear_visual();
+                self.clock.reset_vis();
+                if self.clock_surface.is_some() {
+                    self.redraw_clock();
+                }
                 dirty = true;
             }
         }
@@ -1958,6 +2659,10 @@ impl App {
                     self.vis.hide_deadline = None;
                     self.vis.has_audio = false;
                     self.vis.clear_visual();
+                    self.clock.reset_vis();
+                    if self.clock_surface.is_some() {
+                        self.redraw_clock();
+                    }
                     self.last_idle_check = now;
                     dirty = true;
                 }
@@ -1982,6 +2687,10 @@ impl App {
                         self.vis.child = None;
                         self.vis.hide_deadline = None;
                         self.vis.clear_visual();
+                        self.clock.reset_vis();
+                        if self.clock_surface.is_some() {
+                            self.redraw_clock();
+                        }
                         dirty = true;
                     }
                 }
@@ -2065,6 +2774,9 @@ impl App {
             delay = delay.min(settings_delay);
         }
         if settings_animating {
+            delay = delay.min(frame_delay());
+        }
+        if clock_animating {
             delay = delay.min(frame_delay());
         }
         if pending_redraw {
@@ -2581,6 +3293,161 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn handle_clock_backdrop_pointer(&mut self, conn: &Connection, event: &PointerEvent) {
+        match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                let force = matches!(event.kind, PointerEventKind::Enter { .. });
+                self.set_cursor_icon(conn, CursorIcon::Default, force);
+            }
+            PointerEventKind::Press { button, .. } => {
+                if button == 272 {
+                    self.close_clock_menu(true);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_clock_pointer(&mut self, conn: &Connection, event: &PointerEvent) {
+        let x = event.position.0 as f32;
+        let y = event.position.1 as f32;
+        let (card_y, layout, closing) = match self.clock_surface.as_ref() {
+            Some(surface) => (
+                surface.card_y,
+                surface.layout.clone(),
+                surface.closing,
+            ),
+            None => return,
+        };
+        let inside = x >= 0.0 && x < CARD_WIDTH && y >= card_y && y < card_y + CARD_HEIGHT;
+        let cx = x;
+        let cy = y - card_y;
+        let now = Instant::now();
+        match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                let force = matches!(event.kind, PointerEventKind::Enter { .. });
+                if closing {
+                    return;
+                }
+                let outcome = self.clock.handle_pointer_move(
+                    &self.state,
+                    cx,
+                    cy,
+                    inside,
+                    &layout,
+                    now,
+                );
+                if let Some(surface) = self.clock_surface.as_mut() {
+                    surface.pointer = (x, y);
+                    surface.hover = self.clock.state.hover.clone();
+                }
+                self.apply_clock_outcome(outcome);
+                let active =
+                    self.clock.state.hover.is_some() || self.clock.state.scrubbing;
+                let cursor = if active {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                };
+                self.set_cursor_icon(conn, cursor, force);
+            }
+            PointerEventKind::Leave { .. } => {
+                if closing {
+                    return;
+                }
+                let outcome = self.clock.handle_pointer_leave(now);
+                if let Some(surface) = self.clock_surface.as_mut() {
+                    surface.hover = None;
+                    surface.pointer = (-1.0, -1.0);
+                }
+                self.apply_clock_outcome(outcome);
+                self.set_cursor_icon(conn, CursorIcon::Default, true);
+            }
+            PointerEventKind::Press { button, .. } => {
+                if closing {
+                    return;
+                }
+                if let Some(surface) = self.clock_surface.as_mut() {
+                    surface.pointer = (x, y);
+                }
+                let outcome = self.clock.handle_pointer_press(
+                    &self.state,
+                    cx,
+                    cy,
+                    inside,
+                    button,
+                    &layout,
+                    now,
+                );
+                self.apply_clock_outcome(outcome);
+                if self.clock.state.scrubbing {
+                    self.set_cursor_icon(conn, CursorIcon::Pointer, false);
+                }
+            }
+            PointerEventKind::Release { .. } => {
+                if closing {
+                    return;
+                }
+                let outcome = self.clock.handle_pointer_release(
+                    &self.state,
+                    cx,
+                    cy,
+                    inside,
+                    &layout,
+                    now,
+                );
+                self.apply_clock_outcome(outcome);
+                let cursor = if self.clock.state.hover.is_some()
+                    || self.clock.state.scrubbing
+                {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                };
+                self.set_cursor_icon(conn, cursor, false);
+            }
+            PointerEventKind::Axis { vertical, .. } => {
+                if vertical.is_none() || !inside || closing {
+                    return;
+                }
+                let notches = if vertical.value120 != 0 {
+                    vertical.value120 as f32 / 120.0
+                } else if vertical.discrete != 0 {
+                    vertical.discrete as f32
+                } else if vertical.absolute != 0.0 {
+                    vertical.absolute as f32 / 10.0
+                } else {
+                    0.0
+                };
+                if notches == 0.0 {
+                    return;
+                }
+                let outcome = self
+                    .clock
+                    .handle_wheel(cx, cy, notches, &layout, now);
+                self.apply_clock_outcome(outcome);
+            }
+        }
+    }
+
+    fn handle_clock_key(&mut self, event: &KeyEvent) {
+        let closing = self
+            .clock_surface
+            .as_ref()
+            .map_or(false, |s| s.closing);
+        if closing {
+            return;
+        }
+        let now = Instant::now();
+        let outcome = self.clock.handle_key(
+            event.keysym,
+            event.utf8.as_deref(),
+            self.modifiers,
+            now,
+        );
+        self.apply_clock_outcome(outcome);
     }
 
     fn settings_hit_key(hit: &SettingsHit) -> Option<String> {
@@ -3108,6 +3975,37 @@ impl OutputHandler for App {
                     }
                 }
             }
+            if self.clock_surface.as_ref().map_or(false, |s| s.output == output) {
+                let logical_w = info.logical_size.map(|(w, _)| w as u32).unwrap_or(1280);
+                let margin = ((logical_w as f32 - CARD_WIDTH) / 2.0)
+                    .round()
+                    .max(0.0) as i32;
+                if let Some(surface) = self.clock_surface.as_mut() {
+                    if surface.scale.set_output_scale(info.scale_factor) {
+                        changed = true;
+                    }
+                    if surface.margin_x != margin {
+                        surface.margin_x = margin;
+                        surface.layer.set_margin(BAR_HEIGHT as i32, 0, 0, margin);
+                        surface.layer.commit();
+                    }
+                }
+            }
+            if self.clock_backdrop.as_ref().map_or(false, |b| b.output == output) {
+                if let Some(backdrop) = self.clock_backdrop.as_mut() {
+                    if backdrop.configured {
+                        let logical_w = info.logical_size.map(|(w, _)| w as u32).unwrap_or(1280);
+                        let logical_h = info.logical_size.map(|(_, h)| h as u32).unwrap_or(720);
+                        if backdrop.width != logical_w.max(1)
+                            || backdrop.height != logical_h.max(1)
+                        {
+                            backdrop.width = logical_w.max(1);
+                            backdrop.height = logical_h.max(1);
+                            changed = true;
+                        }
+                    }
+                }
+            }
             if self.menu_backdrop.as_ref().map_or(false, |b| b.output == output) {
                 if let Some(backdrop) = self.menu_backdrop.as_mut() {
                     if backdrop.configured {
@@ -3126,12 +4024,16 @@ impl OutputHandler for App {
             if changed {
                 self.redraw_backdrop();
                 self.redraw_settings_backdrop();
+                self.redraw_clock_backdrop();
                 self.redraw_all();
                 if self.menu.is_some() {
                     self.redraw_menu_and_refresh();
                 }
                 if self.settings_surface.is_some() {
                     self.redraw_settings();
+                }
+                if self.clock_surface.is_some() {
+                    self.redraw_clock();
                 }
             }
         }
@@ -3143,6 +4045,17 @@ impl OutputHandler for App {
         _qh: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
+        if self
+            .clock_surface
+            .as_ref()
+            .map_or(false, |s| s.output == output)
+            || self
+                .clock_backdrop
+                .as_ref()
+                .map_or(false, |b| b.output == output)
+        {
+            self.finish_close_clock_menu();
+        }
         if self
             .settings_surface
             .as_ref()
@@ -3171,6 +4084,18 @@ impl OutputHandler for App {
 
 impl LayerShellHandler for App {
     fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
+        if self
+            .clock_surface
+            .as_ref()
+            .map_or(false, |s| s.layer.wl_surface() == layer.wl_surface())
+            || self
+                .clock_backdrop
+                .as_ref()
+                .map_or(false, |b| b.layer.wl_surface() == layer.wl_surface())
+        {
+            self.finish_close_clock_menu();
+            return;
+        }
         if self
             .settings_surface
             .as_ref()
@@ -3210,6 +4135,72 @@ impl LayerShellHandler for App {
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
+        if self
+            .clock_backdrop
+            .as_ref()
+            .map_or(false, |b| b.layer.wl_surface() == layer.wl_surface())
+        {
+            let info = self
+                .clock_backdrop
+                .as_ref()
+                .and_then(|b| self.output_state.info(&b.output));
+            let logical = info.as_ref().and_then(|i| i.logical_size);
+            let default_w = logical.map(|(w, _)| w as u32).unwrap_or(1280);
+            let default_h = logical.map(|(_, h)| h as u32).unwrap_or(720);
+            let new_w = if configure.new_size.0 > 0 {
+                configure.new_size.0
+            } else {
+                default_w
+            };
+            let new_h = if configure.new_size.1 > 0 {
+                configure.new_size.1
+            } else {
+                default_h
+            };
+            if let Some(backdrop) = self.clock_backdrop.as_mut() {
+                backdrop.width = new_w.max(1);
+                backdrop.height = new_h.max(1);
+                backdrop.configured = true;
+            }
+            self.redraw_clock_backdrop();
+            return;
+        }
+        if self
+            .clock_surface
+            .as_ref()
+            .map_or(false, |s| s.layer.wl_surface() == layer.wl_surface())
+        {
+            let info = self
+                .clock_surface
+                .as_ref()
+                .and_then(|s| self.output_state.info(&s.output));
+            let output_scale = info
+                .as_ref()
+                .map(|i| i.scale_factor)
+                .unwrap_or(1)
+                .max(1);
+            let default_w = CARD_WIDTH.round().max(1.0) as u32;
+            let default_h = CARD_SURFACE_HEIGHT.round().max(1.0) as u32;
+            let new_w = if configure.new_size.0 > 0 {
+                configure.new_size.0
+            } else {
+                default_w
+            };
+            let new_h = if configure.new_size.1 > 0 {
+                configure.new_size.1
+            } else {
+                default_h
+            };
+            if let Some(surface) = self.clock_surface.as_mut() {
+                surface.scale.set_output_scale(output_scale);
+                surface.width = new_w.max(1);
+                surface.height = new_h.max(1);
+                surface.configured = true;
+            }
+            self.update_vis_wanted();
+            self.redraw_clock();
+            return;
+        }
         if self
             .settings_backdrop
             .as_ref()
@@ -3442,6 +4433,22 @@ impl PointerHandler for App {
         events: &[PointerEvent],
     ) {
         for event in events {
+            let is_clock_backdrop = self
+                .clock_backdrop
+                .as_ref()
+                .map_or(false, |b| b.layer.wl_surface() == &event.surface);
+            if is_clock_backdrop {
+                self.handle_clock_backdrop_pointer(conn, event);
+                continue;
+            }
+            let is_clock_surface = self
+                .clock_surface
+                .as_ref()
+                .map_or(false, |s| s.layer.wl_surface() == &event.surface);
+            if is_clock_surface {
+                self.handle_clock_pointer(conn, event);
+                continue;
+            }
             let is_settings_backdrop = self
                 .settings_backdrop
                 .as_ref()
@@ -3584,6 +4591,10 @@ impl KeyboardHandler for App {
         _serial: u32,
         event: KeyEvent,
     ) {
+        if self.clock_surface.is_some() {
+            self.handle_clock_key(&event);
+            return;
+        }
         if self.settings_surface.is_some() {
             self.handle_settings_key(&event);
             return;
@@ -3611,6 +4622,11 @@ impl KeyboardHandler for App {
         _serial: u32,
         event: KeyEvent,
     ) {
+        if self.clock_surface.is_some()
+            && (event.keysym == Keysym::Tab || event.keysym == Keysym::ISO_Left_Tab)
+        {
+            self.clock.release_key(Instant::now());
+        }
         if self.settings_surface.is_some() {
             self.release_settings_key(&event);
         }
@@ -3643,6 +4659,9 @@ impl BackgroundEffectHandler for App {
 
     fn update_capabilities(&mut self) {
         self.redraw_all();
+        if self.clock_surface.is_some() {
+            self.redraw_clock();
+        }
     }
 }
 
