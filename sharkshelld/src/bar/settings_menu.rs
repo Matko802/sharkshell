@@ -2545,12 +2545,6 @@ impl SettingsHub {
 
 enum PageItem {
     Gap(f32),
-    GroupBegin,
-    GroupEnd,
-    Divider {
-        left: f32,
-        right: f32,
-    },
     Section(&'static str),
     Action {
         icon: &'static str,
@@ -2648,8 +2642,6 @@ impl PageItem {
     fn height(&self, scale: f32) -> f32 {
         let h = match self {
             PageItem::Gap(h) => *h,
-            PageItem::GroupBegin | PageItem::GroupEnd => 0.0,
-            PageItem::Divider { .. } => 1.0,
             PageItem::Section(_) => 14.0,
             PageItem::Action { .. } | PageItem::Switch { .. } => 58.0,
             PageItem::Value { .. } => 56.0,
@@ -2666,11 +2658,24 @@ impl PageItem {
             PageItem::AboutHeader => 124.0,
         };
         match self {
-            PageItem::Gap(_) | PageItem::Divider { .. } | PageItem::GroupBegin | PageItem::GroupEnd => {
-                snap(h, scale)
-            }
+            PageItem::Gap(_) => snap(h, scale),
             _ => even(h, scale),
         }
+    }
+
+    fn is_card(&self) -> bool {
+        matches!(
+            self,
+            PageItem::Action { .. }
+                | PageItem::Value { .. }
+                | PageItem::Switch { .. }
+                | PageItem::Change { .. }
+                | PageItem::Choice { .. }
+                | PageItem::Slider { .. }
+                | PageItem::Profile { .. }
+                | PageItem::AvatarFile { .. }
+                | PageItem::Info { .. }
+        )
     }
 
     fn action(&self) -> Option<Action> {
@@ -2742,7 +2747,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                 action: Action::Wallpaper,
                 active: None,
             });
-            items.push(PageItem::Divider { left: 62.0, right: 14.0 });
+            items.push(PageItem::Gap(4.0));
             items.push(PageItem::Value {
                 icon: "apps",
                 label: "Icon theme",
@@ -2773,7 +2778,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                 }
                 items.push(PageItem::Gap(10.0));
             }
-            items.push(PageItem::Divider { left: 62.0, right: 14.0 });
+            items.push(PageItem::Gap(4.0));
             items.push(PageItem::Value {
                 icon: "player-pause",
                 label: "Pause wallpaper",
@@ -2781,7 +2786,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                 action: Action::CyclePauseWallpaper,
                 active: None,
             });
-            items.push(PageItem::Divider { left: 62.0, right: 14.0 });
+            items.push(PageItem::Gap(4.0));
             items.push(PageItem::Switch {
                 icon: if data.dark_mode { "dark-mode" } else { "light-mode" },
                 label: "Dark mode",
@@ -2794,7 +2799,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                 action: Action::ToggleDarkMode,
                 active: None,
             });
-            items.push(PageItem::Divider { left: 62.0, right: 14.0 });
+            items.push(PageItem::Gap(4.0));
             items.push(PageItem::Switch {
                 icon: "brightness",
                 label: "Static colors",
@@ -2815,7 +2820,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                 value: (data.blur / 32.0).clamp(0.0, 1.0) as f32,
                 id: SliderId::Blur,
             });
-            items.push(PageItem::Divider { left: 62.0, right: 14.0 });
+            items.push(PageItem::Gap(4.0));
             items.push(PageItem::Slider {
                 icon: "rounded-corner",
                 label: "Corners",
@@ -2823,7 +2828,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                 value: (data.corner / 32.0).clamp(0.0, 1.0) as f32,
                 id: SliderId::Corner,
             });
-            items.push(PageItem::Divider { left: 62.0, right: 14.0 });
+            items.push(PageItem::Gap(4.0));
             items.push(PageItem::Slider {
                 icon: "layers",
                 label: "Transparency",
@@ -2884,7 +2889,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                 path: data.avatar.clone(),
                 action: Action::AvatarChoose,
             });
-            items.push(PageItem::Divider { left: 62.0, right: 14.0 });
+            items.push(PageItem::Gap(4.0));
             items.push(PageItem::AvatarFile {
                 path: data.avatar.clone(),
                 action: Action::AvatarClear,
@@ -2906,7 +2911,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                     action: Action::Visualizer(VisAction::Mode),
                     active: None,
                 });
-                items.push(PageItem::Divider { left: 62.0, right: 14.0 });
+                items.push(PageItem::Gap(4.0));
                 items.push(PageItem::Value {
                     icon: "tune",
                     label: "Bars",
@@ -2914,7 +2919,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                     action: Action::Visualizer(VisAction::Bars),
                     active: None,
                 });
-                items.push(PageItem::Divider { left: 62.0, right: 14.0 });
+                items.push(PageItem::Gap(4.0));
                 items.push(PageItem::Switch {
                     icon: "music",
                     label: "Show in top bar",
@@ -2923,7 +2928,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                     action: Action::Visualizer(VisAction::Topbar),
                     active: None,
                 });
-                items.push(PageItem::Divider { left: 62.0, right: 14.0 });
+                items.push(PageItem::Gap(4.0));
                 items.push(PageItem::Value {
                     icon: "bar-chart",
                     label: "Bar thickness",
@@ -2931,7 +2936,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                     action: Action::Visualizer(VisAction::Thickness),
                     active: None,
                 });
-                items.push(PageItem::Divider { left: 62.0, right: 14.0 });
+                items.push(PageItem::Gap(4.0));
                 items.push(PageItem::Value {
                     icon: "tune",
                     label: "Frame rate",
@@ -2939,7 +2944,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                     action: Action::Visualizer(VisAction::Fps),
                     active: None,
                 });
-                items.push(PageItem::Divider { left: 62.0, right: 14.0 });
+                items.push(PageItem::Gap(4.0));
                 items.push(PageItem::Value {
                     icon: "waves",
                     label: "Wave stabilizer",
@@ -2951,7 +2956,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                     action: Action::Visualizer(VisAction::Smoothing),
                     active: None,
                 });
-                items.push(PageItem::Divider { left: 62.0, right: 14.0 });
+                items.push(PageItem::Gap(4.0));
                 items.push(PageItem::Value {
                     icon: "graphic-eq",
                     label: "Width",
@@ -2959,7 +2964,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                     action: Action::Visualizer(VisAction::Width),
                     active: None,
                 });
-                items.push(PageItem::Divider { left: 62.0, right: 14.0 });
+                items.push(PageItem::Gap(4.0));
                 items.push(PageItem::Switch {
                     icon: "music",
                     label: "Follow music",
@@ -3007,7 +3012,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                 value: (data.lock_timeout as f32 / 1800.0).clamp(0.0, 1.0),
                 id: SliderId::LockTimeout,
             });
-            items.push(PageItem::Divider { left: 62.0, right: 14.0 });
+            items.push(PageItem::Gap(4.0));
             items.push(PageItem::Slider {
                 icon: "device-desktop",
                 label: "Locked",
@@ -3015,7 +3020,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                 value: (data.locked_screen_off_delay.max(0) as f32 / 1800.0).clamp(0.0, 1.0),
                 id: SliderId::LockedOff,
             });
-            items.push(PageItem::Divider { left: 62.0, right: 14.0 });
+            items.push(PageItem::Gap(4.0));
             items.push(PageItem::Slider {
                 icon: "device-desktop",
                 label: "Monitor",
@@ -3023,7 +3028,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                 value: (data.screen_off_delay as f32 / 1800.0).clamp(0.0, 1.0),
                 id: SliderId::ScreenOff,
             });
-            items.push(PageItem::Divider { left: 62.0, right: 14.0 });
+            items.push(PageItem::Gap(4.0));
             items.push(PageItem::Slider {
                 icon: "suspend",
                 label: "Sleep",
@@ -3099,13 +3104,13 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                     }
                 }
                 if idx + 1 < count {
-                    items.push(PageItem::Divider { left: 62.0, right: 14.0 });
+                    items.push(PageItem::Gap(4.0));
                 }
             }
         }
         _ => {
             items.push(PageItem::AboutHeader);
-            items.push(PageItem::Divider { left: 16.0, right: 14.0 });
+            items.push(PageItem::Gap(4.0));
             let info = &data.info;
             let rows = [
                 ("Quickshell".to_string(), if info.qs_version.is_empty() { "unknown".into() } else { info.qs_version.clone() }),
@@ -3117,54 +3122,47 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
             for (i, (label, value)) in rows.into_iter().enumerate() {
                 items.push(PageItem::Info { label, value });
                 if i + 1 < 5 {
-                    items.push(PageItem::Divider { left: 16.0, right: 14.0 });
+                    items.push(PageItem::Gap(4.0));
                 }
             }
         }
     }
     let mut wrapped = Vec::new();
-    let mut in_group = false;
     let mut has_block = false;
+    let mut prev_card = false;
     for item in items {
         match item {
             PageItem::Section(_) => {
-                if in_group {
-                    wrapped.push(PageItem::GroupEnd);
-                    in_group = false;
-                }
                 if has_block && !matches!(wrapped.last(), Some(PageItem::Gap(_))) {
                     wrapped.push(PageItem::Gap(13.0));
                 }
                 wrapped.push(item);
                 wrapped.push(PageItem::Gap(13.0));
                 has_block = true;
+                prev_card = false;
             }
             PageItem::Message { .. } | PageItem::Banner { .. } => {
-                if in_group {
-                    wrapped.push(PageItem::GroupEnd);
-                    in_group = false;
-                }
                 if has_block && !matches!(wrapped.last(), Some(PageItem::Gap(_))) {
                     wrapped.push(PageItem::Gap(13.0));
                 }
                 wrapped.push(item);
                 has_block = true;
+                prev_card = false;
+            }
+            PageItem::Gap(_) => {
+                wrapped.push(item);
+                prev_card = false;
             }
             other => {
-                if !in_group {
-                    if has_block && !matches!(wrapped.last(), Some(PageItem::Gap(_))) {
-                        wrapped.push(PageItem::Gap(13.0));
-                    }
-                    wrapped.push(PageItem::GroupBegin);
-                    in_group = true;
+                let card = other.is_card();
+                if card && has_block && !matches!(wrapped.last(), Some(PageItem::Gap(_))) {
+                    wrapped.push(PageItem::Gap(if prev_card { 4.0 } else { 13.0 }));
                 }
                 wrapped.push(other);
                 has_block = true;
+                prev_card = card;
             }
         }
-    }
-    if in_group {
-        wrapped.push(PageItem::GroupEnd);
     }
     let mut selectable = 0usize;
     for item in &mut wrapped {
@@ -3384,45 +3382,21 @@ fn draw_content_painted(
     let w0 = (width - 40.0).max(10.0);
     let border_w = 1.0 / scale.max(1.0);
     let mut y = 0.0 - scroll;
-    let mut group_start: Option<f32> = None;
     for item in items {
         let h = item.height(scale);
         let visible = y + h > 0.0 && y < height;
+        if visible && item.is_card() {
+            painter.fill_rrect(
+                x0,
+                y,
+                w0,
+                h,
+                theme.shape_large(),
+                theme.surface_container,
+            );
+        }
         match item {
             PageItem::Gap(_) => {}
-            PageItem::GroupBegin => {
-                group_start = Some(y);
-            }
-            PageItem::GroupEnd => {
-                if let Some(gs) = group_start.take() {
-                    let gh = y - gs;
-                    if gh > 0.0 {
-                        painter.stroke_rrect(
-                            x0,
-                            gs,
-                            w0,
-                            gh,
-                            theme.shape_large(),
-                            border_w,
-                            theme.outline_variant_role,
-                        );
-                    }
-                }
-            }
-            PageItem::Divider { left, right } => {
-                if visible {
-                    let dw = (w0 - left - right).max(0.0);
-                    if dw > 0.0 {
-                        painter.fill_rect(
-                            x0 + left,
-                            y + (h - border_w).max(0.0) / 2.0,
-                            dw,
-                            border_w,
-                            blend(theme.outline_variant_role, 0.6),
-                        );
-                    }
-                }
-            }
             PageItem::Section(text) => {
                 if visible {
                     let s = scale.max(0.01);
@@ -3763,7 +3737,7 @@ fn draw_content_painted(
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
                     if bg.a > 0 {
-                        painter.fill_rect(x0, y, w0, h, bg);
+                        painter.fill_rrect(x0, y, w0, h, theme.shape_large(), bg);
                     }
                     let fg = if active_row { theme.on_primary } else { theme.on_surface };
                     let muted = if active_row {
@@ -3814,7 +3788,7 @@ fn draw_content_painted(
                         y,
                         w0,
                         h,
-                        theme.shape_medium(),
+                        theme.shape_large(),
                         theme.on_surface,
                         &SettingsHit::Row(action.clone()),
                         now,
@@ -3854,7 +3828,7 @@ fn draw_content_painted(
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
                     if bg.a > 0 {
-                        painter.fill_rect(x0, y, w0, h, bg);
+                        painter.fill_rrect(x0, y, w0, h, theme.shape_large(), bg);
                     }
                     let fg = if active_row { theme.on_primary } else { theme.on_surface };
                     let muted = if active_row {
@@ -3910,7 +3884,7 @@ fn draw_content_painted(
                         y,
                         w0,
                         h,
-                        theme.shape_medium(),
+                        theme.shape_large(),
                         theme.on_surface,
                         &SettingsHit::Row(action.clone()),
                         now,
@@ -3951,7 +3925,7 @@ fn draw_content_painted(
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
                     if bg.a > 0 {
-                        painter.fill_rect(x0, y, w0, h, bg);
+                        painter.fill_rrect(x0, y, w0, h, theme.shape_large(), bg);
                     }
                     let fg = if active_row { theme.on_primary } else { theme.on_surface };
                     let muted = if active_row {
@@ -4092,7 +4066,7 @@ fn draw_content_painted(
                         y,
                         w0,
                         h,
-                        theme.shape_medium(),
+                        theme.shape_large(),
                         theme.on_surface,
                         &SettingsHit::Row(action.clone()),
                         now,
@@ -4133,7 +4107,7 @@ fn draw_content_painted(
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
                     if bg.a > 0 {
-                        painter.fill_rect(x0, y, w0, h, bg);
+                        painter.fill_rrect(x0, y, w0, h, theme.shape_large(), bg);
                     }
                     let fg = if active_row { theme.on_primary } else { theme.on_surface };
                     let muted = if active_row {
@@ -4224,7 +4198,7 @@ fn draw_content_painted(
                         y,
                         w0,
                         h,
-                        theme.shape_medium(),
+                        theme.shape_large(),
                         theme.on_surface,
                         &SettingsHit::Row(action.clone()),
                         now,
@@ -4267,7 +4241,7 @@ fn draw_content_painted(
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
                     if bg.a > 0 {
-                        painter.fill_rect(x0, y, w0, h, bg);
+                        painter.fill_rrect(x0, y, w0, h, theme.shape_large(), bg);
                     }
                     let fg = if *dimmed {
                         blend(theme.on_surface, 0.45)
@@ -4347,7 +4321,7 @@ fn draw_content_painted(
                             y,
                             w0,
                             h,
-                            theme.shape_medium(),
+                            theme.shape_large(),
                             theme.on_surface,
                             &SettingsHit::Row(action.clone()),
                             now,
