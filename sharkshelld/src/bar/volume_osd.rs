@@ -89,16 +89,32 @@ pub fn outcome_messages(outcome: &VolumeOutcome) -> Vec<serde_json::Value> {
 }
 
 fn bezier_eval(values: &[f32; 6], progress: f32) -> f32 {
-    let t = progress.clamp(0.0, 1.0);
-    if t <= 0.0 {
+    let u = progress.clamp(0.0, 1.0);
+    if u <= 0.0 {
         return 0.0;
     }
-    if t >= 1.0 {
+    if u >= 1.0 {
         return values[5];
     }
+    let x1 = values[0];
     let y1 = values[1];
+    let x2 = values[2];
     let y2 = values[3];
+    let x3 = values[4];
     let y3 = values[5];
+    let mut lo = 0.0f32;
+    let mut hi = 1.0f32;
+    for _ in 0..24 {
+        let t = (lo + hi) * 0.5;
+        let mt = 1.0 - t;
+        let x = 3.0 * mt * mt * t * x1 + 3.0 * mt * t * t * x2 + t * t * t * x3;
+        if x < u {
+            lo = t;
+        } else {
+            hi = t;
+        }
+    }
+    let t = (lo + hi) * 0.5;
     let mt = 1.0 - t;
     3.0 * mt * mt * t * y1 + 3.0 * mt * t * t * y2 + t * t * t * y3
 }
@@ -225,6 +241,14 @@ impl ColorAnim {
             b: lerp(self.from.b, self.to.b),
             a: lerp(self.from.a, self.to.a),
         }
+    }
+
+    fn active(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.start) < self.duration && self.from != self.to
+    }
+
+    fn end(&self) -> Instant {
+        self.start + self.duration
     }
 }
 
@@ -372,12 +396,13 @@ impl VolumeOsd {
             return VolumeOutcome::default();
         }
         let was_visible = self.visible(now);
+        let was_shown = self.shown;
         self.shown = true;
         self.hide_at = Some(now + HIDE_DELAY);
         self.exit_until = None;
         if !was_visible {
             self.enter_pending = true;
-        } else {
+        } else if !was_shown {
             self.start_open(now);
         }
         let play_sound = slider_drags == 0
@@ -451,6 +476,9 @@ impl VolumeOsd {
         if let Some(exit_until) = self.exit_until {
             if now >= exit_until {
                 self.exit_until = None;
+                if self.dragging {
+                    outcome.slider_delta = -1;
+                }
                 self.dragging = false;
                 self.drag_value = 0.0;
                 self.held = false;
@@ -505,6 +533,18 @@ impl VolumeOsd {
             || self.card_opacity.active(now)
             || self.card_scale.active(now)
             || (self.ready && !self.dragging && self.slider_visual.active(now))
+            || self.card_color.as_ref().map_or(false, |anim| anim.active(now))
+            || self.circle_color.as_ref().map_or(false, |anim| anim.active(now))
+            || self.icon_color.as_ref().map_or(false, |anim| anim.active(now))
+            || self.label_color.as_ref().map_or(false, |anim| anim.active(now))
+            || self
+                .slider_primary_color
+                .as_ref()
+                .map_or(false, |anim| anim.active(now))
+            || self
+                .slider_remaining_color
+                .as_ref()
+                .map_or(false, |anim| anim.active(now))
             || self.wave_animating(now)
     }
 
@@ -543,6 +583,20 @@ impl VolumeOsd {
         for anim in [&self.card_margin, &self.card_opacity, &self.card_scale] {
             if anim.active(now) {
                 consider(anim.end());
+            }
+        }
+        for anim in [
+            &self.card_color,
+            &self.circle_color,
+            &self.icon_color,
+            &self.label_color,
+            &self.slider_primary_color,
+            &self.slider_remaining_color,
+        ] {
+            if let Some(anim) = anim.as_ref() {
+                if anim.active(now) {
+                    consider(anim.end());
+                }
             }
         }
         if self.ready && !self.dragging && self.slider_visual.active(now) {
@@ -1191,7 +1245,7 @@ mod tests {
     #[test]
     fn slider_geometry_matches_cslider_36px_metrics() {
         let t0 = Instant::now();
-        let mut osd = VolumeOsd::new(t0);
+        let osd = VolumeOsd::new(t0);
         let g = osd.slider_geometry(242.0, 1.0, &audio(50, false), t0);
         assert_eq!((g.track_h, g.handle_w, g.handle_h, g.gap), (6.0, 4.0, 18.0, 6.0));
         assert_eq!((g.handle_x, g.fill, g.remaining_x), (119.0, 113.0, 129.0));
@@ -1269,7 +1323,7 @@ mod tests {
         assert_eq!(osd.card_opacity(false, start), 0.0);
         assert_eq!(osd.card_scale(false, start), 0.94);
         let (_x, y_mid, _, _) = osd.card_rect(380.0, 200.0, start + Duration::from_millis(250));
-        assert!(y_mid < 220.0 && y_mid > 80.0);
+        assert!(y_mid < 80.0 && y_mid > 78.0);
         let (_x, y_end, _, _) = osd.card_rect(380.0, 200.0, start + Duration::from_millis(500));
         assert!((y_end - 80.0).abs() < 0.01);
         assert_eq!(osd.card_opacity(false, start + Duration::from_millis(500)), 1.0);
@@ -1291,7 +1345,7 @@ mod tests {
         assert!((y0 - 80.0).abs() < 0.01);
         assert_eq!(osd.card_opacity(false, hide_at), 1.0);
         let (_, y_mid, _, _) = osd.card_rect(380.0, 200.0, hide_at + Duration::from_millis(250));
-        assert!(y_mid > 80.0 && y_mid < 220.0);
+        assert!(y_mid > 220.0 && y_mid < 222.0);
         let (_, y_end, _, _) = osd.card_rect(380.0, 200.0, hide_at + Duration::from_millis(500));
         assert!((y_end - 220.0).abs() < 0.01);
         assert_eq!(osd.card_opacity(false, hide_at + Duration::from_millis(500)), 0.0);
@@ -1320,12 +1374,37 @@ mod tests {
         osd.on_audio(changed, &unmuted, &muted, false, false, 0);
         assert_eq!(muted.icon(), "audio-volume-low");
         let early = draw_volume_surface(&muted, &mut osd, &fonts, &mut icons, &theme, 380.0, 200.0, 1.0, changed, None);
+        assert!(osd.animating(changed));
         let p = early.pixel(17, 108).unwrap();
         assert_eq!((p.red(), p.green(), p.blue()), (0x4d, 0x4b, 0x4d));
         let done = changed + Duration::from_millis(150);
         let final_pix = draw_volume_surface(&muted, &mut osd, &fonts, &mut icons, &theme, 380.0, 200.0, 1.0, done, None);
         let p = final_pix.pixel(17, 108).unwrap();
         assert_eq!((p.red(), p.green(), p.blue()), (0x93, 0x00, 0x0a));
+    }
+
+    #[test]
+    fn teardown_while_dragging_releases_slider_drag() {
+        let t0 = Instant::now();
+        let start = t0 + Duration::from_millis(1500);
+        let mut osd = shown_osd(t0);
+        let press = osd.pointer_press(
+            card_x_for_slider(0.4),
+            28.0,
+            &audio(50, false),
+            start,
+        );
+        assert_eq!(press.slider_delta, 1);
+        let hide_at = start + Duration::from_millis(1800);
+        osd.tick(hide_at);
+        let done = osd.tick(hide_at + Duration::from_millis(520));
+        assert!(done.destroy_surfaces);
+        assert_eq!(done.slider_delta, -1);
+        assert!(!osd.is_dragging());
+        assert_eq!(
+            osd.tick(hide_at + Duration::from_millis(521)).slider_delta,
+            0
+        );
     }
 
     #[test]

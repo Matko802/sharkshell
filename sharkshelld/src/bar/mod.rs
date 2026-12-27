@@ -4487,7 +4487,7 @@ impl OutputHandler for App {
     fn output_destroyed(
         &mut self,
         _conn: &Connection,
-        _qh: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
         if self
@@ -4524,16 +4524,21 @@ impl OutputHandler for App {
             self.close_tray_menu();
         }
         self.surfaces.retain(|s| s.output != output);
-        let had_volume = !self.volume_surfaces.is_empty();
+        let volume_before = self.volume_surfaces.len();
         self.volume_surfaces.retain(|s| s.output != output);
-        if had_volume && self.volume_surfaces.is_empty() {
+        let volume_removed = self.volume_surfaces.len() != volume_before;
+        if volume_removed && self.volume_osd.is_dragging() {
+            let outcome = self.volume_osd.pointer_cancel();
+            self.apply_volume_outcome(qh, outcome);
+        }
+        if volume_removed && self.volume_surfaces.is_empty() {
             self.cursor_icon = CursorIcon::Default;
         }
     }
 }
 
 impl LayerShellHandler for App {
-    fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
+    fn closed(&mut self, _conn: &Connection, qh: &QueueHandle<Self>, layer: &LayerSurface) {
         if self
             .clock_surface
             .as_ref()
@@ -4576,6 +4581,10 @@ impl LayerShellHandler for App {
             .position(|s| s.layer.wl_surface() == layer.wl_surface())
         {
             self.volume_surfaces.remove(index);
+            if self.volume_osd.is_dragging() {
+                let outcome = self.volume_osd.pointer_cancel();
+                self.apply_volume_outcome(qh, outcome);
+            }
             if self.volume_surfaces.is_empty() {
                 self.cursor_icon = CursorIcon::Default;
             }
