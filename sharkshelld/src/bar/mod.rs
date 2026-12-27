@@ -4,6 +4,7 @@ mod icons;
 mod model;
 mod settings_menu;
 mod tray;
+mod volume_osd;
 
 use std::collections::HashSet;
 use std::env;
