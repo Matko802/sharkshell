@@ -1,11 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -1145,15 +1146,54 @@ fn socket_path() -> PathBuf {
     PathBuf::from(format!("/tmp/sharkshell-{}.sock", uid))
 }
 
+struct DaemonSender {
+    stream: Option<UnixStream>,
+}
+
+static DAEMON_SENDER: OnceLock<Mutex<DaemonSender>> = OnceLock::new();
+
+fn daemon_sender() -> &'static Mutex<DaemonSender> {
+    DAEMON_SENDER.get_or_init(|| Mutex::new(DaemonSender { stream: None }))
+}
+
+fn connect_daemon() -> Option<UnixStream> {
+    let stream = UnixStream::connect(socket_path()).ok()?;
+    let reader = stream.try_clone().ok()?;
+    thread::spawn(move || {
+        let mut reader = BufReader::new(reader);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    });
+    Some(stream)
+}
+
 pub fn send_daemon(op: Value) {
-    let Ok(mut stream) = UnixStream::connect(socket_path()) else {
-        return;
-    };
     let Ok(mut line) = serde_json::to_string(&op) else {
         return;
     };
     line.push('\n');
-    let _ = stream.write_all(line.as_bytes());
+    let mut guard = daemon_sender()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    for _ in 0..2 {
+        if guard.stream.is_none() {
+            guard.stream = connect_daemon();
+        }
+        let Some(stream) = guard.stream.as_mut() else {
+            return;
+        };
+        if stream.write_all(line.as_bytes()).is_ok() {
+            return;
+        }
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        guard.stream = None;
+    }
 }
 
 fn spawn_reap(mut command: Command) {
@@ -1897,9 +1937,16 @@ impl SettingsMenuState {
     }
 }
 
+struct PendingEcho {
+    seq: i64,
+    until: Instant,
+}
+
 pub struct SettingsHub {
     pub data: SettingsData,
     pub state: SettingsMenuState,
+    pending: HashMap<&'static str, PendingEcho>,
+    next_seq: i64,
 }
 
 impl SettingsHub {
@@ -1909,10 +1956,13 @@ impl SettingsHub {
         SettingsHub {
             data,
             state: SettingsMenuState::default(),
+            pending: HashMap::new(),
+            next_seq: 0,
         }
     }
 
     pub fn open(&mut self, tab: usize) -> SettingsOutcome {
+        self.prune_pending();
         self.state.prepare(tab);
         self.data.reload(true);
         self.data.icon_themes = scan_icon_themes();
@@ -1927,11 +1977,99 @@ impl SettingsHub {
         }
     }
 
+    fn take_seq(&mut self) -> i64 {
+        self.next_seq += 1;
+        self.next_seq
+    }
+
+    fn mark_echo(&mut self, key: &'static str, seq: i64) {
+        self.pending.insert(
+            key,
+            PendingEcho {
+                seq,
+                until: Instant::now() + Duration::from_secs(5),
+            },
+        );
+    }
+
+    fn prune_pending(&mut self) {
+        let now = Instant::now();
+        self.pending.retain(|_, entry| entry.until > now);
+    }
+
+    fn filter_seq_field(
+        &mut self,
+        obj: &mut serde_json::Map<String, Value>,
+        field: &str,
+        seq_field: &str,
+        key: &'static str,
+    ) {
+        if !obj.contains_key(field) {
+            return;
+        }
+        let seq = obj.get(seq_field).and_then(Value::as_i64).unwrap_or(0);
+        let Some(pending) = self.pending.get(key) else {
+            return;
+        };
+        if seq >= pending.seq {
+            self.pending.remove(key);
+        } else {
+            obj.remove(field);
+        }
+    }
+
+    pub fn filter_feedback(&mut self, msg: &Value) -> Option<Value> {
+        let kind = msg.get("type").and_then(Value::as_str)?;
+        if !matches!(kind, "blur" | "corner" | "transparency" | "idle") {
+            return None;
+        }
+        self.prune_pending();
+        let mut filtered = msg.clone();
+        let Some(obj) = filtered.as_object_mut() else {
+            return Some(filtered);
+        };
+        match kind {
+            "blur" => self.filter_seq_field(obj, "radius", "radius_seq", "blur"),
+            "corner" => self.filter_seq_field(obj, "radius", "radius_seq", "corner"),
+            "transparency" => {
+                self.filter_seq_field(obj, "transparent", "transparent_seq", "transparency.transparent");
+                self.filter_seq_field(obj, "amount", "amount_seq", "transparency.amount");
+            }
+            "idle" => {
+                self.filter_seq_field(obj, "lock_timeout", "lock_timeout_seq", "idle.lock");
+                self.filter_seq_field(
+                    obj,
+                    "screen_off_delay",
+                    "screen_off_delay_seq",
+                    "idle.screen_off",
+                );
+                self.filter_seq_field(
+                    obj,
+                    "locked_screen_off_delay",
+                    "locked_screen_off_delay_seq",
+                    "idle.locked_screen_off",
+                );
+                self.filter_seq_field(
+                    obj,
+                    "suspend_timeout",
+                    "suspend_timeout_seq",
+                    "idle.suspend",
+                );
+            }
+            _ => {}
+        }
+        Some(filtered)
+    }
+
     pub fn apply_message(&mut self, msg: &Value) -> bool {
         self.data.apply_message(msg)
     }
 
     pub fn reload(&mut self) -> bool {
+        self.prune_pending();
+        if !self.pending.is_empty() {
+            return false;
+        }
         self.data.reload(false)
     }
 
@@ -2178,16 +2316,20 @@ impl SettingsHub {
             SliderId::Blur => {
                 let radius = (value * 32.0 * 10.0).round() / 10.0;
                 if (radius - self.data.blur).abs() > 0.0001 {
+                    let seq = self.take_seq();
                     self.data.blur = radius;
-                    send_daemon(json!({"op": "blur.set", "value": radius}));
+                    self.mark_echo("blur", seq);
+                    send_daemon(json!({"op": "blur.set", "value": radius, "seq": seq}));
                     changed = true;
                 }
             }
             SliderId::Corner => {
                 let radius = (value * 32.0 * 10.0).round() / 10.0;
                 if (radius - self.data.corner).abs() > 0.0001 {
+                    let seq = self.take_seq();
                     self.data.corner = radius;
-                    send_daemon(json!({"op": "corner.set", "value": radius}));
+                    self.mark_echo("corner", seq);
+                    send_daemon(json!({"op": "corner.set", "value": radius, "seq": seq}));
                     changed = true;
                 }
             }
@@ -2197,42 +2339,53 @@ impl SettingsHub {
                 if (amount - self.data.transparency_amount).abs() > 0.0001
                     || transparency != self.data.transparency
                 {
+                    let seq = self.take_seq();
                     self.data.transparency_amount = amount;
                     self.data.transparency = transparency;
-                    send_daemon(json!({"op": "transparency.setAmount", "value": amount}));
-                    send_daemon(json!({"op": "transparency.set", "value": transparency}));
+                    self.mark_echo("transparency.amount", seq);
+                    self.mark_echo("transparency.transparent", seq);
+                    send_daemon(json!({"op": "transparency.setAmount", "value": amount, "seq": seq}));
+                    send_daemon(json!({"op": "transparency.set", "value": transparency, "seq": seq}));
                     changed = true;
                 }
             }
             SliderId::LockTimeout => {
                 let value = (value * 1800.0).round() as i64;
                 if value != self.data.lock_timeout {
+                    let seq = self.take_seq();
                     self.data.lock_timeout = value;
-                    send_daemon(json!({"op": "idle.setLockTimeout", "value": value}));
+                    self.mark_echo("idle.lock", seq);
+                    send_daemon(json!({"op": "idle.setLockTimeout", "value": value, "seq": seq}));
                     changed = true;
                 }
             }
             SliderId::LockedOff => {
                 let value = (value * 1800.0).round() as i64;
                 if value != self.data.locked_screen_off_delay {
+                    let seq = self.take_seq();
                     self.data.locked_screen_off_delay = value;
-                    send_daemon(json!({"op": "idle.setLockedScreenOffDelay", "value": value}));
+                    self.mark_echo("idle.locked_screen_off", seq);
+                    send_daemon(json!({"op": "idle.setLockedScreenOffDelay", "value": value, "seq": seq}));
                     changed = true;
                 }
             }
             SliderId::ScreenOff => {
                 let value = (value * 1800.0).round() as i64;
                 if value != self.data.screen_off_delay {
+                    let seq = self.take_seq();
                     self.data.screen_off_delay = value;
-                    send_daemon(json!({"op": "idle.setScreenOffDelay", "value": value}));
+                    self.mark_echo("idle.screen_off", seq);
+                    send_daemon(json!({"op": "idle.setScreenOffDelay", "value": value, "seq": seq}));
                     changed = true;
                 }
             }
             SliderId::Suspend => {
                 let value = (value * 3600.0).round() as i64;
                 if value != self.data.suspend_timeout {
+                    let seq = self.take_seq();
                     self.data.suspend_timeout = value;
-                    send_daemon(json!({"op": "idle.setSuspendTimeout", "value": value}));
+                    self.mark_echo("idle.suspend", seq);
+                    send_daemon(json!({"op": "idle.setSuspendTimeout", "value": value, "seq": seq}));
                     changed = true;
                 }
             }
@@ -2248,40 +2401,49 @@ impl SettingsHub {
             redraw: true,
             ..Default::default()
         };
+        let seq = self.take_seq();
         match id {
             SliderId::Blur => {
                 self.data.blur = 16.0;
-                send_daemon(json!({"op": "blur.reset"}));
+                self.mark_echo("blur", seq);
+                send_daemon(json!({"op": "blur.reset", "seq": seq}));
             }
             SliderId::Corner => {
                 self.data.corner = 16.0;
-                send_daemon(json!({"op": "corner.reset"}));
+                self.mark_echo("corner", seq);
+                send_daemon(json!({"op": "corner.reset", "seq": seq}));
             }
             SliderId::Transparency => {
                 self.data.transparency_amount = 0.15;
                 self.data.transparency = true;
-                send_daemon(json!({"op": "transparency.resetAmount"}));
-                send_daemon(json!({"op": "transparency.set", "value": true}));
+                self.mark_echo("transparency.amount", seq);
+                self.mark_echo("transparency.transparent", seq);
+                send_daemon(json!({"op": "transparency.resetAmount", "seq": seq}));
+                send_daemon(json!({"op": "transparency.set", "value": true, "seq": seq}));
             }
             SliderId::LockTimeout => {
                 let value = self.data.lock_def;
                 self.data.lock_timeout = value;
-                send_daemon(json!({"op": "idle.setLockTimeout", "value": value}));
+                self.mark_echo("idle.lock", seq);
+                send_daemon(json!({"op": "idle.setLockTimeout", "value": value, "seq": seq}));
             }
             SliderId::LockedOff => {
                 let value = self.data.locked_screen_off_def;
                 self.data.locked_screen_off_delay = value;
-                send_daemon(json!({"op": "idle.setLockedScreenOffDelay", "value": value}));
+                self.mark_echo("idle.locked_screen_off", seq);
+                send_daemon(json!({"op": "idle.setLockedScreenOffDelay", "value": value, "seq": seq}));
             }
             SliderId::ScreenOff => {
                 let value = self.data.screen_off_def;
                 self.data.screen_off_delay = value;
-                send_daemon(json!({"op": "idle.setScreenOffDelay", "value": value}));
+                self.mark_echo("idle.screen_off", seq);
+                send_daemon(json!({"op": "idle.setScreenOffDelay", "value": value, "seq": seq}));
             }
             SliderId::Suspend => {
                 let value = self.data.suspend_def;
                 self.data.suspend_timeout = value;
-                send_daemon(json!({"op": "idle.setSuspendTimeout", "value": value}));
+                self.mark_echo("idle.suspend", seq);
+                send_daemon(json!({"op": "idle.setSuspendTimeout", "value": value, "seq": seq}));
             }
         }
         self.state

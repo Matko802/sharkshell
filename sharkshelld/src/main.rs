@@ -79,6 +79,7 @@ impl Ctx {
 
 #[derive(Clone)]
 pub struct Routes {
+    audio: mpsc::Sender<Value>,
     idle: mpsc::Sender<Value>,
     look: mpsc::Sender<Value>,
     net: mpsc::Sender<Value>,
@@ -501,10 +502,6 @@ fn serve(child: Option<Child>) -> ! {
     }
     {
         let ctx = ctx.clone();
-        thread::spawn(move || audio::run(ctx));
-    }
-    {
-        let ctx = ctx.clone();
         thread::spawn(move || mpris::run(ctx));
     }
     {
@@ -512,12 +509,14 @@ fn serve(child: Option<Child>) -> ! {
         thread::spawn(move || notifications::run(ctx));
     }
 
+    let (audio_tx, audio_rx) = mpsc::channel::<Value>();
     let (idle_tx, idle_rx) = mpsc::channel::<Value>();
     let (look_tx, look_rx) = mpsc::channel::<Value>();
     let (net_tx, net_rx) = mpsc::channel::<Value>();
     let (media_tx, media_rx) = mpsc::channel::<Value>();
     let (apps_tx, apps_rx) = mpsc::channel::<Value>();
     let routes = Routes {
+        audio: audio_tx,
         idle: idle_tx.clone(),
         look: look_tx,
         net: net_tx,
@@ -549,6 +548,10 @@ fn serve(child: Option<Child>) -> ! {
     {
         let ctx = ctx.clone();
         thread::spawn(move || idle::run(ctx, idle_rx, idle_tx));
+    }
+    {
+        let ctx = ctx.clone();
+        thread::spawn(move || audio::run(ctx, audio_rx));
     }
     {
         let ctx = ctx.clone();
@@ -670,7 +673,7 @@ fn handle_command(ctx: &Ctx, routes: &Routes, message: Value) {
     if visualizer::handle(ctx, &message) {
         return;
     }
-    if audio::handle(ctx, &message) {
+    if audio::route(&routes.audio, &message) {
         return;
     }
     if mpris::handle(ctx, &message) {
@@ -713,7 +716,7 @@ fn handle_command(ctx: &Ctx, routes: &Routes, message: Value) {
             .get("value")
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
-        thread::spawn(move || brightness::set(value));
+        brightness::set(value);
         return;
     }
     if wallpaper_state::handle(ctx, &message) {

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::process::Command;
 use std::sync::mpsc;
@@ -172,6 +173,10 @@ struct IdleState {
     screen_off_delay: i64,
     locked_screen_off_delay: i64,
     suspend_timeout: i64,
+    lock_seq: i64,
+    screen_off_seq: i64,
+    locked_screen_off_seq: i64,
+    suspend_seq: i64,
     dimmed: bool,
     dim_base: f64,
     dim_target: f64,
@@ -221,6 +226,10 @@ impl IdleState {
             screen_off_delay,
             locked_screen_off_delay,
             suspend_timeout,
+            lock_seq: 0,
+            screen_off_seq: 0,
+            locked_screen_off_seq: 0,
+            suspend_seq: 0,
             dimmed: false,
             dim_base: -1.0,
             dim_target: -1.0,
@@ -364,6 +373,10 @@ impl IdleState {
             "screen_off_delay": self.screen_off_delay,
             "locked_screen_off_delay": self.locked_screen_off_delay,
             "suspend_timeout": self.suspend_timeout,
+            "lock_timeout_seq": self.lock_seq,
+            "screen_off_delay_seq": self.screen_off_seq,
+            "locked_screen_off_delay_seq": self.locked_screen_off_seq,
+            "suspend_timeout_seq": self.suspend_seq,
             "lock_def": LOCK_DEF,
             "screen_off_def": SCREEN_OFF_DEF,
             "locked_screen_off_def": LOCKED_SCREEN_OFF_DEF,
@@ -393,6 +406,11 @@ impl IdleState {
             self.last_publish = key;
             ctx.publish(message);
         }
+    }
+
+    fn publish_force(&mut self, ctx: &Ctx) {
+        self.last_publish.clear();
+        self.publish(ctx);
     }
 
     fn poll(&mut self, ctx: &Ctx) {
@@ -507,6 +525,16 @@ impl IdleState {
     }
 }
 
+fn coalesce_key(message: &Value) -> Option<&'static str> {
+    match message.get("op").and_then(Value::as_str).unwrap_or("") {
+        "idle.setLockTimeout" | "idle.setLock" => Some("lock"),
+        "idle.setScreenOffDelay" | "idle.setScreenOff" => Some("screen_off"),
+        "idle.setLockedScreenOffDelay" | "idle.setLockedScreenOff" => Some("locked_screen_off"),
+        "idle.setSuspendTimeout" | "idle.setSuspend" => Some("suspend"),
+        _ => None,
+    }
+}
+
 pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>, tx: mpsc::Sender<Value>) {
     spawn_idle_monitor(tx);
     let mut state = IdleState::load();
@@ -516,112 +544,95 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>, tx: mpsc::Sender<Value>) {
     loop {
         let timeout = Duration::from_millis(200);
         match rx.recv_timeout(timeout) {
-            Ok(message) => {
-                if message.get("type").and_then(Value::as_str) == Some("activity") {
-                    if state.enabled {
-                        state.mark_active();
-                        state.publish(&ctx);
+            Ok(first) => {
+                let mut batch = vec![first];
+                while let Ok(message) = rx.try_recv() {
+                    batch.push(message);
+                }
+                let mut last: HashMap<&'static str, usize> = HashMap::new();
+                for (index, message) in batch.iter().enumerate() {
+                    if let Some(key) = coalesce_key(message) {
+                        last.insert(key, index);
                     }
-                } else {
-                    let op = message.get("op").and_then(Value::as_str).unwrap_or("");
-                    match op {
-                        "idle.state" | "idle.isIdle" => {
-                            let idle = message
-                                .get("idle")
-                                .or_else(|| message.get("is_idle"))
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false);
-                            state.native_idle = idle;
-                            if !idle {
-                                if state.enabled && (state.screen_is_off || state.dimmed) {
-                                    state.mark_active();
-                                } else {
-                                    state.idle_seconds = 0;
-                                    state.suspend_seconds = 0;
-                                    state.off_seconds = 0;
-                                }
-                            }
+                }
+                for (index, message) in batch.iter().enumerate() {
+                    if let Some(key) = coalesce_key(message) {
+                        if last.get(key) != Some(&index) {
+                            continue;
+                        }
+                    }
+                    if message.get("type").and_then(Value::as_str) == Some("activity") {
+                        if state.enabled {
+                            state.mark_active();
                             state.publish(&ctx);
                         }
-                        "idle.activity" => {
-                            if state.enabled {
-                                state.mark_active();
+                    } else {
+                        let op = message.get("op").and_then(Value::as_str).unwrap_or("");
+                        match op {
+                            "idle.state" | "idle.isIdle" => {
+                                let idle = message
+                                    .get("idle")
+                                    .or_else(|| message.get("is_idle"))
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false);
+                                state.native_idle = idle;
+                                if !idle {
+                                    if state.enabled && (state.screen_is_off || state.dimmed) {
+                                        state.mark_active();
+                                    } else {
+                                        state.idle_seconds = 0;
+                                        state.suspend_seconds = 0;
+                                        state.off_seconds = 0;
+                                    }
+                                }
                                 state.publish(&ctx);
                             }
-                        }
-                        "idle.wake" => {
-                            state.wake();
-                            state.publish(&ctx);
-                        }
-                        "idle.wakeRelease" => {
-                            state.wake_release();
-                            state.publish(&ctx);
-                        }
-                        "idle.setStayAwake" => {
-                            let value = message
-                                .get("value")
-                                .or_else(|| message.get("stay_awake"))
-                                .or_else(|| message.get("stayAwake"))
-                                .and_then(Value::as_bool)
-                                .unwrap_or(state.stay_awake);
-                            if value != state.stay_awake {
-                                state.stay_awake = value;
-                                state.check_inhibitors(&ctx);
-                            }
-                            state.publish(&ctx);
-                        }
-                        "idle.setFullscreen" => {
-                            let value = message
-                                .get("value")
-                                .or_else(|| message.get("fullscreen_active"))
-                                .or_else(|| message.get("fullscreenActive"))
-                                .and_then(Value::as_bool)
-                                .unwrap_or(state.fullscreen);
-                            if value != state.fullscreen {
-                                state.fullscreen = value;
-                                state.check_inhibitors(&ctx);
-                            }
-                            state.publish(&ctx);
-                        }
-                        "idle.setEnabled" => {
-                            let value = message
-                                .get("value")
-                                .or_else(|| message.get("enabled"))
-                                .and_then(Value::as_bool)
-                                .unwrap_or(state.enabled);
-                            if value != state.enabled {
-                                state.enabled = value;
-                                if !value {
-                                    state.restart_timers();
-                                    state.set_screen(false);
-                                    state.undim();
+                            "idle.activity" => {
+                                if state.enabled {
+                                    state.mark_active();
+                                    state.publish(&ctx);
                                 }
                             }
-                            state.publish(&ctx);
-                        }
-                        "idle.locked" => {
-                            let locked = message
-                                .get("locked")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false);
-                            if locked != state.locked {
-                                state.locked = locked;
-                                state.off_seconds = 0;
-                                state.screen_off_stage_armed = true;
-                                if locked {
-                                    state.undim();
-                                } else {
-                                    state.idle_seconds = 0;
-                                    state.suspend_seconds = 0;
-                                    state.lock_stage_armed = true;
-                                    state.set_screen(false);
-                                    state.undim();
-                                }
+                            "idle.wake" => {
+                                state.wake();
+                                state.publish(&ctx);
                             }
-                            state.publish(&ctx);
-                        }
-                        "idle.sync" | "idle.set" => {
-                            if let Some(value) = message.get("enabled").and_then(Value::as_bool) {
+                            "idle.wakeRelease" => {
+                                state.wake_release();
+                                state.publish(&ctx);
+                            }
+                            "idle.setStayAwake" => {
+                                let value = message
+                                    .get("value")
+                                    .or_else(|| message.get("stay_awake"))
+                                    .or_else(|| message.get("stayAwake"))
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(state.stay_awake);
+                                if value != state.stay_awake {
+                                    state.stay_awake = value;
+                                    state.check_inhibitors(&ctx);
+                                }
+                                state.publish(&ctx);
+                            }
+                            "idle.setFullscreen" => {
+                                let value = message
+                                    .get("value")
+                                    .or_else(|| message.get("fullscreen_active"))
+                                    .or_else(|| message.get("fullscreenActive"))
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(state.fullscreen);
+                                if value != state.fullscreen {
+                                    state.fullscreen = value;
+                                    state.check_inhibitors(&ctx);
+                                }
+                                state.publish(&ctx);
+                            }
+                            "idle.setEnabled" => {
+                                let value = message
+                                    .get("value")
+                                    .or_else(|| message.get("enabled"))
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(state.enabled);
                                 if value != state.enabled {
                                     state.enabled = value;
                                     if !value {
@@ -630,27 +641,18 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>, tx: mpsc::Sender<Value>) {
                                         state.undim();
                                     }
                                 }
+                                state.publish(&ctx);
                             }
-                            if let Some(value) = message
-                                .get("stay_awake")
-                                .or_else(|| message.get("stayAwake"))
-                                .and_then(Value::as_bool)
-                            {
-                                state.stay_awake = value;
-                            }
-                            if let Some(value) = message
-                                .get("fullscreen_active")
-                                .or_else(|| message.get("fullscreenActive"))
-                                .and_then(Value::as_bool)
-                            {
-                                state.fullscreen = value;
-                            }
-                            if let Some(value) = message.get("locked").and_then(Value::as_bool) {
-                                if value != state.locked {
-                                    state.locked = value;
+                            "idle.locked" => {
+                                let locked = message
+                                    .get("locked")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false);
+                                if locked != state.locked {
+                                    state.locked = locked;
                                     state.off_seconds = 0;
                                     state.screen_off_stage_armed = true;
-                                    if value {
+                                    if locked {
                                         state.undim();
                                     } else {
                                         state.idle_seconds = 0;
@@ -660,94 +662,145 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>, tx: mpsc::Sender<Value>) {
                                         state.undim();
                                     }
                                 }
+                                state.publish(&ctx);
                             }
-                            if let Some(value) = message
-                                .get("idle")
-                                .or_else(|| message.get("is_idle"))
-                                .and_then(Value::as_bool)
-                            {
-                                state.native_idle = value;
-                                if !value {
-                                    state.idle_seconds = 0;
-                                    state.suspend_seconds = 0;
-                                    state.off_seconds = 0;
+                            "idle.sync" | "idle.set" => {
+                                if let Some(value) = message.get("enabled").and_then(Value::as_bool) {
+                                    if value != state.enabled {
+                                        state.enabled = value;
+                                        if !value {
+                                            state.restart_timers();
+                                            state.set_screen(false);
+                                            state.undim();
+                                        }
+                                    }
                                 }
+                                if let Some(value) = message
+                                    .get("stay_awake")
+                                    .or_else(|| message.get("stayAwake"))
+                                    .and_then(Value::as_bool)
+                                {
+                                    state.stay_awake = value;
+                                }
+                                if let Some(value) = message
+                                    .get("fullscreen_active")
+                                    .or_else(|| message.get("fullscreenActive"))
+                                    .and_then(Value::as_bool)
+                                {
+                                    state.fullscreen = value;
+                                }
+                                if let Some(value) = message.get("locked").and_then(Value::as_bool) {
+                                    if value != state.locked {
+                                        state.locked = value;
+                                        state.off_seconds = 0;
+                                        state.screen_off_stage_armed = true;
+                                        if value {
+                                            state.undim();
+                                        } else {
+                                            state.idle_seconds = 0;
+                                            state.suspend_seconds = 0;
+                                            state.lock_stage_armed = true;
+                                            state.set_screen(false);
+                                            state.undim();
+                                        }
+                                    }
+                                }
+                                if let Some(value) = message
+                                    .get("idle")
+                                    .or_else(|| message.get("is_idle"))
+                                    .and_then(Value::as_bool)
+                                {
+                                    state.native_idle = value;
+                                    if !value {
+                                        state.idle_seconds = 0;
+                                        state.suspend_seconds = 0;
+                                        state.off_seconds = 0;
+                                    }
+                                }
+                                state.check_inhibitors(&ctx);
                             }
-                            state.check_inhibitors(&ctx);
-                        }
-                        "idle.setLockTimeout" | "idle.setLock" => {
-                            let value = message
-                                .get("value")
-                                .or_else(|| message.get("v"))
-                                .and_then(Value::as_f64)
-                                .unwrap_or(state.lock_timeout as f64)
-                                .round() as i64;
-                            let value = clamp(value, 0, 1800);
-                            if value != state.lock_timeout {
-                                state.lock_timeout = value;
-                                state.lock_stage_armed = true;
-                                settings::set_i64("power", "lockTimeout", value);
+                            "idle.setLockTimeout" | "idle.setLock" => {
+                                let value = message
+                                    .get("value")
+                                    .or_else(|| message.get("v"))
+                                    .and_then(Value::as_f64)
+                                    .unwrap_or(state.lock_timeout as f64)
+                                    .round() as i64;
+                                let value = clamp(value, 0, 1800);
+                                if value != state.lock_timeout {
+                                    state.lock_timeout = value;
+                                    state.lock_stage_armed = true;
+                                    settings::set_i64("power", "lockTimeout", value);
+                                }
+                                let seq = message.get("seq").and_then(Value::as_i64).unwrap_or(0);
+                                state.lock_seq = state.lock_seq.max(seq);
+                                state.publish_force(&ctx);
                             }
-                            state.publish(&ctx);
-                        }
-                        "idle.setScreenOffDelay" | "idle.setScreenOff" => {
-                            let value = message
-                                .get("value")
-                                .or_else(|| message.get("v"))
-                                .and_then(Value::as_f64)
-                                .unwrap_or(state.screen_off_delay as f64)
-                                .round() as i64;
-                            let value = clamp(value, 0, 1800);
-                            if value != state.screen_off_delay {
-                                state.screen_off_delay = value;
-                                state.screen_off_stage_armed = true;
-                                settings::set_i64("power", "screenOffDelay", value);
+                            "idle.setScreenOffDelay" | "idle.setScreenOff" => {
+                                let value = message
+                                    .get("value")
+                                    .or_else(|| message.get("v"))
+                                    .and_then(Value::as_f64)
+                                    .unwrap_or(state.screen_off_delay as f64)
+                                    .round() as i64;
+                                let value = clamp(value, 0, 1800);
+                                if value != state.screen_off_delay {
+                                    state.screen_off_delay = value;
+                                    state.screen_off_stage_armed = true;
+                                    settings::set_i64("power", "screenOffDelay", value);
+                                }
+                                let seq = message.get("seq").and_then(Value::as_i64).unwrap_or(0);
+                                state.screen_off_seq = state.screen_off_seq.max(seq);
+                                state.publish_force(&ctx);
                             }
-                            state.publish(&ctx);
-                        }
-                        "idle.setLockedScreenOffDelay" | "idle.setLockedScreenOff" => {
-                            let value = message
-                                .get("value")
-                                .or_else(|| message.get("v"))
-                                .and_then(Value::as_f64)
-                                .unwrap_or(state.locked_screen_off_delay as f64)
-                                .round() as i64;
-                            let value = clamp(value, -1, 3600);
-                            if value != state.locked_screen_off_delay {
-                                state.locked_screen_off_delay = value;
-                                state.screen_off_stage_armed = true;
-                                settings::set_i64("power", "lockedScreenOffDelay", value);
+                            "idle.setLockedScreenOffDelay" | "idle.setLockedScreenOff" => {
+                                let value = message
+                                    .get("value")
+                                    .or_else(|| message.get("v"))
+                                    .and_then(Value::as_f64)
+                                    .unwrap_or(state.locked_screen_off_delay as f64)
+                                    .round() as i64;
+                                let value = clamp(value, -1, 3600);
+                                if value != state.locked_screen_off_delay {
+                                    state.locked_screen_off_delay = value;
+                                    state.screen_off_stage_armed = true;
+                                    settings::set_i64("power", "lockedScreenOffDelay", value);
+                                }
+                                let seq = message.get("seq").and_then(Value::as_i64).unwrap_or(0);
+                                state.locked_screen_off_seq = state.locked_screen_off_seq.max(seq);
+                                state.publish_force(&ctx);
                             }
-                            state.publish(&ctx);
-                        }
-                        "idle.setSuspendTimeout" | "idle.setSuspend" => {
-                            let value = message
-                                .get("value")
-                                .or_else(|| message.get("v"))
-                                .and_then(Value::as_f64)
-                                .unwrap_or(state.suspend_timeout as f64)
-                                .round() as i64;
-                            let value = clamp(value, 0, 3600);
-                            if value != state.suspend_timeout {
-                                state.suspend_timeout = value;
-                                state.suspend_stage_armed = true;
-                                settings::set_i64("power", "suspendTimeout", value);
+                            "idle.setSuspendTimeout" | "idle.setSuspend" => {
+                                let value = message
+                                    .get("value")
+                                    .or_else(|| message.get("v"))
+                                    .and_then(Value::as_f64)
+                                    .unwrap_or(state.suspend_timeout as f64)
+                                    .round() as i64;
+                                let value = clamp(value, 0, 3600);
+                                if value != state.suspend_timeout {
+                                    state.suspend_timeout = value;
+                                    state.suspend_stage_armed = true;
+                                    settings::set_i64("power", "suspendTimeout", value);
+                                }
+                                let seq = message.get("seq").and_then(Value::as_i64).unwrap_or(0);
+                                state.suspend_seq = state.suspend_seq.max(seq);
+                                state.publish_force(&ctx);
                             }
-                            state.publish(&ctx);
+                            "idle.dim" => {
+                                state.dim();
+                                state.publish(&ctx);
+                            }
+                            "idle.undim" => {
+                                state.undim();
+                                state.publish(&ctx);
+                            }
+                            "idle.restart" => {
+                                state.restart_timers();
+                                state.publish(&ctx);
+                            }
+                            _ => {}
                         }
-                        "idle.dim" => {
-                            state.dim();
-                            state.publish(&ctx);
-                        }
-                        "idle.undim" => {
-                            state.undim();
-                            state.publish(&ctx);
-                        }
-                        "idle.restart" => {
-                            state.restart_timers();
-                            state.publish(&ctx);
-                        }
-                        _ => {}
                     }
                 }
             }

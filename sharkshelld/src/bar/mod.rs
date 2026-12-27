@@ -1720,12 +1720,14 @@ impl App {
     fn handle_event(&mut self, qh: &QueueHandle<App>, event: AppEvent) {
         match event {
             AppEvent::Daemon(value) => {
+                let filtered = self.settings.filter_feedback(&value);
+                let value = filtered.as_ref().unwrap_or(&value);
                 let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
                 let is_theme = kind == "theme";
                 let old_theme = self.state.theme.icon_theme.clone();
                 let old_lock = self.state.locked;
-                let settings_changed = self.settings.apply_message(&value);
-                let state_changed = self.state.apply_message(&value);
+                let settings_changed = self.settings.apply_message(value);
+                let state_changed = self.state.apply_message(value);
                 if state_changed {
                     if is_theme || self.state.theme.icon_theme != old_theme {
                         self.icons.clear();

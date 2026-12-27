@@ -1484,6 +1484,10 @@ struct LookState {
     last_blur_publish: String,
     last_corner_publish: String,
     last_rgb_publish: String,
+    trans_seq: i64,
+    amount_seq: i64,
+    blur_seq: i64,
+    corner_seq: i64,
     kitty_reload_at: Option<Instant>,
     niri_reload_at: Option<Instant>,
     next_watch: Instant,
@@ -1614,6 +1618,10 @@ impl LookState {
             last_blur_publish: String::new(),
             last_corner_publish: String::new(),
             last_rgb_publish: String::new(),
+            trans_seq: 0,
+            amount_seq: 0,
+            blur_seq: 0,
+            corner_seq: 0,
             kitty_reload_at: None,
             niri_reload_at: None,
             next_watch: Instant::now() + Duration::from_millis(400),
@@ -1676,16 +1684,28 @@ impl LookState {
             "type": "transparency",
             "transparent": self.transparency,
             "amount": self.amount,
+            "transparent_seq": self.trans_seq,
+            "amount_seq": self.amount_seq,
             "ready": true,
         })
     }
 
     fn blur_snapshot(&self) -> Value {
-        json!({"type": "blur", "radius": self.blur_radius, "ready": true})
+        json!({
+            "type": "blur",
+            "radius": self.blur_radius,
+            "radius_seq": self.blur_seq,
+            "ready": true,
+        })
     }
 
     fn corner_snapshot(&self) -> Value {
-        json!({"type": "corner", "radius": self.corner_radius, "ready": true})
+        json!({
+            "type": "corner",
+            "radius": self.corner_radius,
+            "radius_seq": self.corner_seq,
+            "ready": true,
+        })
     }
 
     fn rgb_snapshot(&self) -> Value {
@@ -2476,6 +2496,21 @@ fn apply_outputs(ctx: &Ctx, state: &mut LookState) {
     let _ = ctx;
 }
 
+fn coalesce_key(message: &Value) -> Option<&'static str> {
+    match message.get("op").and_then(Value::as_str).unwrap_or("") {
+        "blur.set" | "blur.setRadius" | "blur.reset" => Some("blur"),
+        "corner.set" | "corner.setRadius" | "corner.reset" => Some("corner"),
+        "transparency.setAmount" | "transparency.setLevel" | "transparency.resetAmount" => {
+            Some("transparency.amount")
+        }
+        "transparency.setTransparent"
+        | "transparency.set"
+        | "transparency.enable"
+        | "transparency.disable" => Some("transparency.enabled"),
+        _ => None,
+    }
+}
+
 pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
     let (gen_tx, gen_rx) = mpsc::channel::<GenResult>();
     let (cover_tx, cover_rx) = mpsc::channel::<CoverGenResult>();
@@ -2501,268 +2536,329 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
             Duration::from_millis(100)
         };
         match rx.recv_timeout(wait) {
-            Ok(message) => {
-                let op = message.get("op").and_then(Value::as_str).unwrap_or("");
-                match op {
-                    "look.sync" | "theme.sync" => {
-                        let wall = message
-                            .get("wallpaper")
-                            .or_else(|| message.get("path"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        if !wall.is_empty() && wall != state.wallpaper {
-                            state.wallpaper = wall;
-                            let mode = if state.dark_mode { "dark" } else { "light" };
-                            let cached_text = if state.dark_mode {
-                                &state.scheme_text_dark
-                            } else {
-                                &state.scheme_text_light
-                            };
-                            let cached_wall = if state.dark_mode {
-                                &state.scheme_wall_dark
-                            } else {
-                                &state.scheme_wall_light
-                            };
-                            let use_cached = cached_wall == &state.wallpaper
-                                && parse_scheme_text(cached_text, Some(mode))
-                                    .map(|obj| {
-                                        let wall = state.wallpaper.clone();
-                                        apply_scheme_for_wall(&mut state, &obj, &wall)
-                                    })
-                                    .unwrap_or(false);
-                            if use_cached {
-                                state.last_theme_sig.clear();
-                                if cover_active(&state) {
-                                    let _ = apply_cover_scheme(&mut state);
+            Ok(first) => {
+                let mut batch = vec![first];
+                while let Ok(message) = rx.try_recv() {
+                    batch.push(message);
+                }
+                let mut last: HashMap<&'static str, usize> = HashMap::new();
+                for (index, message) in batch.iter().enumerate() {
+                    if let Some(key) = coalesce_key(message) {
+                        last.insert(key, index);
+                    }
+                }
+                for (index, message) in batch.iter().enumerate() {
+                    if let Some(key) = coalesce_key(message) {
+                        if last.get(key) != Some(&index) {
+                            continue;
+                        }
+                    }
+                    let op = message.get("op").and_then(Value::as_str).unwrap_or("");
+                    match op {
+                        "look.sync" | "theme.sync" => {
+                            let wall = message
+                                .get("wallpaper")
+                                .or_else(|| message.get("path"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            if !wall.is_empty() && wall != state.wallpaper {
+                                state.wallpaper = wall;
+                                let mode = if state.dark_mode { "dark" } else { "light" };
+                                let cached_text = if state.dark_mode {
+                                    &state.scheme_text_dark
+                                } else {
+                                    &state.scheme_text_light
+                                };
+                                let cached_wall = if state.dark_mode {
+                                    &state.scheme_wall_dark
+                                } else {
+                                    &state.scheme_wall_light
+                                };
+                                let use_cached = cached_wall == &state.wallpaper
+                                    && parse_scheme_text(cached_text, Some(mode))
+                                        .map(|obj| {
+                                            let wall = state.wallpaper.clone();
+                                            apply_scheme_for_wall(&mut state, &obj, &wall)
+                                        })
+                                        .unwrap_or(false);
+                                if use_cached {
+                                    state.last_theme_sig.clear();
+                                    if cover_active(&state) {
+                                        let _ = apply_cover_scheme(&mut state);
+                                    }
+                                    prewarm(&mut state, &gen_tx);
+                                } else if state.roles.is_empty()
+                                    || state.scheme_wall != state.wallpaper
+                                {
+                                    regenerate(&mut state, &gen_tx);
                                 }
-                                prewarm(&mut state, &gen_tx);
-                            } else if state.roles.is_empty()
-                                || state.scheme_wall != state.wallpaper
-                            {
-                                regenerate(&mut state, &gen_tx);
+                                refresh_rgb_palette(&mut state);
+                                changed = true;
                             }
-                            refresh_rgb_palette(&mut state);
-                            changed = true;
                         }
-                    }
-                    "look.wallpaper" | "theme.wallpaper" => {
-                        let wall = message
-                            .get("path")
-                            .or_else(|| message.get("wallpaper"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        if wall != state.wallpaper {
-                            state.wallpaper = wall;
-                            settings::set_str("appearance", "wallpaper", &state.wallpaper);
-                            let mode = if state.dark_mode { "dark" } else { "light" };
-                            let cached_text = if state.dark_mode {
-                                &state.scheme_text_dark
-                            } else {
-                                &state.scheme_text_light
-                            };
-                            let cached_wall = if state.dark_mode {
-                                &state.scheme_wall_dark
-                            } else {
-                                &state.scheme_wall_light
-                            };
-                            let use_cached = !state.wallpaper.is_empty()
-                                && cached_wall == &state.wallpaper
-                                && parse_scheme_text(cached_text, Some(mode))
-                                    .map(|obj| {
-                                        let wall = state.wallpaper.clone();
-                                        apply_scheme_for_wall(&mut state, &obj, &wall)
-                                    })
-                                    .unwrap_or(false);
-                            if use_cached {
-                                state.last_theme_sig.clear();
-                                if cover_active(&state) {
-                                    let _ = apply_cover_scheme(&mut state);
+                        "look.wallpaper" | "theme.wallpaper" => {
+                            let wall = message
+                                .get("path")
+                                .or_else(|| message.get("wallpaper"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            if wall != state.wallpaper {
+                                state.wallpaper = wall;
+                                settings::set_str("appearance", "wallpaper", &state.wallpaper);
+                                let mode = if state.dark_mode { "dark" } else { "light" };
+                                let cached_text = if state.dark_mode {
+                                    &state.scheme_text_dark
+                                } else {
+                                    &state.scheme_text_light
+                                };
+                                let cached_wall = if state.dark_mode {
+                                    &state.scheme_wall_dark
+                                } else {
+                                    &state.scheme_wall_light
+                                };
+                                let use_cached = !state.wallpaper.is_empty()
+                                    && cached_wall == &state.wallpaper
+                                    && parse_scheme_text(cached_text, Some(mode))
+                                        .map(|obj| {
+                                            let wall = state.wallpaper.clone();
+                                            apply_scheme_for_wall(&mut state, &obj, &wall)
+                                        })
+                                        .unwrap_or(false);
+                                if use_cached {
+                                    state.last_theme_sig.clear();
+                                    if cover_active(&state) {
+                                        let _ = apply_cover_scheme(&mut state);
+                                    }
+                                    prewarm(&mut state, &gen_tx);
+                                } else if !state.wallpaper.is_empty() {
+                                    regenerate(&mut state, &gen_tx);
                                 }
-                                prewarm(&mut state, &gen_tx);
-                            } else if !state.wallpaper.is_empty() {
-                                regenerate(&mut state, &gen_tx);
+                                refresh_rgb_palette(&mut state);
+                                ctx.broadcast(&json!({
+                                    "type": "wallpaper",
+                                    "path": state.wallpaper,
+                                }));
+                                changed = true;
                             }
-                            refresh_rgb_palette(&mut state);
-                            ctx.broadcast(&json!({
-                                "type": "wallpaper",
-                                "path": state.wallpaper,
-                            }));
+                        }
+                        "look.art" | "look.cover" | "theme.art" | "media.art" => {
+                            let art = message
+                                .get("art")
+                                .or_else(|| message.get("artUrl"))
+                                .or_else(|| message.get("url"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            if set_cover_art(&mut state, art, &cover_tx, &palette_tx, &gen_tx) {
+                                changed = true;
+                            }
+                        }
+                        "theme.regenerate"
+                        | "look.regenerate"
+                        | "dynamictheme.regenerate" => {
+                            state.scheme_wall.clear();
+                            regenerate(&mut state, &gen_tx);
                             changed = true;
                         }
-                    }
-                    "look.art" | "look.cover" | "theme.art" | "media.art" => {
-                        let art = message
-                            .get("art")
-                            .or_else(|| message.get("artUrl"))
-                            .or_else(|| message.get("url"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        if set_cover_art(&mut state, art, &cover_tx, &palette_tx, &gen_tx) {
-                            changed = true;
-                        }
-                    }
-                    "theme.regenerate"
-                    | "look.regenerate"
-                    | "dynamictheme.regenerate" => {
-                        state.scheme_wall.clear();
-                        regenerate(&mut state, &gen_tx);
-                        changed = true;
-                    }
-                    "theme.setDark" | "look.setDark" | "dynamictheme.setDark" => {
-                        let dark = message
-                            .get("dark")
-                            .or_else(|| message.get("value"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(!state.dark_mode);
-                        set_dark_internal(&mut state, dark, &gen_tx);
-                        settings::set_bool("appearance", "darkMode", dark);
-                        changed = true;
-                    }
-                    "theme.toggleDark" | "dynamictheme.toggleDark" => {
-                        let dark = !state.dark_mode;
-                        set_dark_internal(&mut state, dark, &gen_tx);
-                        settings::set_bool("appearance", "darkMode", dark);
-                        changed = true;
-                    }
-                    "theme.setIconTheme" | "look.setIconTheme" | "apptheme.setIconTheme" => {
-                        let value = message
-                            .get("theme")
-                            .or_else(|| message.get("name"))
-                            .or_else(|| message.get("value"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let value = icon_theme_name(value);
-                        if value != state.icon_theme {
-                            state.icon_theme = value;
-                            settings::set_str("appearance", "iconTheme", &state.icon_theme);
-                            state.last_theme_sig.clear();
-                            changed = true;
-                        }
-                    }
-                    "theme.refreshFoot" | "look.refreshFoot" | "transparency.refreshFoot" => {
-                        changed = true;
-                    }
-                    "transparency.setTransparent"
-                    | "transparency.set"
-                    | "transparency.enable"
-                    | "transparency.disable" => {
-                        let value = match op {
-                            "transparency.enable" => true,
-                            "transparency.disable" => false,
-                            _ => message
-                                .get("value")
-                                .or_else(|| message.get("transparent"))
+                        "theme.setDark" | "look.setDark" | "dynamictheme.setDark" => {
+                            let dark = message
+                                .get("dark")
+                                .or_else(|| message.get("value"))
                                 .and_then(Value::as_bool)
-                                .unwrap_or(!state.transparency),
-                        };
-                        if value != state.transparency {
+                                .unwrap_or(!state.dark_mode);
+                            set_dark_internal(&mut state, dark, &gen_tx);
+                            settings::set_bool("appearance", "darkMode", dark);
+                            changed = true;
+                        }
+                        "theme.toggleDark" | "dynamictheme.toggleDark" => {
+                            let dark = !state.dark_mode;
+                            set_dark_internal(&mut state, dark, &gen_tx);
+                            settings::set_bool("appearance", "darkMode", dark);
+                            changed = true;
+                        }
+                        "theme.setIconTheme" | "look.setIconTheme" | "apptheme.setIconTheme" => {
+                            let value = message
+                                .get("theme")
+                                .or_else(|| message.get("name"))
+                                .or_else(|| message.get("value"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let value = icon_theme_name(value);
+                            if value != state.icon_theme {
+                                state.icon_theme = value;
+                                settings::set_str("appearance", "iconTheme", &state.icon_theme);
+                                state.last_theme_sig.clear();
+                                changed = true;
+                            }
+                        }
+                        "theme.refreshFoot" | "look.refreshFoot" | "transparency.refreshFoot" => {
+                            changed = true;
+                        }
+                        "transparency.setTransparent"
+                        | "transparency.set"
+                        | "transparency.enable"
+                        | "transparency.disable" => {
+                            let value = match op {
+                                "transparency.enable" => true,
+                                "transparency.disable" => false,
+                                _ => message
+                                    .get("value")
+                                    .or_else(|| message.get("transparent"))
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(!state.transparency),
+                            };
+                            if value != state.transparency {
+                                state.transparency = value;
+                                settings::set_bool("appearance", "transparency", value);
+                                changed = true;
+                            }
+                            let seq = message.get("seq").and_then(Value::as_i64).unwrap_or(0);
+                            state.trans_seq = state.trans_seq.max(seq);
+                            state.last_trans_publish.clear();
+                            publish = true;
+                        }
+                        "transparency.toggle" => {
+                            let value = !state.transparency;
                             state.transparency = value;
                             settings::set_bool("appearance", "transparency", value);
                             changed = true;
+                            let seq = message.get("seq").and_then(Value::as_i64).unwrap_or(0);
+                            state.trans_seq = state.trans_seq.max(seq);
+                            state.last_trans_publish.clear();
+                            publish = true;
                         }
-                    }
-                    "transparency.toggle" => {
-                        let value = !state.transparency;
-                        state.transparency = value;
-                        settings::set_bool("appearance", "transparency", value);
-                        changed = true;
-                    }
-                    "transparency.setAmount" | "transparency.setLevel" => {
-                        let value = message
-                            .get("value")
-                            .or_else(|| message.get("amount"))
-                            .and_then(Value::as_f64)
-                            .unwrap_or(state.amount);
-                        let value = (value.clamp(0.0, AMOUNT_MAX) * 100.0).round() / 100.0;
-                        state.amount = value;
-                        settings::set_f64("appearance", "transparencyAmount", value);
-                        changed = true;
-                    }
-                    "transparency.resetAmount" => {
-                        state.amount = AMOUNT_DEF;
-                        settings::set_f64("appearance", "transparencyAmount", AMOUNT_DEF);
-                        changed = true;
-                    }
-                    "blur.set" | "blur.setRadius" => {
-                        let value = message
-                            .get("value")
-                            .or_else(|| message.get("radius"))
-                            .and_then(Value::as_f64)
-                            .unwrap_or(state.blur_radius);
-                        let value = (value.clamp(0.0, RADIUS_MAX) * 10.0).round() / 10.0;
-                        state.blur_radius = value;
-                        settings::set_f64("appearance", "blurRadius", value);
-                        changed = true;
-                    }
-                    "blur.reset" => {
-                        state.blur_radius = BLUR_DEF;
-                        settings::set_f64("appearance", "blurRadius", BLUR_DEF);
-                        changed = true;
-                    }
-                    "corner.set" | "corner.setRadius" => {
-                        let value = message
-                            .get("value")
-                            .or_else(|| message.get("radius"))
-                            .and_then(Value::as_f64)
-                            .unwrap_or(state.corner_radius);
-                        let value = (value.clamp(0.0, RADIUS_MAX) * 10.0).round() / 10.0;
-                        state.corner_radius = value;
-                        settings::set_f64("appearance", "cornerRadius", value);
-                        changed = true;
-                    }
-                    "corner.reset" => {
-                        state.corner_radius = CORNER_DEF;
-                        settings::set_f64("appearance", "cornerRadius", CORNER_DEF);
-                        changed = true;
-                    }
-                    "apptheme.push" => {
-                        push_app_theme(&state);
-                        changed = true;
-                    }
-                    "apptheme.reset" => {
-                        reset_app_theme(&state.icon_theme);
-                        state.last_theme_sig.clear();
-                        changed = true;
-                    }
-                    "rgb.setEnabled" => {
-                        let value = message
-                            .get("value")
-                            .or_else(|| message.get("enabled"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(!state.rgb_enabled);
-                        if value != state.rgb_enabled {
-                            state.rgb_enabled = value;
-                            settings::set_bool("appearance", "staticRgb", value);
-                            state.rgb_last_signature.clear();
-                            if value {
-                                if state.rgb_available {
-                                    rgb_apply_now(&mut state);
-                                } else {
-                                    state.rgb_next_detect = Instant::now();
-                                }
+                        "transparency.setAmount" | "transparency.setLevel" => {
+                            let value = message
+                                .get("value")
+                                .or_else(|| message.get("amount"))
+                                .and_then(Value::as_f64)
+                                .unwrap_or(state.amount);
+                            let value = (value.clamp(0.0, AMOUNT_MAX) * 100.0).round() / 100.0;
+                            if (value - state.amount).abs() > 0.0001 {
+                                state.amount = value;
+                                settings::set_f64("appearance", "transparencyAmount", value);
+                                changed = true;
                             }
+                            let seq = message.get("seq").and_then(Value::as_i64).unwrap_or(0);
+                            state.amount_seq = state.amount_seq.max(seq);
+                            state.last_trans_publish.clear();
+                            publish = true;
+                        }
+                        "transparency.resetAmount" => {
+                            if (state.amount - AMOUNT_DEF).abs() > 0.0001 {
+                                state.amount = AMOUNT_DEF;
+                                settings::set_f64("appearance", "transparencyAmount", AMOUNT_DEF);
+                                changed = true;
+                            }
+                            let seq = message.get("seq").and_then(Value::as_i64).unwrap_or(0);
+                            state.amount_seq = state.amount_seq.max(seq);
+                            state.last_trans_publish.clear();
+                            publish = true;
+                        }
+                        "blur.set" | "blur.setRadius" => {
+                            let value = message
+                                .get("value")
+                                .or_else(|| message.get("radius"))
+                                .and_then(Value::as_f64)
+                                .unwrap_or(state.blur_radius);
+                            let value = (value.clamp(0.0, RADIUS_MAX) * 10.0).round() / 10.0;
+                            if (value - state.blur_radius).abs() > 0.0001 {
+                                state.blur_radius = value;
+                                settings::set_f64("appearance", "blurRadius", value);
+                                changed = true;
+                            }
+                            let seq = message.get("seq").and_then(Value::as_i64).unwrap_or(0);
+                            state.blur_seq = state.blur_seq.max(seq);
+                            state.last_blur_publish.clear();
+                            publish = true;
+                        }
+                        "blur.reset" => {
+                            if (state.blur_radius - BLUR_DEF).abs() > 0.0001 {
+                                state.blur_radius = BLUR_DEF;
+                                settings::set_f64("appearance", "blurRadius", BLUR_DEF);
+                                changed = true;
+                            }
+                            let seq = message.get("seq").and_then(Value::as_i64).unwrap_or(0);
+                            state.blur_seq = state.blur_seq.max(seq);
+                            state.last_blur_publish.clear();
+                            publish = true;
+                        }
+                        "corner.set" | "corner.setRadius" => {
+                            let value = message
+                                .get("value")
+                                .or_else(|| message.get("radius"))
+                                .and_then(Value::as_f64)
+                                .unwrap_or(state.corner_radius);
+                            let value = (value.clamp(0.0, RADIUS_MAX) * 10.0).round() / 10.0;
+                            if (value - state.corner_radius).abs() > 0.0001 {
+                                state.corner_radius = value;
+                                settings::set_f64("appearance", "cornerRadius", value);
+                                changed = true;
+                            }
+                            let seq = message.get("seq").and_then(Value::as_i64).unwrap_or(0);
+                            state.corner_seq = state.corner_seq.max(seq);
+                            state.last_corner_publish.clear();
+                            publish = true;
+                        }
+                        "corner.reset" => {
+                            if (state.corner_radius - CORNER_DEF).abs() > 0.0001 {
+                                state.corner_radius = CORNER_DEF;
+                                settings::set_f64("appearance", "cornerRadius", CORNER_DEF);
+                                changed = true;
+                            }
+                            let seq = message.get("seq").and_then(Value::as_i64).unwrap_or(0);
+                            state.corner_seq = state.corner_seq.max(seq);
+                            state.last_corner_publish.clear();
+                            publish = true;
+                        }
+                        "apptheme.push" => {
+                            push_app_theme(&state);
                             changed = true;
                         }
-                    }
-                    "rgb.sync" | "rgb.get" => {
-                        ctx.publish(state.rgb_snapshot());
-                        if !state.rgb_available && !rgb_detecting {
-                            state.rgb_next_detect = Instant::now() + Duration::from_secs(5);
-                            spawn_rgb_detect(rgb_tx.clone());
-                            rgb_detecting = true;
+                        "apptheme.reset" => {
+                            reset_app_theme(&state.icon_theme);
+                            state.last_theme_sig.clear();
+                            changed = true;
                         }
-                    }
-                    "rgb.detect" => {
-                        if !rgb_detecting {
-                            state.rgb_next_detect = Instant::now() + Duration::from_secs(5);
-                            spawn_rgb_detect(rgb_tx.clone());
-                            rgb_detecting = true;
+                        "rgb.setEnabled" => {
+                            let value = message
+                                .get("value")
+                                .or_else(|| message.get("enabled"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(!state.rgb_enabled);
+                            if value != state.rgb_enabled {
+                                state.rgb_enabled = value;
+                                settings::set_bool("appearance", "staticRgb", value);
+                                state.rgb_last_signature.clear();
+                                if value {
+                                    if state.rgb_available {
+                                        rgb_apply_now(&mut state);
+                                    } else {
+                                        state.rgb_next_detect = Instant::now();
+                                    }
+                                }
+                                changed = true;
+                            }
                         }
-                    }
-                    _ => {}
+                        "rgb.sync" | "rgb.get" => {
+                            ctx.publish(state.rgb_snapshot());
+                            if !state.rgb_available && !rgb_detecting {
+                                state.rgb_next_detect = Instant::now() + Duration::from_secs(5);
+                                spawn_rgb_detect(rgb_tx.clone());
+                                rgb_detecting = true;
+                            }
+                        }
+                        "rgb.detect" => {
+                            if !rgb_detecting {
+                                state.rgb_next_detect = Instant::now() + Duration::from_secs(5);
+                                spawn_rgb_detect(rgb_tx.clone());
+                                rgb_detecting = true;
+                            }
+                        }
+                        _ => {}
+                        }
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}

@@ -1,6 +1,7 @@
 use std::env;
 use std::ffi::{c_int, c_void};
-use std::fs;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader};
 use std::thread;
 use std::time::Duration;
 
@@ -12,10 +13,16 @@ unsafe extern "C" {
     fn madvise(addr: *mut c_void, length: usize, advice: c_int) -> c_int;
 }
 
-struct StoreRange {
+struct Mapping {
     start: usize,
     end: usize,
+    writable: bool,
+    shared: bool,
     path: String,
+    rss: u64,
+    private_dirty: u64,
+    shared_dirty: u64,
+    accounted: bool,
 }
 
 fn parse_header(line: &str) -> Option<(usize, usize, &str, &str)> {
@@ -46,73 +53,80 @@ fn parse_kb(line: &str, prefix: &str) -> u64 {
         .unwrap_or(0)
 }
 
-fn read_store_ranges() -> Vec<StoreRange> {
-    let Ok(content) = fs::read_to_string("/proc/self/smaps") else {
-        return Vec::new();
-    };
-    let mut ranges = Vec::new();
-    let mut current: Option<(usize, usize, bool, String, u64, u64)> = None;
-
-    for line in content.lines() {
-        if let Some((start, end, perms, path)) = parse_header(line) {
-            if let Some((old_start, old_end, readable, old_path, private_dirty, shared_dirty)) = current.take() {
-                if readable && private_dirty == 0 && shared_dirty == 0 && is_store_path(&old_path) {
-                    ranges.push(StoreRange {
-                        start: old_start,
-                        end: old_end,
-                        path: old_path,
-                    });
-                }
-            }
-            current = Some((
-                start,
-                end,
-                perms.as_bytes().get(1) == Some(&b'-'),
-                path.to_string(),
-                0,
-                0,
-            ));
-            continue;
-        }
-
-        let Some((_, _, _, _, private_dirty, shared_dirty)) = current.as_mut() else {
-            continue;
-        };
-        if line.starts_with("Private_Dirty:") {
-            *private_dirty = parse_kb(line, "Private_Dirty:");
-        } else if line.starts_with("Shared_Dirty:") {
-            *shared_dirty = parse_kb(line, "Shared_Dirty:");
+fn drop_mapping(mapping: &Mapping) {
+    if mapping.rss == 0 {
+        return;
+    }
+    let is_shm = mapping.shared && mapping.path.contains("/memfd:wayland-shm");
+    let is_store = !mapping.writable
+        && mapping.private_dirty == 0
+        && mapping.shared_dirty == 0
+        && !mapping.accounted
+        && is_store_path(&mapping.path);
+    if is_shm || is_store {
+        unsafe {
+            madvise(
+                mapping.start as *mut c_void,
+                mapping.end - mapping.start,
+                MADV_DONTNEED,
+            );
         }
     }
-
-    if let Some((start, end, readable, path, private_dirty, shared_dirty)) = current {
-        if readable && private_dirty == 0 && shared_dirty == 0 && is_store_path(&path) {
-            ranges.push(StoreRange { start, end, path });
-        }
-    }
-
-    ranges
 }
 
-fn drop_mappings(store_ranges: &[StoreRange]) {
-    let Ok(content) = fs::read_to_string("/proc/self/maps") else {
+fn drop_clean_mappings() {
+    let Ok(file) = File::open("/proc/self/smaps") else {
         return;
     };
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    let mut current: Option<Mapping> = None;
 
-    for line in content.lines() {
-        let Some((start, end, perms, path)) = parse_header(line) else {
+    loop {
+        line.clear();
+        let Ok(read) = reader.read_line(&mut line) else {
+            break;
+        };
+        if read == 0 {
+            break;
+        }
+        if let Some((start, end, perms, path)) = parse_header(&line) {
+            if let Some(mapping) = current.take() {
+                drop_mapping(&mapping);
+            }
+            let bytes = perms.as_bytes();
+            current = Some(Mapping {
+                start,
+                end,
+                writable: bytes.get(1) != Some(&b'-'),
+                shared: bytes.get(3) == Some(&b's'),
+                path: path.to_string(),
+                rss: 0,
+                private_dirty: 0,
+                shared_dirty: 0,
+                accounted: false,
+            });
+            continue;
+        }
+        let Some(mapping) = current.as_mut() else {
             continue;
         };
-        let is_shm = perms.as_bytes().get(3) == Some(&b's') && path.contains("/memfd:wayland-shm");
-        let is_store = perms.as_bytes().get(1) == Some(&b'-')
-            && store_ranges
-                .iter()
-                .any(|range| range.start == start && range.end == end && range.path == path);
-        if is_shm || is_store {
-            unsafe {
-                madvise(start as *mut c_void, end - start, MADV_DONTNEED);
+        if line.starts_with("Rss:") {
+            mapping.rss = parse_kb(&line, "Rss:");
+        } else if line.starts_with("Private_Dirty:") {
+            mapping.private_dirty = parse_kb(&line, "Private_Dirty:");
+        } else if line.starts_with("Shared_Dirty:") {
+            mapping.shared_dirty = parse_kb(&line, "Shared_Dirty:");
+        } else if line.starts_with("VmFlags:") {
+            mapping.accounted = line.split_whitespace().any(|flag| flag == "ac");
+            if let Some(mapping) = current.take() {
+                drop_mapping(&mapping);
             }
         }
+    }
+
+    if let Some(mapping) = current {
+        drop_mapping(&mapping);
     }
 }
 
@@ -126,16 +140,10 @@ fn env_ms(name: &str, default: u64) -> u64 {
 fn run() {
     let delay = env_ms("LOWMEM_DELAY_MS", 3000);
     let period = env_ms("LOWMEM_PERIOD_MS", 30000);
-    let mut store_ranges = Vec::new();
     thread::sleep(Duration::from_millis(delay));
 
-    let mut tick = 0u64;
     loop {
-        if tick % 30 == 0 || store_ranges.is_empty() {
-            store_ranges = read_store_ranges();
-        }
-        drop_mappings(&store_ranges);
-        tick += 1;
+        drop_clean_mappings();
         if period == 0 {
             break;
         }

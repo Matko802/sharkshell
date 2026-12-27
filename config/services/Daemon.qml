@@ -32,6 +32,9 @@ Singleton {
   property real statsMemTotal: 0
   property bool brightnessAvailable: false
   property real brightness: -1
+  property real brightnessTarget: -1
+  property real brightnessTargetUntil: 0
+  property real brightnessQueued: -1
   property var themeRoles: ({})
   property bool themeGenerating: false
   property bool themeAppsThemed: false
@@ -154,6 +157,28 @@ Singleton {
   property int audioMicVol: -1
   property bool audioMicMuted: false
   property var audioStreams: []
+  property int audioVolTarget: -1
+  property real audioVolTargetUntil: 0
+  property int audioVolQueued: -1
+  property bool audioMutedPending: false
+  property bool audioMutedTarget: false
+  property real audioMutedTargetUntil: 0
+  property int audioMicVolTarget: -1
+  property real audioMicVolTargetUntil: 0
+  property int audioMicVolQueued: -1
+  property bool audioMicMutedPending: false
+  property bool audioMicMutedTarget: false
+  property real audioMicMutedTargetUntil: 0
+  property var audioStreamLevelTargets: ({})
+  property var audioStreamVolQueued: ({})
+  property double audioVolSeq: 0
+  property double audioVolQueuedSeq: 0
+  property double audioMutedSeq: 0
+  property double audioMicVolSeq: 0
+  property double audioMicVolQueuedSeq: 0
+  property double audioMicMutedSeq: 0
+  property double audioSeqClock: 0
+  property double audioSeqLast: 0
   property real audioLastSound: 0
   readonly property bool audioHasStreams: root.audioStreams.length > 0
   readonly property string audioIcon: root.audioMuted
@@ -585,31 +610,75 @@ Singleton {
     root.visualizerSetFollowMusic(!root.visualizerFollowMusic)
   }
 
+  function nextAudioSeq() {
+    let seq = Date.now() * 1000 + (root.audioSeqClock % 1000)
+    root.audioSeqClock = (root.audioSeqClock + 1) % 1000
+    if (seq <= root.audioSeqLast)
+      seq = root.audioSeqLast + 1
+    root.audioSeqLast = seq
+    return seq
+  }
+
   function audioSetVol(v) {
     const pct = Math.max(0, Math.min(100, Math.round(Number(v) || 0)))
+    const seq = root.nextAudioSeq()
     root.audioVol = pct
-    root.send({ op: "audio.setVol", value: pct })
+    root.audioVolTarget = pct
+    root.audioVolTargetUntil = Date.now() + 5000
+    root.audioVolSeq = seq
+    root.audioVolQueued = pct
+    root.audioVolQueuedSeq = seq
+    if (!audioVolSendTimer.running)
+      audioVolSendTimer.start()
   }
 
   function audioToggleMute() {
-    root.audioMuted = !root.audioMuted
-    root.send({ op: "audio.toggleMute" })
+    const next = !root.audioMuted
+    const seq = root.nextAudioSeq()
+    root.audioMuted = next
+    root.audioMutedPending = true
+    root.audioMutedTarget = next
+    root.audioMutedTargetUntil = Date.now() + 5000
+    root.audioMutedSeq = seq
+    root.send({ op: "audio.toggleMute", seq: seq })
   }
 
   function audioSetMicVol(v) {
     const pct = Math.max(0, Math.min(100, Math.round(Number(v) || 0)))
+    const seq = root.nextAudioSeq()
     root.audioMicVol = pct
-    root.send({ op: "audio.setMicVol", value: pct })
+    root.audioMicVolTarget = pct
+    root.audioMicVolTargetUntil = Date.now() + 5000
+    root.audioMicVolSeq = seq
+    root.audioMicVolQueued = pct
+    root.audioMicVolQueuedSeq = seq
+    if (!audioMicVolSendTimer.running)
+      audioMicVolSendTimer.start()
   }
 
   function audioToggleMicMute() {
-    root.audioMicMuted = !root.audioMicMuted
-    root.send({ op: "audio.toggleMicMute" })
+    const next = !root.audioMicMuted
+    const seq = root.nextAudioSeq()
+    root.audioMicMuted = next
+    root.audioMicMutedPending = true
+    root.audioMicMutedTarget = next
+    root.audioMicMutedTargetUntil = Date.now() + 5000
+    root.audioMicMutedSeq = seq
+    root.send({ op: "audio.toggleMicMute", seq: seq })
   }
 
   function audioSetStreamVol(id, v) {
     const pct = Math.max(0, Math.min(100, Math.round(Number(v) || 0)))
-    root.send({ op: "audio.setStreamVol", id: Number(id) || 0, value: pct })
+    const streamId = Number(id) || 0
+    const seq = root.nextAudioSeq()
+    const targets = root.audioStreamLevelTargets
+    targets[streamId] = { value: pct / 100, until: Date.now() + 5000, seq: seq }
+    root.audioStreamLevelTargets = targets
+    const queued = root.audioStreamVolQueued
+    queued[streamId] = { value: pct, seq: seq }
+    root.audioStreamVolQueued = queued
+    if (!audioStreamVolSendTimer.running)
+      audioStreamVolSendTimer.start()
   }
 
   function audioToggleStreamMute(id) {
@@ -897,7 +966,197 @@ Singleton {
   }
 
   function setBrightness(v) {
-    root.send({ op: "brightness.set", value: v })
+    const n = Math.max(0, Math.min(1, Number(v) || 0))
+    root.brightness = n
+    root.brightnessTarget = n
+    root.brightnessTargetUntil = Date.now() + 5000
+    root.brightnessQueued = n
+    if (!brightnessSendTimer.running)
+      brightnessSendTimer.start()
+  }
+
+  function applyBrightness(value) {
+    const n = Number(value)
+    if (n < 0) {
+      root.brightnessTarget = -1
+      root.brightness = -1
+      return
+    }
+    if (root.brightnessTarget >= 0) {
+      if (Math.abs(n - root.brightnessTarget) <= 0.02) {
+        root.brightnessTarget = -1
+        root.brightness = n
+      } else if (Date.now() < root.brightnessTargetUntil) {
+        return
+      } else {
+        root.brightnessTarget = -1
+        root.brightness = n
+      }
+      return
+    }
+    root.brightness = n
+  }
+
+  function applyAudioVol(value, seq) {
+    const n = Number(value)
+    if (root.audioVolTarget >= 0) {
+      if (typeof seq === "number") {
+        if (seq >= root.audioVolSeq) {
+          root.audioVolTarget = -1
+          root.audioVol = n
+        } else if (Date.now() < root.audioVolTargetUntil) {
+          return
+        } else {
+          root.audioVolTarget = -1
+          root.audioVol = n
+        }
+        return
+      }
+      if (Math.abs(n - root.audioVolTarget) <= 0.5) {
+        root.audioVolTarget = -1
+        root.audioVol = n
+      } else if (Date.now() < root.audioVolTargetUntil) {
+        return
+      } else {
+        root.audioVolTarget = -1
+        root.audioVol = n
+      }
+      return
+    }
+    root.audioVol = n
+  }
+
+  function applyAudioMuted(value, seq) {
+    const v = !!value
+    if (root.audioMutedPending) {
+      if (typeof seq === "number") {
+        if (seq >= root.audioMutedSeq) {
+          root.audioMutedPending = false
+          root.audioMuted = v
+        } else if (Date.now() < root.audioMutedTargetUntil) {
+          return
+        } else {
+          root.audioMutedPending = false
+          root.audioMuted = v
+        }
+        return
+      }
+      if (v === root.audioMutedTarget) {
+        root.audioMutedPending = false
+        root.audioMuted = v
+      } else if (Date.now() < root.audioMutedTargetUntil) {
+        return
+      } else {
+        root.audioMutedPending = false
+        root.audioMuted = v
+      }
+      return
+    }
+    root.audioMuted = v
+  }
+
+  function applyAudioMicVol(value, seq) {
+    const n = Number(value)
+    if (root.audioMicVolTarget >= 0) {
+      if (typeof seq === "number") {
+        if (seq >= root.audioMicVolSeq) {
+          root.audioMicVolTarget = -1
+          root.audioMicVol = n
+        } else if (Date.now() < root.audioMicVolTargetUntil) {
+          return
+        } else {
+          root.audioMicVolTarget = -1
+          root.audioMicVol = n
+        }
+        return
+      }
+      if (Math.abs(n - root.audioMicVolTarget) <= 0.5) {
+        root.audioMicVolTarget = -1
+        root.audioMicVol = n
+      } else if (Date.now() < root.audioMicVolTargetUntil) {
+        return
+      } else {
+        root.audioMicVolTarget = -1
+        root.audioMicVol = n
+      }
+      return
+    }
+    root.audioMicVol = n
+  }
+
+  function applyAudioMicMuted(value, seq) {
+    const v = !!value
+    if (root.audioMicMutedPending) {
+      if (typeof seq === "number") {
+        if (seq >= root.audioMicMutedSeq) {
+          root.audioMicMutedPending = false
+          root.audioMicMuted = v
+        } else if (Date.now() < root.audioMicMutedTargetUntil) {
+          return
+        } else {
+          root.audioMicMutedPending = false
+          root.audioMicMuted = v
+        }
+        return
+      }
+      if (v === root.audioMicMutedTarget) {
+        root.audioMicMutedPending = false
+        root.audioMicMuted = v
+      } else if (Date.now() < root.audioMicMutedTargetUntil) {
+        return
+      } else {
+        root.audioMicMutedPending = false
+        root.audioMicMuted = v
+      }
+      return
+    }
+    root.audioMicMuted = v
+  }
+
+  function applyAudioStreams(list, seqs) {
+    const now = Date.now()
+    const targets = root.audioStreamLevelTargets
+    const out = list.map(s => {
+      const id = Number(s.id) || 0
+      const target = targets[id]
+      if (!target)
+        return s
+      const level = Number(s.level)
+      if (seqs && typeof seqs === "object") {
+        const echoed = Number(seqs[id])
+        if (!isNaN(echoed) && echoed >= target.seq) {
+          delete targets[id]
+          return s
+        }
+        if (now < target.until) {
+          const old = root.audioStreams.find(item => Number(item.id) === id)
+          if (old)
+            return Object.assign({}, s, { level: old.level })
+          return s
+        }
+        delete targets[id]
+        return s
+      }
+      if (Math.abs(level - target.value) <= 0.005) {
+        delete targets[id]
+        return s
+      }
+      if (now < target.until) {
+        const old = root.audioStreams.find(item => Number(item.id) === id)
+        if (old)
+          return Object.assign({}, s, { level: old.level })
+        return s
+      }
+      delete targets[id]
+      return s
+    })
+    const keys = Object.keys(targets)
+    for (let i = 0; i < keys.length; i++) {
+      if (now >= targets[keys[i]].until)
+        delete targets[keys[i]]
+    }
+    root.audioStreamLevelTargets = targets
+    root.audioStreams = out
   }
 
   function setStaticRgbEnabled(v) {
@@ -1036,15 +1295,15 @@ Singleton {
       }
       if (msg.type === "audio") {
         if (msg.vol !== undefined)
-          root.audioVol = Number(msg.vol)
+          root.applyAudioVol(msg.vol, msg.vol_seq)
         if (msg.muted !== undefined)
-          root.audioMuted = !!msg.muted
+          root.applyAudioMuted(msg.muted, msg.muted_seq)
         if (msg.mic_vol !== undefined)
-          root.audioMicVol = Number(msg.mic_vol)
+          root.applyAudioMicVol(msg.mic_vol, msg.mic_vol_seq)
         if (msg.mic_muted !== undefined)
-          root.audioMicMuted = !!msg.mic_muted
+          root.applyAudioMicMuted(msg.mic_muted, msg.mic_muted_seq)
         if (msg.streams !== undefined)
-          root.audioStreams = Array.isArray(msg.streams) ? msg.streams : []
+          root.applyAudioStreams(Array.isArray(msg.streams) ? msg.streams : [], msg.stream_seqs)
         return
       }
       if (msg.type === "visualizer") {
@@ -1289,7 +1548,7 @@ Singleton {
         root.statsMemUsed = msg.mem_used || 0
         root.statsMemTotal = msg.mem_total || 0
         root.brightnessAvailable = !!msg.backlight_available
-        root.brightness = typeof msg.backlight_bright === "number" ? msg.backlight_bright : -1
+        root.applyBrightness(typeof msg.backlight_bright === "number" ? msg.backlight_bright : -1)
         root.statsUpdated()
       }
     }
@@ -1353,6 +1612,64 @@ Singleton {
 
   ListModel { id: notifCenterList }
   ListModel { id: notifPopupList }
+
+  Timer {
+    id: audioVolSendTimer
+    interval: 30
+    repeat: false
+    onTriggered: {
+      if (root.audioVolQueued < 0)
+        return
+      const pct = root.audioVolQueued
+      const seq = root.audioVolQueuedSeq
+      root.audioVolQueued = -1
+      root.send({ op: "audio.setVol", value: pct, seq: seq })
+    }
+  }
+
+  Timer {
+    id: audioMicVolSendTimer
+    interval: 30
+    repeat: false
+    onTriggered: {
+      if (root.audioMicVolQueued < 0)
+        return
+      const pct = root.audioMicVolQueued
+      const seq = root.audioMicVolQueuedSeq
+      root.audioMicVolQueued = -1
+      root.send({ op: "audio.setMicVol", value: pct, seq: seq })
+    }
+  }
+
+  Timer {
+    id: audioStreamVolSendTimer
+    interval: 30
+    repeat: false
+    onTriggered: {
+      const queued = root.audioStreamVolQueued
+      const keys = Object.keys(queued)
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i]
+        const item = queued[key]
+        delete queued[key]
+        root.send({ op: "audio.setStreamVol", id: Number(key), value: item.value, seq: item.seq })
+      }
+      root.audioStreamVolQueued = queued
+    }
+  }
+
+  Timer {
+    id: brightnessSendTimer
+    interval: 30
+    repeat: false
+    onTriggered: {
+      if (root.brightnessQueued < 0)
+        return
+      const value = root.brightnessQueued
+      root.brightnessQueued = -1
+      root.send({ op: "brightness.set", value: value })
+    }
+  }
 
   Timer {
     id: netErrTimer
