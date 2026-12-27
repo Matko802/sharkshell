@@ -123,10 +123,6 @@ impl<'a> Painter<'a> {
         }
     }
 
-    pub(crate) fn uses_gpu(&self) -> bool {
-        self.scene.is_some()
-    }
-
     pub(crate) fn set_offset_px(&mut self, x: f32, y: f32) {
         self.offset_x = x;
         self.offset_y = y;
@@ -1220,7 +1216,6 @@ pub struct TrayMenuLayout {
     pub viewport_y: f32,
     pub viewport_w: f32,
     pub viewport_h: f32,
-    pub content_height: f32,
     pub scroll: f32,
     pub max_scroll: f32,
     pub rows: Vec<TrayMenuRowHit>,
@@ -1412,7 +1407,6 @@ pub fn draw_tray_menu(
         viewport_y,
         viewport_w,
         viewport_h,
-        content_height,
         scroll,
         max_scroll,
         rows: Vec::new(),

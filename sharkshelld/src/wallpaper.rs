@@ -50,7 +50,6 @@ use wayland_client::{Connection, QueueHandle};
 const MAX_WIDTH: u32 = 1920;
 const MAX_HEIGHT: u32 = 1080;
 const SETTINGS_INTERVAL: Duration = Duration::from_millis(150);
-const MAX_TICK: Duration = Duration::from_millis(16);
 const MAX_VIDEO_FPS: u32 = 30;
 const FADE_DURATION: Duration = Duration::from_millis(360);
 const CACHE_MAGIC: &[u8; 8] = b"SHKWALL1";

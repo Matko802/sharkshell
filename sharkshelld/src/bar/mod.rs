@@ -402,7 +402,6 @@ struct VisRuntime {
     child: Option<Child>,
     generation: u64,
     wanted: bool,
-    backend_available: bool,
     visualizer_available: bool,
 }
 
@@ -428,7 +427,6 @@ impl VisRuntime {
             child: None,
             generation: 0,
             wanted: false,
-            backend_available: visualizer_available,
             visualizer_available,
         }
     }

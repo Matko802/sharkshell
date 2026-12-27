@@ -197,7 +197,6 @@ struct SliderWaveAnim {
 pub struct AudioDevice {
     pub id: i64,
     pub desc: String,
-    pub name: String,
     pub is_default: bool,
 }
 
@@ -1090,7 +1089,6 @@ pub fn collect_audio() -> AudioData {
         let device = AudioDevice {
             id,
             desc,
-            name: String::new(),
             is_default: default,
         };
         if section == 1 {
@@ -1293,9 +1291,7 @@ pub enum SettingsHit {
 #[derive(Clone, Debug)]
 struct SliderBox {
     x: f32,
-    y: f32,
     w: f32,
-    h: f32,
     id: SliderId,
 }
 
@@ -1326,15 +1322,6 @@ impl SettingsLayout {
             .rev()
             .find(|(hx, hy, hw, hh, _)| x >= *hx && x < hx + hw && y >= *hy && y < hy + hh)
             .map(|(hx, hy, _, _, hit)| (hit.clone(), *hx, *hy))
-    }
-
-    pub fn slider_at(&self, x: f32, y: f32) -> Option<SliderId> {
-        self.sliders
-            .iter()
-            .find(|slider| {
-                x >= slider.x && x < slider.x + slider.w && y >= slider.y && y < slider.y + slider.h
-            })
-            .map(|slider| slider.id.clone())
     }
 
     pub fn slider_box(&self, id: &SliderId) -> Option<(f32, f32)> {
@@ -1369,24 +1356,24 @@ pub struct SettingsMenuState {
     pub dragging: Option<SliderId>,
     pub scroll_active_until: Option<Instant>,
     pub page_pos: f32,
-    pub page_anim: Option<ScalarAnim>,
+    page_anim: Option<ScalarAnim>,
     pub card_offset: f32,
-    pub card_anim: Option<ScalarAnim>,
+    card_anim: Option<ScalarAnim>,
     pub open_pending: bool,
     pub closing: bool,
-    pub color_anims: HashMap<String, ColorAnim>,
-    pub toggle_anims: HashMap<String, ScalarAnim>,
-    pub slider_anims: HashMap<String, ScalarAnim>,
-    pub slider_waves: HashMap<String, SliderWaveAnim>,
-    pub scrollbar_anim: Option<ScalarAnim>,
+    color_anims: HashMap<String, ColorAnim>,
+    toggle_anims: HashMap<String, ScalarAnim>,
+    slider_anims: HashMap<String, ScalarAnim>,
+    slider_waves: HashMap<String, SliderWaveAnim>,
+    scrollbar_anim: Option<ScalarAnim>,
     pub tab_repeat_dir: Option<i32>,
     pub tab_repeat_interval_ms: u64,
     pub tab_repeat_at: Option<Instant>,
     pub anim_active_last: bool,
     pub pressed: Option<SettingsHit>,
     pub press_pos: Option<(f32, f32)>,
-    pub ripples: HashMap<String, RippleAnim>,
-    pub toggle_press_anims: HashMap<String, ScalarAnim>,
+    ripples: HashMap<String, RippleAnim>,
+    toggle_press_anims: HashMap<String, ScalarAnim>,
 }
 
 impl Default for SettingsMenuState {
@@ -2073,10 +2060,6 @@ impl SettingsHub {
         self.data.reload(false)
     }
 
-    pub fn set_tab_animated(&mut self, tab: usize) {
-        self.state.set_tab(tab, Instant::now());
-    }
-
     pub fn release_key(&mut self) {
         self.state.end_tab_repeat();
     }
@@ -2276,16 +2259,6 @@ impl SettingsHub {
                     ..Default::default()
                 }
             }
-        }
-    }
-
-    pub fn begin_drag(&mut self, id: SliderId) -> SettingsOutcome {
-        let now = Instant::now();
-        self.state.start_slider_wave(&format!("{:?}", id), now);
-        self.state.dragging = Some(id);
-        SettingsOutcome {
-            redraw: true,
-            ..Default::default()
         }
     }
 
@@ -4500,9 +4473,7 @@ fn draw_content_painted(
                     let hit_y = content_off_y + snap(ty - 12.0, s);
                     layout.sliders.push(SliderBox {
                         x: hit_x,
-                        y: hit_y,
                         w: tw,
-                        h: 28.0,
                         id: id.clone(),
                     });
                     layout.hits.push((
