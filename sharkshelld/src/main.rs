@@ -3,7 +3,7 @@ use std::env;
 use std::ffi::CString;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -343,6 +343,7 @@ fn launch_shell() -> ! {
     if is_client_command(&args) {
         exec_shell(&argv0, &args);
     }
+    let reload_args = args.clone();
     let mut detached = false;
     let args: Vec<String> = args
         .into_iter()
@@ -395,6 +396,11 @@ fn launch_shell() -> ! {
         detach();
     }
     prepare_runtime();
+    if detached {
+        if let Some(root) = reload_source_root() {
+            reload_start(root, reload_args);
+        }
+    }
     let child = spawn_shell(&argv0, &args);
     serve(Some(child))
 }
@@ -403,6 +409,185 @@ fn prepare_runtime() {
     settings::migrate_legacy();
     let _ = fs::create_dir_all(settings::settings_dir());
     let _ = fs::create_dir_all(cache_dir().join("sharkshell"));
+}
+
+fn reload_source_root() -> Option<PathBuf> {
+    if let Some(dir) = env::var_os("SHARKSHELL_SOURCE_DIR") {
+        let path = PathBuf::from(dir);
+        if path.join("sharkshelld/Cargo.toml").is_file() {
+            return Some(fs::canonicalize(&path).unwrap_or(path));
+        }
+    }
+    let mut dir = env::current_dir().ok()?;
+    loop {
+        if dir.join("sharkshelld/Cargo.toml").is_file() && dir.join("flake.nix").is_file() {
+            return Some(dir);
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
+}
+
+fn reload_start(root: PathBuf, args: Vec<String>) {
+    thread::spawn(move || reload_loop(root, args));
+}
+
+fn reload_loop(root: PathBuf, args: Vec<String>) {
+    loop {
+        let Some(fd) = reload_setup_watch(&root) else {
+            thread::sleep(Duration::from_secs(1));
+            continue;
+        };
+        let raw = {
+            use std::os::fd::AsRawFd;
+            fd.as_raw_fd()
+        };
+        loop {
+            if !reload_wait_events(raw, -1) {
+                break;
+            }
+            reload_debounce(raw);
+            reload_add_tree(raw, &root.join("sharkshelld/src"));
+            let Some(executable) = reload_build(&root) else {
+                continue;
+            };
+            if reload_wait_events(raw, 0) {
+                continue;
+            }
+            match Command::new(&executable).args(&args).spawn() {
+                Ok(_) => {}
+                Err(error) => reload_record(&format!(
+                    "sharkshell: reload failed to launch {}: {}\n",
+                    executable.display(),
+                    error
+                )),
+            }
+        }
+    }
+}
+
+fn reload_setup_watch(root: &Path) -> Option<OwnedFd> {
+    let base = root.join("sharkshelld");
+    let src = base.join("src");
+    if !src.is_dir() {
+        return None;
+    }
+    let raw = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    if raw < 0 {
+        return None;
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    reload_add_watch(raw, &base);
+    reload_add_tree(raw, &src);
+    Some(fd)
+}
+
+fn reload_add_tree(fd: libc::c_int, dir: &Path) {
+    reload_add_watch(fd, dir);
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            reload_add_tree(fd, &entry.path());
+        }
+    }
+}
+
+fn reload_add_watch(fd: libc::c_int, path: &Path) {
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return;
+    };
+    let mask = libc::IN_CREATE
+        | libc::IN_DELETE
+        | libc::IN_MOVED_FROM
+        | libc::IN_MOVED_TO
+        | libc::IN_MODIFY
+        | libc::IN_CLOSE_WRITE
+        | libc::IN_ATTRIB;
+    unsafe {
+        libc::inotify_add_watch(fd, path.as_ptr(), mask);
+    }
+}
+
+fn reload_wait_events(fd: libc::c_int, timeout: libc::c_int) -> bool {
+    let mut poll = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        let ready = unsafe { libc::poll(&mut poll, 1, timeout) };
+        if ready > 0 {
+            return poll.revents & libc::POLLIN != 0;
+        }
+        if ready == 0 {
+            return false;
+        }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return false;
+        }
+    }
+}
+
+fn reload_debounce(fd: libc::c_int) {
+    loop {
+        drain(fd);
+        if !reload_wait_events(fd, 120) {
+            return;
+        }
+    }
+}
+
+fn reload_build(root: &Path) -> Option<PathBuf> {
+    let log_path = cache_dir().join("sharkshell/reload.log");
+    let output = match Command::new("nix")
+        .args([
+            "build",
+            ".#sharkshell",
+            "--no-link",
+            "--print-out-paths",
+            "--print-build-logs",
+        ])
+        .current_dir(root)
+        .output()
+    {
+        Ok(output) => output,
+        Err(error) => {
+            reload_record(&format!("sharkshell: reload build failed: {}\n", error));
+            return None;
+        }
+    };
+    let mut log = output.stdout.clone();
+    log.extend_from_slice(&output.stderr);
+    let _ = fs::write(&log_path, log);
+    if !output.status.success() {
+        return None;
+    }
+    let dir = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .rev()
+        .find(|line| line.starts_with("/nix/store/"))
+        .map(PathBuf::from)?;
+    let executable = dir.join("bin/sharkshell");
+    executable.exists().then_some(executable)
+}
+
+fn reload_record(message: &str) {
+    let dir = cache_dir().join("sharkshell");
+    let _ = fs::create_dir_all(&dir);
+    if let Ok(mut file) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("reload.log"))
+    {
+        let _ = file.write_all(message.as_bytes());
+    }
 }
 
 fn main() {
