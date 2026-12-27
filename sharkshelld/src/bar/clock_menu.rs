@@ -1073,7 +1073,7 @@ impl ClockHub {
 
     pub fn handle_pointer_release(
         &mut self,
-        daemon: &DaemonState,
+        daemon: &mut DaemonState,
         x: f32,
         y: f32,
         inside: bool,
@@ -1185,7 +1185,7 @@ impl ClockHub {
 
     fn activate_hit(
         &mut self,
-        daemon: &DaemonState,
+        daemon: &mut DaemonState,
         hit: ClockHit,
         button: u32,
         layout: &ClockLayout,
@@ -1193,11 +1193,13 @@ impl ClockHub {
     ) -> ClockOutcome {
         match hit {
             ClockHit::Dnd => {
-                send_daemon(json!({"op": "notif.dnd", "value": !daemon.notif_dnd}));
+                let value = flip_toggle(daemon, &ClockHit::Dnd).unwrap_or(false);
+                send_daemon(json!({"op": "notif.dnd", "value": value}));
                 ClockOutcome::redraw()
             }
             ClockHit::StayAwake => {
-                send_daemon(json!({"op": "idle.setStayAwake", "value": !daemon.idle_stay_awake}));
+                let value = flip_toggle(daemon, &ClockHit::StayAwake).unwrap_or(false);
+                send_daemon(json!({"op": "idle.setStayAwake", "value": value}));
                 ClockOutcome::redraw()
             }
             ClockHit::Settings => {
@@ -3350,4 +3352,35 @@ pub fn draw_clock_menu(
     painter.clear_clip();
     let pix = painter.into_pixmap();
     (pix, layout)
+}
+
+fn flip_toggle(daemon: &mut DaemonState, hit: &ClockHit) -> Option<bool> {
+    match hit {
+        ClockHit::Dnd => {
+            daemon.notif_dnd = !daemon.notif_dnd;
+            Some(daemon.notif_dnd)
+        }
+        ClockHit::StayAwake => {
+            daemon.idle_stay_awake = !daemon.idle_stay_awake;
+            Some(daemon.idle_stay_awake)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggles_update_local_state_immediately() {
+        let mut daemon = DaemonState::default();
+        assert_eq!(flip_toggle(&mut daemon, &ClockHit::Dnd), Some(true));
+        assert!(daemon.notif_dnd);
+        assert_eq!(flip_toggle(&mut daemon, &ClockHit::StayAwake), Some(true));
+        assert!(daemon.idle_stay_awake);
+        assert_eq!(flip_toggle(&mut daemon, &ClockHit::Dnd), Some(false));
+        assert!(!daemon.notif_dnd);
+        assert_eq!(flip_toggle(&mut daemon, &ClockHit::Settings), None);
+    }
 }

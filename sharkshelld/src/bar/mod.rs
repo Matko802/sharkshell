@@ -3391,7 +3391,7 @@ impl App {
                     return;
                 }
                 let outcome = self.clock.handle_pointer_release(
-                    &self.state,
+                    &mut self.state,
                     cx,
                     cy,
                     inside,
