@@ -12,10 +12,22 @@ const HIDE_DELAY: Duration = Duration::from_millis(1800);
 const EXIT_DURATION: Duration = Duration::from_millis(520);
 const SOUND_DEBOUNCE: Duration = Duration::from_millis(150);
 const CARD_ANIM_DURATION: Duration = Duration::from_millis(500);
+const SLIDER_ANIM_DURATION: Duration = Duration::from_millis(500);
+const HOLD_DURATION: Duration = Duration::from_millis(2500);
+const WAVE_IN_DURATION: Duration = Duration::from_millis(180);
+const WAVE_HOLD_DURATION: Duration = Duration::from_millis(420);
+const WAVE_OUT_DURATION: Duration = Duration::from_millis(180);
+const WAVE_CYCLE_DURATION: Duration = Duration::from_millis(1400);
 const CURVE_DEFAULT_SPATIAL: [f32; 6] = [0.38, 1.21, 0.22, 1.0, 1.0, 1.0];
 const SHOWN_MARGIN: f32 = 64.0;
 const HIDDEN_MARGIN: f32 = -(CARD_HEIGHT + 20.0);
 const HIDDEN_SCALE: f32 = 0.94;
+const SLIDER_X: f32 = 64.0;
+const SLIDER_WIDTH: f32 = 242.0;
+const SLIDER_HEIGHT: f32 = 36.0;
+const WHEEL_STEP: f32 = 0.04;
+const HOLD_RELEASE: f32 = 0.01;
+const WAVE_THRESHOLD: f32 = 0.005;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VolumeHit {
@@ -32,6 +44,40 @@ pub struct VolumeOutcome {
     pub set_volume: Option<i32>,
     pub toggle_mute: bool,
     pub slider_delta: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SliderGeometry {
+    pub track_h: f32,
+    pub handle_w: f32,
+    pub handle_h: f32,
+    pub gap: f32,
+    pub handle_x: f32,
+    pub fill: f32,
+    pub remaining_x: f32,
+    pub remaining_opacity: f32,
+}
+
+pub fn outcome_messages(outcome: &VolumeOutcome) -> Vec<serde_json::Value> {
+    let mut messages = Vec::new();
+    if outcome.slider_delta != 0 {
+        messages.push(serde_json::json!({
+            "op": "ui.control.sliderDrags",
+            "delta": outcome.slider_delta
+        }));
+    }
+    if let Some(value) = outcome.set_volume {
+        messages.push(serde_json::json!({
+            "op": "audio.setVol",
+            "value": value
+        }));
+    }
+    if outcome.toggle_mute {
+        messages.push(serde_json::json!({
+            "op": "audio.toggleMute"
+        }));
+    }
+    messages
 }
 
 fn bezier_eval(values: &[f32; 6], progress: f32) -> f32 {
@@ -63,6 +109,35 @@ fn bezier_eval(values: &[f32; 6], progress: f32) -> f32 {
     let t = (lo + hi) * 0.5;
     let mt = 1.0 - t;
     3.0 * mt * mt * t * y1 + 3.0 * mt * t * t * y2 + t * t * t * y3
+}
+
+fn out_cubic(progress: f32) -> f32 {
+    let u = progress.clamp(0.0, 1.0);
+    1.0 - (1.0 - u).powi(3)
+}
+
+fn wave_fall_eval(start: Instant, from: f32, now: Instant) -> f32 {
+    let elapsed = now.saturating_duration_since(start).as_secs_f32();
+    let progress = (elapsed / WAVE_OUT_DURATION.as_secs_f32()).clamp(0.0, 1.0);
+    from * (1.0 - out_cubic(progress))
+}
+
+fn snap(v: f32, scale: f32) -> f32 {
+    let d = if scale > 0.0 { scale } else { 1.0 };
+    (v * d).round() / d
+}
+
+fn even(v: f32, scale: f32) -> f32 {
+    let d = if scale > 0.0 { scale } else { 1.0 };
+    (v * d / 2.0).round() * 2.0 / d
+}
+
+fn clamped_from_audio(audio: &AudioState) -> f32 {
+    (audio.vol.max(0) as f32 / 100.0).clamp(0.0, 1.0)
+}
+
+fn round_pct(value: f32) -> i32 {
+    ((value.clamp(0.0, 1.0) * 100.0).round() as i32).clamp(0, 100)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -124,6 +199,22 @@ pub struct VolumeOsd {
     card_margin: ScalarAnim,
     card_opacity: ScalarAnim,
     card_scale: ScalarAnim,
+    last_now: Instant,
+    last_clamped: f32,
+    dragging: bool,
+    drag_value: f32,
+    held: bool,
+    held_value: f32,
+    hold_until: Option<Instant>,
+    ready: bool,
+    pressed_icon: bool,
+    waving: bool,
+    wave_hold_until: Option<Instant>,
+    wave_rise_from: f32,
+    wave_rise_start: Instant,
+    wave_fall: Option<(Instant, f32)>,
+    phase_origin: Option<Instant>,
+    slider_visual: ScalarAnim,
 }
 
 impl VolumeOsd {
@@ -138,6 +229,22 @@ impl VolumeOsd {
             card_margin: ScalarAnim::fixed(HIDDEN_MARGIN, now),
             card_opacity: ScalarAnim::fixed(0.0, now),
             card_scale: ScalarAnim::fixed(HIDDEN_SCALE, now),
+            last_now: now,
+            last_clamped: 0.0,
+            dragging: false,
+            drag_value: 0.0,
+            held: false,
+            held_value: 0.0,
+            hold_until: None,
+            ready: false,
+            pressed_icon: false,
+            waving: false,
+            wave_hold_until: None,
+            wave_rise_from: 0.0,
+            wave_rise_start: now,
+            wave_fall: None,
+            phase_origin: None,
+            slider_visual: ScalarAnim::fixed(0.0, now),
         }
     }
 
@@ -150,6 +257,26 @@ impl VolumeOsd {
         control_open: bool,
         slider_drags: i64,
     ) -> VolumeOutcome {
+        self.last_now = now;
+        let clamped = clamped_from_audio(next);
+        self.last_clamped = clamped;
+        let old_shown = self.shown_from(clamped_from_audio(prev), now);
+        if self.held && (clamped - self.held_value).abs() <= HOLD_RELEASE {
+            self.held = false;
+            self.hold_until = None;
+        }
+        let new_shown = self.shown_from(clamped, now);
+        if new_shown != old_shown && !self.dragging {
+            let from = if self.ready {
+                self.slider_visual.eval(now)
+            } else {
+                new_shown
+            };
+            self.set_visual(from, new_shown, now);
+            if self.ready {
+                self.pulse(now);
+            }
+        }
         let changed = prev.vol != next.vol || prev.muted != next.muted;
         if now < self.arm_at || locked || control_open || !changed {
             return VolumeOutcome::default();
@@ -179,6 +306,7 @@ impl VolumeOsd {
     }
 
     pub fn tick(&mut self, now: Instant) -> VolumeOutcome {
+        self.last_now = now;
         let mut outcome = VolumeOutcome::default();
         if self.shown {
             if let Some(hide_at) = self.hide_at {
@@ -196,9 +324,57 @@ impl VolumeOsd {
                 }
             }
         }
+        if self.held {
+            if let Some(hold_until) = self.hold_until {
+                if now >= hold_until {
+                    let old_shown = self.held_value.clamp(0.0, 1.0);
+                    self.held = false;
+                    self.hold_until = None;
+                    let clamped = self.last_clamped;
+                    let new_shown = self.shown_from(clamped, now);
+                    if !self.dragging {
+                        let from = self.slider_visual.eval(now);
+                        self.set_visual(from, new_shown, now);
+                        if self.ready && new_shown != old_shown {
+                            self.pulse(now);
+                        }
+                    }
+                    outcome.redraw = true;
+                }
+            }
+        }
+        if self.waving {
+            if let Some(hold_until) = self.wave_hold_until {
+                if now >= hold_until {
+                    self.waving = false;
+                    self.wave_hold_until = None;
+                    self.wave_fall = Some((hold_until, 1.0));
+                    outcome.redraw = true;
+                }
+            }
+        }
+        if !self.waving && self.wave_fall.is_some() && self.wave_amount(now) <= WAVE_THRESHOLD {
+            self.wave_fall = None;
+            self.phase_origin = None;
+            outcome.redraw = true;
+        }
         if let Some(exit_until) = self.exit_until {
             if now >= exit_until {
                 self.exit_until = None;
+                self.dragging = false;
+                self.drag_value = 0.0;
+                self.held = false;
+                self.held_value = 0.0;
+                self.hold_until = None;
+                self.ready = false;
+                self.pressed_icon = false;
+                self.waving = false;
+                self.wave_hold_until = None;
+                self.wave_rise_from = 0.0;
+                self.wave_rise_start = now;
+                self.wave_fall = None;
+                self.phase_origin = None;
+                self.slider_visual = ScalarAnim::fixed(self.last_clamped, now);
                 self.card_margin = ScalarAnim::fixed(HIDDEN_MARGIN, now);
                 self.card_opacity = ScalarAnim::fixed(0.0, now);
                 self.card_scale = ScalarAnim::fixed(HIDDEN_SCALE, now);
@@ -232,6 +408,26 @@ impl VolumeOsd {
         self.card_margin.active(now)
             || self.card_opacity.active(now)
             || self.card_scale.active(now)
+            || (self.ready && !self.dragging && self.slider_visual.active(now))
+            || self.wave_animating(now)
+    }
+
+    fn wave_animating(&self, now: Instant) -> bool {
+        if self.waving {
+            if let Some(hold) = self.wave_hold_until {
+                if now >= hold {
+                    return wave_fall_eval(hold, 1.0, now) > WAVE_THRESHOLD;
+                }
+            }
+            if now.saturating_duration_since(self.wave_rise_start) < WAVE_IN_DURATION {
+                return true;
+            }
+            self.wave_amount(now) > WAVE_THRESHOLD
+        } else if self.wave_fall.is_some() {
+            self.wave_amount(now) > WAVE_THRESHOLD
+        } else {
+            false
+        }
     }
 
     pub fn next_deadline(&self, now: Instant) -> Option<Duration> {
@@ -253,10 +449,323 @@ impl VolumeOsd {
                 consider(anim.end());
             }
         }
+        if self.ready && !self.dragging && self.slider_visual.active(now) {
+            consider(self.slider_visual.end());
+        }
+        if self.held {
+            if let Some(hold_until) = self.hold_until {
+                consider(hold_until);
+            }
+        }
+        if self.waving {
+            if let Some(hold_until) = self.wave_hold_until {
+                consider(hold_until);
+                if now >= hold_until {
+                    consider(hold_until + WAVE_OUT_DURATION);
+                }
+            }
+            let rise_end = self.wave_rise_start + WAVE_IN_DURATION;
+            if now < rise_end {
+                consider(rise_end);
+            }
+        } else if let Some((start, _)) = self.wave_fall {
+            let end = start + WAVE_OUT_DURATION;
+            if now < end {
+                consider(end);
+            } else {
+                consider(now);
+            }
+        }
         best
     }
 
-    pub fn mark_ready(&mut self) {}
+    pub fn mark_ready(&mut self) {
+        self.ready = true;
+    }
+
+    pub fn hit_at(&self, x: f32, y: f32) -> Option<VolumeHit> {
+        if (14.0..50.0).contains(&x) && (10.0..46.0).contains(&y) {
+            Some(VolumeHit::Icon)
+        } else if (64.0..306.0).contains(&x) && (10.0..46.0).contains(&y) {
+            Some(VolumeHit::Slider)
+        } else {
+            None
+        }
+    }
+
+    pub fn slider_shown(&self, audio: &AudioState, now: Instant) -> f32 {
+        self.shown_from(clamped_from_audio(audio), now)
+    }
+
+    pub fn slider_geometry(
+        &self,
+        width: f32,
+        scale: f32,
+        audio: &AudioState,
+        now: Instant,
+    ) -> SliderGeometry {
+        let track_h = even(SLIDER_HEIGHT / 6.0, scale);
+        let handle_w = even(SLIDER_HEIGHT / 9.0, scale);
+        let handle_h = even(SLIDER_HEIGHT / 2.0, scale);
+        let gap = snap(SLIDER_HEIGHT / 6.0, scale);
+        let visual = self.visual_value(audio, now);
+        let clamped_x = (visual * width).clamp(0.0, width);
+        let handle_x = snap(clamped_x - handle_w / 2.0, scale);
+        let fill = (handle_x - gap).max(0.0);
+        let remaining_x = handle_x + handle_w + gap;
+        let remaining_opacity = (width - remaining_x).clamp(0.0, 16.0) / 16.0;
+        SliderGeometry {
+            track_h,
+            handle_w,
+            handle_h,
+            gap,
+            handle_x,
+            fill,
+            remaining_x,
+            remaining_opacity,
+        }
+    }
+
+    pub fn wave_amount(&self, now: Instant) -> f32 {
+        if self.waving {
+            if let Some(hold) = self.wave_hold_until {
+                if now >= hold {
+                    return wave_fall_eval(hold, 1.0, now);
+                }
+            }
+            let elapsed = now.saturating_duration_since(self.wave_rise_start).as_secs_f32();
+            let progress = (elapsed / WAVE_IN_DURATION.as_secs_f32()).clamp(0.0, 1.0);
+            let eased = out_cubic(progress);
+            return self.wave_rise_from + (1.0 - self.wave_rise_from) * eased;
+        }
+        self.wave_fall
+            .map_or(0.0, |(start, from)| wave_fall_eval(start, from, now))
+    }
+
+    fn wave_phase(&self, now: Instant) -> f32 {
+        if self.wave_amount(now) <= WAVE_THRESHOLD {
+            return 0.0;
+        }
+        let origin = self.phase_origin.unwrap_or(self.wave_rise_start);
+        let elapsed = now.saturating_duration_since(origin).as_secs_f32();
+        let cycle = WAVE_CYCLE_DURATION.as_secs_f32();
+        (elapsed / cycle).rem_euclid(1.0)
+    }
+
+    pub fn pointer_press(
+        &mut self,
+        x: f32,
+        y: f32,
+        audio: &AudioState,
+        now: Instant,
+    ) -> VolumeOutcome {
+        self.last_now = now;
+        self.last_clamped = clamped_from_audio(audio);
+        match self.hit_at(x, y) {
+            Some(VolumeHit::Icon) => {
+                self.pressed_icon = true;
+                VolumeOutcome::default()
+            }
+            Some(VolumeHit::Slider) => {
+                self.pressed_icon = false;
+                self.drag_value = ((x - SLIDER_X) / SLIDER_WIDTH).clamp(0.0, 1.0);
+                self.held = false;
+                self.hold_until = None;
+                self.dragging = true;
+                self.hide_at = Some(now + HIDE_DELAY);
+                self.raise_drag_wave(now);
+                VolumeOutcome {
+                    redraw: true,
+                    set_volume: Some(round_pct(self.drag_value)),
+                    slider_delta: 1,
+                    ..VolumeOutcome::default()
+                }
+            }
+            None => {
+                self.pressed_icon = false;
+                VolumeOutcome::default()
+            }
+        }
+    }
+
+    pub fn pointer_motion(
+        &mut self,
+        x: f32,
+        audio: &AudioState,
+        now: Instant,
+    ) -> VolumeOutcome {
+        self.last_now = now;
+        self.last_clamped = clamped_from_audio(audio);
+        if !self.dragging {
+            return VolumeOutcome::default();
+        }
+        self.drag_value = ((x - SLIDER_X) / SLIDER_WIDTH).clamp(0.0, 1.0);
+        self.hide_at = Some(now + HIDE_DELAY);
+        VolumeOutcome {
+            redraw: true,
+            set_volume: Some(round_pct(self.drag_value)),
+            ..VolumeOutcome::default()
+        }
+    }
+
+    pub fn pointer_release(
+        &mut self,
+        x: f32,
+        y: f32,
+        audio: &AudioState,
+        now: Instant,
+    ) -> VolumeOutcome {
+        self.last_now = now;
+        let clamped = clamped_from_audio(audio);
+        self.last_clamped = clamped;
+        if self.dragging {
+            let drag = self.drag_value.clamp(0.0, 1.0);
+            if (clamped - drag).abs() > HOLD_RELEASE {
+                self.held = true;
+                self.held_value = drag;
+                self.hold_until = Some(now + HOLD_DURATION);
+            } else {
+                self.held = false;
+                self.hold_until = None;
+            }
+            self.dragging = false;
+            let target = self.shown_from(clamped, now);
+            self.set_visual(drag, target, now);
+            self.pulse(now);
+            self.pressed_icon = false;
+            VolumeOutcome {
+                redraw: true,
+                slider_delta: -1,
+                ..VolumeOutcome::default()
+            }
+        } else {
+            let clicked = self.pressed_icon && self.hit_at(x, y) == Some(VolumeHit::Icon);
+            self.pressed_icon = false;
+            VolumeOutcome {
+                toggle_mute: clicked,
+                ..VolumeOutcome::default()
+            }
+        }
+    }
+
+    pub fn pointer_cancel(&mut self) -> VolumeOutcome {
+        if self.dragging {
+            let drag = self.drag_value.clamp(0.0, 1.0);
+            self.dragging = false;
+            self.drag_value = 0.0;
+            self.held = false;
+            self.held_value = 0.0;
+            self.hold_until = None;
+            let clamped = self.last_clamped;
+            let target = self.shown_from(clamped, self.last_now);
+            self.set_visual(drag, target, self.last_now);
+            self.pulse(self.last_now);
+            self.pressed_icon = false;
+            VolumeOutcome {
+                redraw: true,
+                slider_delta: -1,
+                ..VolumeOutcome::default()
+            }
+        } else {
+            self.pressed_icon = false;
+            VolumeOutcome::default()
+        }
+    }
+
+    pub fn wheel(&mut self, up: bool, audio: &AudioState, now: Instant) -> VolumeOutcome {
+        self.last_now = now;
+        let clamped = clamped_from_audio(audio);
+        self.last_clamped = clamped;
+        let from = self.visual_value(audio, now);
+        let base = if self.held_active(now) {
+            self.held_value
+        } else if self.dragging {
+            self.drag_value
+        } else {
+            clamped
+        };
+        let delta = if up { WHEEL_STEP } else { -WHEEL_STEP };
+        let next = (base + delta).clamp(0.0, 1.0);
+        self.held = true;
+        self.held_value = next;
+        self.hold_until = Some(now + HOLD_DURATION);
+        self.hide_at = Some(now + HIDE_DELAY);
+        if !self.dragging {
+            let target = self.shown_from(clamped, now);
+            self.set_visual(from, target, now);
+        }
+        self.pulse(now);
+        VolumeOutcome {
+            redraw: true,
+            set_volume: Some(round_pct(next)),
+            ..VolumeOutcome::default()
+        }
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.dragging
+    }
+
+    fn held_active(&self, now: Instant) -> bool {
+        self.held && self.hold_until.map_or(true, |until| now < until)
+    }
+
+    fn shown_from(&self, clamped: f32, now: Instant) -> f32 {
+        if self.dragging {
+            self.drag_value.clamp(0.0, 1.0)
+        } else if self.held_active(now) {
+            self.held_value.clamp(0.0, 1.0)
+        } else {
+            clamped.clamp(0.0, 1.0)
+        }
+    }
+
+    fn visual_value(&self, audio: &AudioState, now: Instant) -> f32 {
+        if self.dragging {
+            self.drag_value.clamp(0.0, 1.0)
+        } else if !self.ready {
+            self.slider_shown(audio, now)
+        } else {
+            self.slider_visual.eval(now)
+        }
+    }
+
+    fn set_visual(&mut self, from: f32, target: f32, now: Instant) {
+        if self.ready {
+            self.slider_visual = ScalarAnim {
+                from,
+                to: target,
+                start: now,
+                duration: SLIDER_ANIM_DURATION,
+            };
+        } else {
+            self.slider_visual = ScalarAnim::fixed(target, now);
+        }
+    }
+
+    fn pulse(&mut self, now: Instant) {
+        let current = self.wave_amount(now);
+        self.wave_rise_from = current;
+        self.wave_rise_start = now;
+        self.waving = true;
+        self.wave_hold_until = Some(now + WAVE_HOLD_DURATION);
+        self.wave_fall = None;
+        if current <= WAVE_THRESHOLD || self.phase_origin.is_none() {
+            self.phase_origin = Some(now);
+        }
+    }
+
+    fn raise_drag_wave(&mut self, now: Instant) {
+        let current = self.wave_amount(now);
+        self.wave_rise_from = current;
+        self.wave_rise_start = now;
+        self.waving = true;
+        self.wave_hold_until = None;
+        self.wave_fall = None;
+        if current <= WAVE_THRESHOLD || self.phase_origin.is_none() {
+            self.phase_origin = Some(now);
+        }
+    }
 
     fn start_open(&mut self, now: Instant) {
         self.card_margin
@@ -337,5 +846,86 @@ mod tests {
         assert!(osd.on_audio(start, &audio(10, false), &audio(20, false), false, false, 0).play_sound);
         assert!(!osd.on_audio(start + Duration::from_millis(100), &audio(20, false), &audio(30, false), false, false, 0).play_sound);
         assert!(osd.on_audio(start + Duration::from_millis(150), &audio(30, false), &audio(40, false), false, false, 0).play_sound);
+    }
+
+    fn card_x_for_slider(v: f32) -> f32 {
+        64.0 + v * 242.0
+    }
+
+    fn shown_osd(t0: Instant) -> VolumeOsd {
+        let start = t0 + Duration::from_millis(1500);
+        let mut osd = VolumeOsd::new(t0);
+        osd.on_audio(start, &audio(49, false), &audio(50, false), false, false, 0);
+        osd.begin_enter(start);
+        osd.mark_ready();
+        osd
+    }
+
+    #[test]
+    fn slider_geometry_matches_cslider_36px_metrics() {
+        let t0 = Instant::now();
+        let mut osd = VolumeOsd::new(t0);
+        let g = osd.slider_geometry(242.0, 1.0, &audio(50, false), t0);
+        assert_eq!((g.track_h, g.handle_w, g.handle_h, g.gap), (6.0, 4.0, 18.0, 6.0));
+        assert_eq!((g.handle_x, g.fill, g.remaining_x), (119.0, 113.0, 129.0));
+        assert_eq!(g.remaining_opacity, 1.0);
+        let scaled = osd.slider_geometry(242.0, 1.5, &audio(50, false), t0);
+        assert!((scaled.track_h - 6.6667).abs() < 0.01);
+        assert!((scaled.handle_h - 18.6667).abs() < 0.01);
+        let end = osd.slider_geometry(242.0, 1.0, &audio(100, false), t0);
+        assert_eq!(end.remaining_opacity, 0.0);
+    }
+
+    #[test]
+    fn drag_motion_release_and_cancel_emit_ordered_commands() {
+        let t0 = Instant::now();
+        let start = t0 + Duration::from_millis(1500);
+        let mut osd = shown_osd(t0);
+        let out = osd.pointer_press(card_x_for_slider(0.25), 28.0, &audio(50, false), start + Duration::from_millis(10));
+        assert_eq!(out.set_volume, Some(25));
+        assert_eq!(out.slider_delta, 1);
+        assert!(out.redraw);
+        assert_eq!(outcome_messages(&out), vec![
+            serde_json::json!({"op": "ui.control.sliderDrags", "delta": 1}),
+            serde_json::json!({"op": "audio.setVol", "value": 25})
+        ]);
+        let out = osd.pointer_motion(card_x_for_slider(0.75), &audio(50, false), start + Duration::from_millis(20));
+        assert_eq!((out.set_volume, out.slider_delta), (Some(75), 0));
+        let out = osd.pointer_release(card_x_for_slider(0.75), 28.0, &audio(50, false), start + Duration::from_millis(30));
+        assert_eq!(out.slider_delta, -1);
+        assert_eq!(outcome_messages(&out), vec![serde_json::json!({"op": "ui.control.sliderDrags", "delta": -1})]);
+        assert!(!osd.is_dragging());
+        assert_eq!(osd.slider_shown(&audio(50, false), start + Duration::from_millis(2500)), 0.75);
+        assert_eq!(osd.slider_shown(&audio(50, false), start + Duration::from_millis(2530)), 0.5);
+        osd.pointer_press(card_x_for_slider(0.4), 28.0, &audio(50, false), start + Duration::from_millis(3000));
+        let cancel = osd.pointer_cancel();
+        assert_eq!(cancel.slider_delta, -1);
+        assert!(!osd.is_dragging());
+    }
+
+    #[test]
+    fn icon_click_wheel_and_wave_timing_match_qml() {
+        let t0 = Instant::now();
+        let start = t0 + Duration::from_millis(1500);
+        let mut osd = shown_osd(t0);
+        assert_eq!(osd.hit_at(30.0, 28.0), Some(VolumeHit::Icon));
+        assert_eq!(osd.hit_at(card_x_for_slider(0.5), 28.0), Some(VolumeHit::Slider));
+        assert_eq!(osd.hit_at(350.0, 28.0), None);
+        assert!(!osd.pointer_press(30.0, 28.0, &audio(50, false), start).toggle_mute);
+        assert!(osd.pointer_release(30.0, 28.0, &audio(50, false), start).toggle_mute);
+        let no_click = osd.pointer_press(30.0, 28.0, &audio(50, false), start);
+        assert!(!no_click.toggle_mute);
+        assert!(!osd.pointer_release(90.0, 28.0, &audio(50, false), start).toggle_mute);
+        let out = osd.wheel(true, &audio(50, false), start);
+        assert_eq!(out.set_volume, Some(54));
+        let out = osd.wheel(true, &audio(50, false), start);
+        assert_eq!(out.set_volume, Some(58));
+        let mut wave = shown_osd(t0);
+        let change = start + Duration::from_millis(100);
+        wave.on_audio(change, &audio(50, false), &audio(60, false), false, false, 0);
+        assert!(wave.wave_amount(change + Duration::from_millis(180)) > 0.99);
+        assert!(wave.wave_amount(change + Duration::from_millis(420)) > 0.99);
+        assert!(wave.wave_amount(change + Duration::from_millis(600)) < 0.01);
+        assert!(!wave.animating(change + Duration::from_millis(700)));
     }
 }
