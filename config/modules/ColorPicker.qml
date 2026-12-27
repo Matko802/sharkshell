@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -150,6 +151,7 @@ Scope {
         required property var modelData
 
         readonly property string file: root.captures[window.modelData.name] ?? ""
+        readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
         readonly property bool focusedHere: root.focusedScreen !== null && root.focusedScreen.name === window.modelData.name
         readonly property bool ready: still.status === Image.Ready
         readonly property real ratio: still.sourceSize.width > 0 ? still.sourceSize.width / Math.max(1, window.width) : 1
@@ -223,7 +225,7 @@ Scope {
             anchors.margins: -4
             radius: width / 2
             color: "transparent"
-            border.width: 1
+            border.width: Pixel.hairline(window.dpr)
             border.color: "#66000000"
           }
 
@@ -231,7 +233,7 @@ Scope {
             anchors.fill: parent
             radius: width / 2
             color: "black"
-            border.width: 3
+            border.width: Pixel.snap(3, window.dpr)
             border.color: "#ffffff"
 
             ShaderEffectSource {
@@ -248,14 +250,14 @@ Scope {
               width: loupe.cell + 2
               height: width
               color: "transparent"
-              border.width: 1
+              border.width: Pixel.hairline(window.dpr)
               border.color: "#ffffff"
 
               Rectangle {
                 anchors.fill: parent
                 anchors.margins: -1
                 color: "transparent"
-                border.width: 1
+                border.width: Pixel.hairline(window.dpr)
                 border.color: "#99000000"
               }
             }
@@ -273,7 +275,7 @@ Scope {
           height: 36
           radius: height / 2
           color: M3.overlay(M3.surfaceContainer, 0.96)
-          border.width: 1
+          border.width: Pixel.hairline(window.dpr)
           border.color: M3.borderActive
 
           Text {

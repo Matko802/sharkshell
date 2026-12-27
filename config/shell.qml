@@ -1062,7 +1062,7 @@ ShellRoot {
                 visible: root.flow?.isResponseRequired ?? false
                 color: M3.surfaceContainerHighest
                 border.color: password.activeFocus ? M3.primary : M3.outline
-                border.width: (password.activeFocus ? 2 : 1) / (Window.window ? Window.window.devicePixelRatio : 1)
+                border.width: Pixel.snap(password.activeFocus ? 2 : 1, Window.window ? Window.window.devicePixelRatio : 1)
                 radius: M3.shapeSmall
 
                 TextInput {

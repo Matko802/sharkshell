@@ -197,7 +197,7 @@ Scope {
               clip: true
               color: M3.surfaceContainerHighest
               border.color: M3.outlineVariant
-              border.width: 2 / (Window.window ? Window.window.devicePixelRatio : 1)
+              border.width: Pixel.snap(2, Window.window ? Window.window.devicePixelRatio : 1)
               Image {
                 anchors.fill: parent
                 source: Daemon.avatarPath !== "" ? Util.fileUrl(Daemon.avatarPath) : ""
@@ -266,7 +266,7 @@ Scope {
               color: M3.surfaceContainerHighest
               border.color: lockContext.showFailure ? M3.error : (passwordBox.activeFocus ? M3.primary : M3.outline)
               radius: M3.shapeSmall
-              border.width: (passwordBox.activeFocus ? 2 : 1) / (Window.window ? Window.window.devicePixelRatio : 1)
+              border.width: Pixel.snap(passwordBox.activeFocus ? 2 : 1, Window.window ? Window.window.devicePixelRatio : 1)
 
               TextInput {
                 id: passwordBox

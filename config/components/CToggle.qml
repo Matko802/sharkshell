@@ -90,7 +90,7 @@ Switch {
 
         anchors.centerIn: parent
         width: height
-        height: parent.implicitHeight - M3.paddingMedium
+        height: Pixel.even(parent.implicitHeight - M3.paddingMedium, root.dpr)
         preferredRendererType: Shape.CurveRenderer
         asynchronous: true
 

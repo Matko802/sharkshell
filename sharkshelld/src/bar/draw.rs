@@ -834,10 +834,14 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
         .collect();
     workspaces.sort_by_key(|ws| ws.idx);
 
+    let bar_s = scale.max(0.01);
+    let tile_size = even(20.0, bar_s);
+    let tile_gap = snap(4.0, bar_s);
+    let tile_y = snap(mid_y, bar_s) - tile_size / 2.0;
+    let tile_cy = snap(mid_y, bar_s);
     let mut left_x = 0.0f32;
     if !workspaces.is_empty() {
         let mut wx = 0.0f32;
-        let tile_y = mid_y - 10.0;
         for ws in &workspaces {
             let hovered = hover == Some(&HitKind::Workspace(ws.idx));
             let color = if ws.is_urgent {
@@ -852,8 +856,8 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
             painter.fill_rrect(
                 wx,
                 tile_y,
-                20.0,
-                20.0,
+                tile_size,
+                tile_size,
                 theme.shape_small(),
                 color,
             );
@@ -866,8 +870,8 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
             };
             painter.draw_text_centered(
                 &ws.idx.to_string(),
-                wx + 10.0,
-                mid_y,
+                wx + tile_size / 2.0,
+                tile_cy,
                 11.0,
                 text_color,
             );
@@ -875,12 +879,12 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
                 kind: HitKind::Workspace(ws.idx),
                 x: wx - 4.0,
                 y: tile_y - 4.0,
-                w: 28.0,
-                h: 28.0,
+                w: tile_size + 8.0,
+                h: tile_size + 8.0,
             });
-            wx += 20.0 + 4.0;
+            wx += tile_size + tile_gap;
         }
-        left_x = wx - 4.0;
+        left_x = wx - tile_gap;
     }
 
     if let Some(win) = state.focused_window() {
@@ -888,10 +892,11 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
         let app_id = win.app_id.as_str();
         let has_icon = !app_id.is_empty();
         if has_icon {
-            let px = (16.0 * scale).round().max(1.0) as u32;
+            let icon_size = even(16.0, bar_s);
+            let px = (icon_size * bar_s).round().max(1.0) as u32;
             if let Some(icon) = painter.icons.app_icon_pixmap(app_id, px) {
-                let cx = left_x + 8.0;
-                painter.draw_pixmap_centered(&icon, cx, mid_y, 16.0, 16.0);
+                let cx = snap(left_x + 8.0, bar_s);
+                painter.draw_pixmap_centered(&icon, cx, tile_cy, icon_size, icon_size);
             }
             left_x += 16.0 + 8.0;
         }
@@ -900,17 +905,18 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
             title = title.chars().take(39).collect::<String>() + "…";
         }
         let max_width = if has_icon { 196.0 } else { 220.0 };
-        painter.draw_text_elided(&title, left_x, mid_y, 12.0, theme.fg, max_width);
+        painter.draw_text_elided(&title, left_x, tile_cy, 12.0, theme.fg, max_width);
     }
 
     let clock_text = data.clock_text;
     let clock_w = painter.text_width(clock_text, 12.0);
     let has_dot = state.notif_count > 0;
-    let row_w = clock_w + if has_dot { 8.0 + 6.0 } else { 0.0 };
-    let pill_w = row_w + 14.0;
-    let pill_h = 22.0;
+    let dot_size = even(6.0, bar_s);
+    let row_w = clock_w + if has_dot { 8.0 + dot_size } else { 0.0 };
+    let pill_w = even(row_w + 14.0, bar_s);
+    let pill_h = even(22.0, bar_s);
     let pill_x = (width - pill_w) / 2.0;
-    let pill_y = (height - pill_h) / 2.0;
+    let pill_y = tile_cy - pill_h / 2.0;
     let clock_hover = hover == Some(&HitKind::Clock);
     if clock_hover {
         painter.fill_rrect(
@@ -924,11 +930,11 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
     }
     let content_x = pill_x + (pill_w - row_w) / 2.0;
     let clock_color = if clock_hover { theme.bg } else { theme.fg };
-    let drawn_w = painter.draw_text_left(clock_text, content_x, mid_y, 12.0, clock_color);
+    let drawn_w = painter.draw_text_left(clock_text, content_x, tile_cy, 12.0, clock_color);
     if has_dot {
-        let dot_x = content_x + drawn_w + 8.0;
-        let dot_y = mid_y - 3.0;
-        painter.fill_rrect(dot_x, dot_y, 6.0, 6.0, theme.shape_full(), clock_color);
+        let dot_x = snap(content_x + drawn_w + 8.0, bar_s);
+        let dot_y = tile_cy - dot_size / 2.0;
+        painter.fill_rrect(dot_x, dot_y, dot_size, dot_size, theme.shape_full(), clock_color);
     }
     layout.hits.push(HitBox {
         kind: HitKind::Clock,
@@ -997,9 +1003,16 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
             });
         } else if *kind == 1 {
             let mut tx = rx;
+            let tray_icon = even(16.0, bar_s);
             for entry in data.tray.iter() {
                 if let Some(pix) = &entry.pixmap {
-                    painter.draw_pixmap_centered(pix, tx + 9.0, mid_y, 16.0, 16.0);
+                    painter.draw_pixmap_centered(
+                        pix,
+                        snap(tx + 9.0, bar_s),
+                        tile_cy,
+                        tray_icon,
+                        tray_icon,
+                    );
                 }
                 layout.hits.push(HitBox {
                     kind: HitKind::Tray(entry.key.clone()),
@@ -1011,7 +1024,7 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
                 tx += 18.0 + 8.0;
             }
         } else if *kind == 2 {
-            painter.draw_text_centered(&language, rx + *item_w / 2.0, mid_y, 12.0, theme.fg);
+            painter.draw_text_centered(&language, rx + *item_w / 2.0, tile_cy, 12.0, theme.fg);
             layout.hits.push(HitBox {
                 kind: HitKind::Language,
                 x: rx,
@@ -1021,8 +1034,8 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
             });
         } else {
             let qs_hover = hover == Some(&HitKind::Quick) && !menu_open;
-            let y = 4.0;
-            let h = height - 8.0;
+            let y = pill_y;
+            let h = pill_h;
             if qs_hover {
                 painter.fill_rrect(rx, y, *item_w, h, theme.shape_full(), theme.fg);
             }
@@ -1031,7 +1044,7 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
             painter.draw_material_icon(
                 data.audio.icon(),
                 row_x + 9.0,
-                mid_y,
+                tile_cy,
                 18.0,
                 audio_color,
             );
@@ -1045,7 +1058,7 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
             painter.draw_material_icon(
                 state.network_icon(),
                 row_x + 18.0 + 8.0 + 9.0,
-                mid_y,
+                tile_cy,
                 18.0,
                 net_color,
             );
@@ -1053,7 +1066,7 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
                 painter.draw_material_icon(
                     &icon,
                     row_x + 18.0 + 8.0 + 18.0 + 8.0 + 9.0,
-                    mid_y,
+                    tile_cy,
                     18.0,
                     audio_color,
                 );
@@ -1252,12 +1265,11 @@ struct MenuRowSpec {
 
 impl MenuRowSpec {
     fn height(&self, scale: f32) -> f32 {
-        let h = if self.separator {
-            9.0
+        if self.separator {
+            snap(9.0, scale)
         } else {
-            28.0
-        };
-        snap(h, scale)
+            even(28.0, scale)
+        }
     }
 }
 
@@ -1330,6 +1342,11 @@ fn text_line_height(fonts: &Fonts, size: f32, scale: f32) -> f32 {
 
 fn snap(v: f32, scale: f32) -> f32 {
     (v * scale).round() / scale
+}
+
+fn even(v: f32, scale: f32) -> f32 {
+    let s = scale.max(0.01);
+    (v * s / 2.0).round() * 2.0 / s
 }
 
 pub fn tray_menu_card_size(
@@ -1488,16 +1505,18 @@ fn draw_tray_menu_row(
     theme: &Theme,
     scale: f32,
 ) {
+    let s = scale.max(0.01);
     if spec.separator {
+        let hairline = 1.0 / s;
         let line_w = (w - 16.0).max(0.0);
         let line_x = x + (w - line_w) / 2.0;
-        let line_y = y + (h - 1.0) / 2.0;
+        let line_y = snap(y + (h - hairline) / 2.0, s);
         let alpha = (theme.on_surface_variant.a as f32 * 0.4).round() as u8;
         let color = Color {
             a: alpha,
             ..theme.on_surface_variant
         };
-        p.fill_rect(line_x, line_y, line_w, 1.0, color);
+        p.fill_rect(line_x, line_y, line_w, hairline, color);
         return;
     }
     if hovered && spec.enabled {
@@ -1509,31 +1528,34 @@ fn draw_tray_menu_row(
         };
         p.fill_rrect(x, y, w, h, theme.shape_small(), color);
     }
-    let mid_y = y + h / 2.0;
-    let icon_cx = x + 10.0 + 8.0;
+    let mid_y = snap(y + h / 2.0, s);
+    let icon_cx = snap(x + 10.0 + 8.0, s);
     if spec.checkable {
         if spec.checked {
-            p.draw_material_icon("check", icon_cx, mid_y, 14.0, theme.on_surface);
+            let check_size = even(14.0, s);
+            p.draw_material_icon("check", icon_cx, mid_y, check_size, theme.on_surface);
         } else {
-            let hw = 1.0 / scale.max(0.01);
+            let hw = 1.0 / s;
+            let box = even(8.0, s);
             p.stroke_rect(
-                icon_cx - 4.0,
-                mid_y - 4.0,
-                8.0,
-                8.0,
+                icon_cx - box / 2.0,
+                mid_y - box / 2.0,
+                box,
+                box,
                 hw,
                 theme.outline_role,
             );
         }
     } else if !spec.icon_name.is_empty() {
-        let px = (16.0 * scale).round().max(1.0) as u32;
+        let icon_size = even(16.0, s);
+        let px = (icon_size * s).round().max(1.0) as u32;
         let pix = if spec.icon_name.starts_with('/') {
             p.icons.file_pixmap(Path::new(&spec.icon_name), px)
         } else {
             p.icons.themed_pixmap(&spec.icon_name, px)
         };
         if let Some(pix) = pix {
-            p.draw_pixmap_centered(&pix, icon_cx, mid_y, 16.0, 16.0);
+            p.draw_pixmap_centered(&pix, icon_cx, mid_y, icon_size, icon_size);
         }
     }
     let text_x = x + 10.0 + 16.0 + 8.0;
@@ -1546,7 +1568,8 @@ fn draw_tray_menu_row(
     };
     p.draw_text_elided(&spec.text, text_x, mid_y, 12.0, color, max_w);
     if spec.show_arrow {
-        let arrow_cx = x + w - 10.0 - 7.0;
-        p.draw_material_icon("chevron-right", arrow_cx, mid_y, 14.0, theme.on_surface);
+        let arrow_size = even(14.0, s);
+        let arrow_cx = snap(x + w - 10.0, s) - arrow_size / 2.0;
+        p.draw_material_icon("chevron-right", arrow_cx, mid_y, arrow_size, theme.on_surface);
     }
 }

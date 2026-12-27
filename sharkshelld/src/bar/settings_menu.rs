@@ -2666,6 +2666,11 @@ fn snap(v: f32, scale: f32) -> f32 {
     (v * s).round() / s
 }
 
+fn even(v: f32, scale: f32) -> f32 {
+    let s = scale.max(0.01);
+    (v * s / 2.0).round() * 2.0 / s
+}
+
 impl PageItem {
     fn height(&self, scale: f32) -> f32 {
         let h = match self {
@@ -2687,7 +2692,12 @@ impl PageItem {
             PageItem::AvatarFile { .. } => 62.0,
             PageItem::AboutHeader => 124.0,
         };
-        snap(h, scale)
+        match self {
+            PageItem::Gap(_) | PageItem::Divider { .. } | PageItem::GroupBegin | PageItem::GroupEnd => {
+                snap(h, scale)
+            }
+            _ => even(h, scale),
+        }
     }
 
     fn action(&self) -> Option<Action> {
@@ -3245,12 +3255,16 @@ fn draw_row_icon(
     cy: f32,
     active: bool,
     background: Color,
+    scale: f32,
 ) {
+    let size = even(34.0, scale);
+    let cx = snap(cx, scale);
+    let cy = snap(cy, scale);
     painter.fill_rrect(
-        cx - 17.0,
-        cy - 17.0,
-        34.0,
-        34.0,
+        cx - size / 2.0,
+        cy - size / 2.0,
+        size,
+        size,
         theme.shape_full(),
         background,
     );
@@ -3305,13 +3319,20 @@ fn draw_slider_track(
     value: f32,
     wave_amount: f32,
     wave_phase: f32,
+    scale: f32,
 ) {
-    let track_h = 4.0;
-    let handle_w = 4.0;
-    let handle_h = 14.0;
-    let gap = 4.0;
-    let cy = y;
-    let handle_x = x + value.clamp(0.0, 1.0) * w - handle_w / 2.0;
+    let s = scale.max(0.01);
+    let left = snap(x, s);
+    let right = snap(x + w, s);
+    let x = left;
+    let w = (right - left).max(0.0);
+    let track_h = even(4.0, s);
+    let handle_w = even(4.0, s);
+    let handle_h = even(14.0, s);
+    let gap = snap(4.0, s);
+    let cy = snap(y, s);
+    let center_x = snap(x + value.clamp(0.0, 1.0) * w, s);
+    let handle_x = center_x - handle_w / 2.0;
     let fill_w = (handle_x - gap - x).max(0.0);
     if fill_w > 0.0 {
         if wave_amount >= 0.01 {
@@ -3349,7 +3370,7 @@ fn draw_slider_track(
             );
         }
     }
-    let rem_x = handle_x + handle_w + gap;
+    let rem_x = snap(handle_x + handle_w + gap, s);
     let rem_w = (x + w - rem_x).max(0.0);
     if rem_w > 0.0 {
         painter.fill_rrect(
@@ -3431,11 +3452,12 @@ fn draw_content_painted(
             }
             PageItem::Section(text) => {
                 if visible {
+                    let s = scale.max(0.01);
                     draw_tracked_text(
                         painter,
                         text,
                         x0,
-                        y + h / 2.0,
+                        snap(y + h / 2.0, s),
                         10.0,
                         1.4,
                         theme.on_surface_variant,
@@ -3444,13 +3466,15 @@ fn draw_content_painted(
             }
             PageItem::Message { icon, label } => {
                 if visible {
-                    let cx = x0 + w0 / 2.0;
-                    let cy = y + 98.0;
+                    let s = scale.max(0.01);
+                    let box = even(54.0, s);
+                    let cx = snap(x0 + w0 / 2.0, s);
+                    let cy = snap(y + 98.0, s);
                     painter.fill_rrect(
-                        cx - 27.0,
-                        cy - 27.0,
-                        54.0,
-                        54.0,
+                        cx - box / 2.0,
+                        cy - box / 2.0,
+                        box,
+                        box,
                         theme.shape_full(),
                         theme.surface_container_highest,
                     );
@@ -3458,7 +3482,7 @@ fn draw_content_painted(
                     painter.draw_text_centered(
                         label,
                         cx,
-                        y + 142.0,
+                        snap(y + 142.0, s),
                         12.0,
                         theme.on_surface_variant,
                     );
@@ -3466,10 +3490,17 @@ fn draw_content_painted(
             }
             PageItem::Banner { label } => {
                 if visible {
+                    let s = scale.max(0.01);
                     painter.fill_rrect(x0, y, w0, h, theme.shape_medium(), theme.error);
                     let fg = Color::rgba(0x69, 0x00, 0x05, 255);
-                    let cy = y + h / 2.0;
-                    painter.draw_material_icon("error", x0 + 14.0 + 9.0, cy, 18.0, fg);
+                    let cy = snap(y + h / 2.0, s);
+                    painter.draw_material_icon(
+                        "error",
+                        snap(x0 + 14.0 + 9.0, s),
+                        cy,
+                        18.0,
+                        fg,
+                    );
                     painter.draw_text_elided(
                         label,
                         x0 + 14.0 + 18.0 + 10.0,
@@ -3482,25 +3513,33 @@ fn draw_content_painted(
             }
             PageItem::Profile { path, action } => {
                 if visible {
-                    let cy = y + h / 2.0;
-                    let ax = x0 + 14.0;
-                    let ay = cy - 25.0;
+                    let s = scale.max(0.01);
+                    let cy = snap(y + h / 2.0, s);
+                    let avatar = even(50.0, s);
+                    let ax = snap(x0 + 14.0, s);
+                    let ay = cy - avatar / 2.0;
                     painter.fill_rrect(
                         ax,
                         ay,
-                        50.0,
-                        50.0,
+                        avatar,
+                        avatar,
                         theme.shape_full(),
                         theme.surface_container_highest,
                     );
                     if let Some((key, pix)) = data.avatar_pixmap.as_ref() {
                         if key == path {
-                            painter.draw_pixmap_centered(pix, ax + 25.0, cy, 50.0, 50.0);
+                            painter.draw_pixmap_centered(
+                                pix,
+                                ax + avatar / 2.0,
+                                cy,
+                                avatar,
+                                avatar,
+                            );
                         }
                     } else {
                         painter.draw_text_centered(
                             "?",
-                            ax + 25.0,
+                            ax + avatar / 2.0,
                             cy,
                             20.0,
                             theme.on_surface_variant,
@@ -3509,16 +3548,16 @@ fn draw_content_painted(
                     painter.stroke_rrect(
                         ax,
                         ay,
-                        50.0,
-                        50.0,
+                        avatar,
+                        avatar,
                         theme.shape_full(),
                         border_w,
                         theme.outline_variant_role,
                     );
-                    let tx = x0 + 14.0 + 50.0 + 14.0;
-                    let bw = 70.0;
-                    let bh = 30.0;
-                    let bx = x0 + w0 - 14.0 - bw;
+                    let tx = snap(x0 + 14.0 + avatar + 14.0, s);
+                    let bw = even(70.0, s);
+                    let bh = even(30.0, s);
+                    let bx = snap(x0 + w0 - 14.0, s) - bw;
                     let by = cy - bh / 2.0;
                     let max_text = (bx - 14.0 - tx).max(10.0);
                     let title = if path.is_empty() {
@@ -3604,27 +3643,23 @@ fn draw_content_painted(
             }
             PageItem::AvatarFile { path, action } => {
                 if visible {
-                    let cy = y + h / 2.0;
-                    painter.fill_rrect(
-                        x0 + 14.0,
-                        cy - 17.0,
-                        34.0,
-                        34.0,
-                        theme.shape_full(),
-                        theme.surface_container_highest,
-                    );
-                    painter.draw_material_icon(
+                    let s = scale.max(0.01);
+                    let cy = snap(y + h / 2.0, s);
+                    draw_row_icon(
+                        painter,
+                        theme,
                         "camera-photo",
                         x0 + 31.0,
                         cy,
-                        18.0,
-                        theme.on_surface_variant,
+                        false,
+                        theme.surface_container_highest,
+                        scale,
                     );
                     let tx = x0 + 62.0;
                     let shows_clear = !path.is_empty();
-                    let bw = 66.0;
-                    let bh = 28.0;
-                    let bx = x0 + w0 - 14.0 - bw;
+                    let bw = even(66.0, s);
+                    let bh = even(28.0, s);
+                    let bx = snap(x0 + w0 - 14.0, s) - bw;
                     let by = cy - bh / 2.0;
                     let max_text = if shows_clear {
                         (bx - 14.0 - tx).max(10.0)
@@ -3706,7 +3741,8 @@ fn draw_content_painted(
             }
             PageItem::AboutHeader => {
                 if visible {
-                    let cy = y + h / 2.0;
+                    let s = scale.max(0.01);
+                    let cy = snap(y + h / 2.0, s);
                     painter.draw_text_left("SharkShell", x0 + 18.0, cy - 12.0, 21.0, theme.on_surface);
                     painter.draw_text_left(
                         &format!("v{}", env!("CARGO_PKG_VERSION")),
@@ -3716,12 +3752,14 @@ fn draw_content_painted(
                         theme.on_surface_variant,
                     );
                     if let Some(logo) = data.logo.as_ref() {
+                        let logo_size = even(100.0, s);
+                        let logo_cx = snap(x0 + w0 - 12.0, s) - logo_size / 2.0;
                         painter.draw_pixmap_centered(
                             logo,
-                            x0 + w0 - 12.0 - 50.0,
+                            logo_cx,
                             cy,
-                            100.0,
-                            100.0,
+                            logo_size,
+                            logo_size,
                         );
                     }
                 }
@@ -3760,7 +3798,8 @@ fn draw_content_painted(
                     } else {
                         theme.on_surface_variant
                     };
-                    let cy = y + h / 2.0;
+                    let s = scale.max(0.01);
+                    let cy = snap(y + h / 2.0, s);
                     let icon_bg_target = if active_row {
                         theme.on_primary
                     } else {
@@ -3773,7 +3812,7 @@ fn draw_content_painted(
                         DURATION_SLOW_EFFECTS,
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
-                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg);
+                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg, scale);
                     let label_y = if subtitle.is_empty() { cy } else { cy - 7.0 };
                     painter.draw_text_elided(label, x0 + 62.0, label_y, 13.0, fg, w0 - 62.0 - 36.0);
                     if !subtitle.is_empty() {
@@ -3786,11 +3825,12 @@ fn draw_content_painted(
                             w0 - 62.0 - 36.0,
                         );
                     }
+                    let chev_size = even(18.0, s);
                     painter.draw_material_icon(
                         "chevron-right",
-                        x0 + w0 - 23.0,
+                        snap(x0 + w0 - 14.0, s) - chev_size / 2.0,
                         cy,
-                        18.0,
+                        chev_size,
                         if active_row { theme.on_primary } else { theme.on_surface_variant },
                     );
                     draw_state_ripple(
@@ -3849,7 +3889,8 @@ fn draw_content_painted(
                     } else {
                         theme.on_surface_variant
                     };
-                    let cy = y + h / 2.0;
+                    let s = scale.max(0.01);
+                    let cy = snap(y + h / 2.0, s);
                     let icon_bg_target = if active_row {
                         theme.on_primary
                     } else {
@@ -3862,7 +3903,9 @@ fn draw_content_painted(
                         DURATION_SLOW_EFFECTS,
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
-                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg);
+                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg, scale);
+                    let right = snap(x0 + w0 - 14.0, s);
+                    let chev_size = even(18.0, s);
                     let value_w = painter.text_width(value, 11.0);
                     painter.draw_text_elided(
                         label,
@@ -3874,16 +3917,16 @@ fn draw_content_painted(
                     );
                     painter.draw_text_left(
                         value,
-                        x0 + w0 - 14.0 - 18.0 - 14.0 - value_w,
+                        right - 18.0 - 14.0 - value_w,
                         cy,
                         11.0,
                         muted,
                     );
                     painter.draw_material_icon(
                         "chevron-right",
-                        x0 + w0 - 23.0,
+                        right - chev_size / 2.0,
                         cy,
-                        18.0,
+                        chev_size,
                         if active_row { theme.on_primary } else { theme.on_surface_variant },
                     );
                     draw_state_ripple(
@@ -3943,7 +3986,8 @@ fn draw_content_painted(
                     } else {
                         theme.on_surface_variant
                     };
-                    let cy = y + h / 2.0;
+                    let s = scale.max(0.01);
+                    let cy = snap(y + h / 2.0, s);
                     let icon_bg_target = if active_row {
                         theme.on_primary
                     } else {
@@ -3956,7 +4000,13 @@ fn draw_content_painted(
                         DURATION_SLOW_EFFECTS,
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
-                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg);
+                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg, scale);
+                    let sw = even(51.0, s);
+                    let sh = even(30.0, s);
+                    let knob = even(26.0, s);
+                    let inset = 2.0 / s;
+                    let sx = snap(x0 + w0 - 14.0, s) - sw;
+                    let sy = snap(cy - sh / 2.0, s);
                     let label_y = if subtitle.is_empty() { cy } else { cy - 7.0 };
                     painter.draw_text_elided(
                         label,
@@ -3964,7 +4014,7 @@ fn draw_content_painted(
                         label_y,
                         13.0,
                         fg,
-                        w0 - 62.0 - 14.0 - 51.0 - 14.0,
+                        w0 - 62.0 - 14.0 - sw - 14.0,
                     );
                     if !subtitle.is_empty() {
                         painter.draw_text_elided(
@@ -3973,16 +4023,9 @@ fn draw_content_painted(
                             cy + 9.0,
                             11.0,
                             muted,
-                            w0 - 62.0 - 14.0 - 51.0 - 14.0,
+                            w0 - 62.0 - 14.0 - sw - 14.0,
                         );
                     }
-                    let s = scale.max(0.01);
-                    let sw = (51.0 * s / 2.0).round() * 2.0 / s;
-                    let sh = (30.0 * s / 2.0).round() * 2.0 / s;
-                    let knob = (26.0 * s / 2.0).round() * 2.0 / s;
-                    let inset = 2.0 / s;
-                    let sx = snap(x0 + w0 - 14.0, s) - sw;
-                    let sy = snap(cy - sh / 2.0, s);
                     let toggle_pressed = state.pressed.as_ref()
                         == Some(&SettingsHit::Row(action.clone()))
                         && state
@@ -4035,7 +4078,7 @@ fn draw_content_painted(
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
                     painter.fill_rrect(kx, ky, knob, knob, theme.shape_full(), knob_color);
-                    let icon_size = 18.0;
+                    let icon_size = even(18.0, s);
                     let ix = kx + (knob - icon_size) / 2.0;
                     let iy = ky + (knob - icon_size) / 2.0;
                     let check_color = state.color_anim(
@@ -4125,7 +4168,8 @@ fn draw_content_painted(
                     } else {
                         theme.on_surface_variant
                     };
-                    let cy = y + h / 2.0;
+                    let s = scale.max(0.01);
+                    let cy = snap(y + h / 2.0, s);
                     let icon_bg_target = if active_row {
                         theme.on_primary
                     } else {
@@ -4138,11 +4182,11 @@ fn draw_content_painted(
                         DURATION_SLOW_EFFECTS,
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
-                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg);
-                    let bw = 72.0;
-                    let bh = 28.0;
-                    let bx = x0 + w0 - 14.0 - bw;
-                    let by = cy - bh / 2.0;
+                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg, scale);
+                    let bw = even(72.0, s);
+                    let bh = even(28.0, s);
+                    let bx = snap(x0 + w0 - 14.0, s) - bw;
+                    let by = snap(cy - bh / 2.0, s);
                     painter.draw_text_elided(
                         label,
                         x0 + 62.0,
@@ -4266,7 +4310,8 @@ fn draw_content_painted(
                     } else {
                         theme.on_surface_variant
                     };
-                    let cy = y + h / 2.0;
+                    let s = scale.max(0.01);
+                    let cy = snap(y + h / 2.0, s);
                     let choice_icon_target = if on {
                         theme.on_primary
                     } else if *dimmed {
@@ -4281,20 +4326,15 @@ fn draw_content_painted(
                         DURATION_SLOW_EFFECTS,
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
-                    painter.fill_rrect(
-                        x0 + 14.0,
-                        cy - 17.0,
-                        34.0,
-                        34.0,
-                        theme.shape_full(),
-                        choice_icon_bg,
-                    );
-                    painter.draw_material_icon(
+                    draw_row_icon(
+                        painter,
+                        theme,
                         icon,
                         x0 + 31.0,
                         cy,
-                        19.0,
-                        if on { theme.primary } else { muted },
+                        on,
+                        choice_icon_bg,
+                        scale,
                     );
                     let label_y = if subtitle.is_empty() { cy } else { cy - 7.0 };
                     painter.draw_text_elided(
@@ -4316,11 +4356,12 @@ fn draw_content_painted(
                         );
                     }
                     if *selected {
+                        let chev_size = even(18.0, s);
                         painter.draw_material_icon(
                             "check",
-                            x0 + w0 - 23.0,
+                            snap(x0 + w0 - 14.0, s) - chev_size / 2.0,
                             cy,
-                            18.0,
+                            chev_size,
                             if on { theme.on_primary } else { theme.primary },
                         );
                     }
@@ -4356,10 +4397,11 @@ fn draw_content_painted(
                 id,
             } => {
                 if visible {
-                    let cy = y + 20.0;
+                    let s = scale.max(0.01);
+                    let cy = snap(y + 20.0, s);
                     painter.draw_material_icon(
                         icon,
-                        x0 + 14.0 + 9.5,
+                        snap(x0 + 14.0 + 9.5, s),
                         cy,
                         19.0,
                         theme.on_surface_variant,
@@ -4373,7 +4415,9 @@ fn draw_content_painted(
                         w0 - 45.0 - 14.0 - 22.0 - 14.0 - painter.text_width(text, 11.0) - 8.0,
                     );
                     let text_w = painter.text_width(text, 11.0);
-                    let reset_x = x0 + w0 - 14.0 - 22.0;
+                    let reset_size = even(22.0, s);
+                    let reset_x = snap(x0 + w0 - 14.0, s) - reset_size;
+                    let reset_y = snap(y + 9.0, s);
                     painter.draw_text_left(
                         text,
                         reset_x - 12.0 - text_w,
@@ -4396,17 +4440,17 @@ fn draw_content_painted(
                     if reset_bg.a > 0 {
                         painter.fill_rrect(
                             reset_x,
-                            y + 9.0,
-                            22.0,
-                            22.0,
+                            reset_y,
+                            reset_size,
+                            reset_size,
                             theme.shape_full(),
                             reset_bg,
                         );
                     }
                     painter.draw_material_icon(
                         "refresh",
-                        reset_x + 11.0,
-                        cy,
+                        reset_x + reset_size / 2.0,
+                        snap(reset_y + reset_size / 2.0, s),
                         14.0,
                         theme.on_surface,
                     );
@@ -4415,9 +4459,9 @@ fn draw_content_painted(
                         state,
                         &format!("reset:{:?}", id),
                         reset_x,
-                        y + 9.0,
-                        22.0,
-                        22.0,
+                        reset_y,
+                        reset_size,
+                        reset_size,
                         theme.shape_full(),
                         theme.on_surface,
                         &SettingsHit::Reset(id.clone()),
@@ -4425,14 +4469,14 @@ fn draw_content_painted(
                     );
                     layout.hits.push((
                         content_off_x + reset_x,
-                        content_off_y + y + 9.0,
-                        22.0,
-                        22.0,
+                        content_off_y + reset_y,
+                        reset_size,
+                        reset_size,
                         SettingsHit::Reset(id.clone()),
                     ));
-                    let tx = x0 + 14.0 + 31.0;
-                    let tw = (w0 - 14.0 - 31.0 - 14.0).max(10.0);
-                    let ty = y + 45.0;
+                    let tx = snap(x0 + 14.0 + 31.0, s);
+                    let tw = (snap(x0 + w0 - 14.0, s) - tx).max(10.0);
+                    let ty = snap(y + 45.0, s);
                     let dragging = state.dragging.as_ref() == Some(id);
                     let visual = state.slider_visual(
                         &format!("{:?}", id),
@@ -4450,9 +4494,10 @@ fn draw_content_painted(
                         visual,
                         wave_amount,
                         wave_phase,
+                        scale,
                     );
                     let hit_x = content_off_x + tx;
-                    let hit_y = content_off_y + ty - 12.0;
+                    let hit_y = content_off_y + snap(ty - 12.0, s);
                     layout.sliders.push(SliderBox {
                         x: hit_x,
                         y: hit_y,
@@ -4477,8 +4522,10 @@ fn draw_content_painted(
                 right,
             } => {
                 if visible {
-                    let ox = x0 + *indent;
-                    let ow = (w0 - *indent - *right).max(10.0);
+                    let s = scale.max(0.01);
+                    let ox = snap(x0 + *indent, s);
+                    let ow = (snap(x0 + w0 - *right, s) - ox).max(10.0);
+                    let cy = snap(y + h / 2.0, s);
                     let hovered = state.hover == Some(SettingsHit::Option(action.clone()));
                     let bg = state.color_anim(
                         &format!("option:{:?}", action),
@@ -4496,15 +4543,15 @@ fn draw_content_painted(
                     if bg.a > 0 {
                         painter.fill_rrect(ox, y, ow, h, theme.shape_full(), bg);
                     }
-                    let mut tx = ox + 12.0;
+                    let mut tx = snap(ox + 12.0, s);
                     if *selected {
-                        painter.draw_material_icon("check", tx + 7.5, y + h / 2.0, 15.0, theme.primary);
+                        painter.draw_material_icon("check", tx + 7.5, cy, 15.0, theme.primary);
                         tx += 25.0;
                     }
                     painter.draw_text_elided(
                         label,
                         tx,
-                        y + h / 2.0,
+                        cy,
                         11.0,
                         theme.on_surface,
                         ox + ow - tx - 12.0,
@@ -4539,12 +4586,15 @@ fn draw_content_painted(
                 right,
             } => {
                 if visible {
-                    let sx = x0 + *indent;
-                    let sw = (w0 - *indent - *right).max(10.0);
-                    let sh = 34.0;
+                    let s = scale.max(0.01);
+                    let sx = snap(x0 + *indent, s);
+                    let sw = (snap(x0 + w0 - *right, s) - sx).max(10.0);
+                    let sy = snap(y, s);
+                    let sh = even(34.0, s);
+                    let cy = snap(sy + sh / 2.0, s);
                     painter.fill_rrect(
                         sx,
-                        y,
+                        sy,
                         sw,
                         sh,
                         theme.shape_full(),
@@ -4552,7 +4602,7 @@ fn draw_content_painted(
                     );
                     painter.stroke_rrect(
                         sx,
-                        y,
+                        sy,
                         sw,
                         sh,
                         theme.shape_full(),
@@ -4565,8 +4615,8 @@ fn draw_content_painted(
                     );
                     painter.draw_material_icon(
                         "search",
-                        sx + 12.0 + 7.5,
-                        y + sh / 2.0,
+                        snap(sx + 12.0 + 7.5, s),
+                        cy,
                         15.0,
                         theme.on_surface_variant,
                     );
@@ -4576,20 +4626,22 @@ fn draw_content_painted(
                     } else {
                         theme.on_surface
                     };
-                    painter.draw_text_left(display, sx + 12.0 + 15.0 + 8.0, y + sh / 2.0, 11.0, color);
+                    let text_x = snap(sx + 12.0 + 15.0 + 8.0, s);
+                    painter.draw_text_left(display, text_x, cy, 11.0, color);
                     if *active && !text.is_empty() {
                         let tw = painter.text_width(text, 11.0);
+                        let cursor_margin = snap(8.0, s);
                         painter.fill_rect(
-                            sx + 12.0 + 15.0 + 8.0 + tw + 1.0,
-                            y + 8.0,
-                            1.0,
-                            sh - 16.0,
+                            text_x + tw + 1.0,
+                            sy + cursor_margin,
+                            border_w,
+                            (sh - cursor_margin * 2.0).max(0.0),
                             theme.primary,
                         );
                     }
                     layout.hits.push((
                         content_off_x + sx,
-                        content_off_y + y,
+                        content_off_y + sy,
                         sw,
                         sh,
                         SettingsHit::Search,
@@ -4598,7 +4650,8 @@ fn draw_content_painted(
             }
             PageItem::Info { label, value } => {
                 if visible {
-                    let cy = y + h / 2.0;
+                    let s = scale.max(0.01);
+                    let cy = snap(y + h / 2.0, s);
                     painter.draw_text_elided(
                         label,
                         x0 + 18.0,
@@ -4729,19 +4782,31 @@ pub fn draw_settings_menu(
         border_w,
         theme.primary,
     );
+    let s = scale.max(0.01);
+    let header_size = even(34.0, s);
+    let header_cx = snap(33.0, s);
+    let header_cy = snap(31.0, s);
     painter.fill_rrect(
-        16.0,
-        14.0,
-        34.0,
-        34.0,
+        header_cx - header_size / 2.0,
+        header_cy - header_size / 2.0,
+        header_size,
+        header_size,
         theme.shape_full(),
         theme.secondary_container,
     );
-    painter.draw_material_icon("settings", 33.0, 31.0, 20.0, theme.on_secondary_container);
+    painter.draw_material_icon("settings", header_cx, header_cy, 20.0, theme.on_secondary_container);
     painter.draw_text_left("Settings", 60.0, 25.0, 15.0, theme.on_surface);
     painter.draw_text_left("SharkShell", 60.0, 41.0, 10.0, theme.on_surface_variant);
+    let tab_x = snap(12.0, s);
+    let tab_w = even(snap(208.0 - 12.0, s) - tab_x, s);
+    let tab_h = even(41.0, s);
+    let tab_pitch = tab_h + snap(2.0, s);
+    let tab_y0 = snap(62.0, s);
+    let tab_icon_cx = snap(35.5, s);
+    let tab_text_x = snap(57.0, s);
     for (idx, (name, glyph)) in TABS.iter().enumerate() {
-        let ty = 62.0 + idx as f32 * 43.0;
+        let ty = tab_y0 + idx as f32 * tab_pitch;
+        let cy = ty + tab_h / 2.0;
         let active = idx == state.tab;
         let hovered = state.hover == Some(SettingsHit::Tab(idx));
         let target_bg = if active {
@@ -4759,29 +4824,29 @@ pub fn draw_settings_menu(
             Ease::Curve(&CURVE_SLOW_EFFECTS),
         );
         if bg.a > 0 {
-            painter.fill_rrect(12.0, ty, 184.0, 41.0, theme.shape_full(), bg);
+            painter.fill_rrect(tab_x, ty, tab_w, tab_h, theme.shape_full(), bg);
         }
         let fg = if active {
             theme.on_secondary_container
         } else {
             theme.on_surface_variant
         };
-        painter.draw_material_icon(glyph, 35.5, ty + 20.5, 19.0, fg);
-        painter.draw_text_left(name, 57.0, ty + 20.5, 12.0, fg);
+        painter.draw_material_icon(glyph, tab_icon_cx, cy, 19.0, fg);
+        painter.draw_text_left(name, tab_text_x, cy, 12.0, fg);
         draw_state_ripple(
             &mut painter,
             state,
             &format!("tab:{}", idx),
-            12.0,
+            tab_x,
             ty,
-            184.0,
-            41.0,
+            tab_w,
+            tab_h,
             theme.shape_full(),
             theme.on_surface,
             &SettingsHit::Tab(idx),
             now,
         );
-        layout.hits.push((12.0, ty, 184.0, 41.0, SettingsHit::Tab(idx)));
+        layout.hits.push((tab_x, ty, tab_w, tab_h, SettingsHit::Tab(idx)));
     }
     painter.fill_rect(
         208.0 - border_w,
@@ -4804,20 +4869,25 @@ pub fn draw_settings_menu(
         DURATION_DEFAULT_EFFECTS,
         Ease::Curve(&CURVE_DEFAULT_EFFECTS),
     );
+    let close_size = even(34.0, s);
+    let close_x = snap(width - 14.0, s) - close_size;
+    let close_y = snap(15.0, s);
+    let close_cx = close_x + close_size / 2.0;
+    let close_cy = close_y + close_size / 2.0;
     if close_bg.a > 0 {
         painter.fill_rrect(
-            width - 48.0,
-            15.0,
-            34.0,
-            34.0,
+            close_x,
+            close_y,
+            close_size,
+            close_size,
             theme.shape_full(),
             close_bg,
         );
     }
     painter.draw_material_icon(
         "close",
-        width - 31.0,
-        32.0,
+        close_cx,
+        close_cy,
         18.0,
         theme.on_surface,
     );
@@ -4825,16 +4895,16 @@ pub fn draw_settings_menu(
         &mut painter,
         state,
         "close",
-        width - 48.0,
-        15.0,
-        34.0,
-        34.0,
+        close_x,
+        close_y,
+        close_size,
+        close_size,
         theme.shape_full(),
         theme.on_surface,
         &SettingsHit::Close,
         now,
     );
-    layout.hits.push((width - 48.0, 15.0, 34.0, 34.0, SettingsHit::Close));
+    layout.hits.push((close_x, close_y, close_size, close_size, SettingsHit::Close));
     let base = page_pos.floor() as i32;
     let frac = page_pos - base as f32;
     let steady = frac.abs() <= 0.0001;
@@ -4907,17 +4977,22 @@ pub fn draw_settings_menu(
     let scrollbar_alpha = state.scrollbar_alpha(now);
     if layout.max_scroll > 0.0 && scrollbar_alpha > 0.001 {
         let mut painter = Painter::new_on_existing(main_pix, scale, fonts, icons);
-        let track_x = layout.content_x + layout.content_w - 11.0;
-        let track_y = layout.content_y;
-        let track_h = layout.content_h;
+        let s = scale.max(0.01);
+        let thumb_w = even(4.0, s);
+        let track_x = snap(layout.content_x + layout.content_w - 7.0, s) - thumb_w;
+        let track_y = snap(layout.content_y, s);
+        let track_h = snap(layout.content_h, s);
         let total_h = layout.content_h + layout.max_scroll;
-        let thumb_h = (track_h * layout.content_h / total_h).max(24.0);
-        let thumb_y = track_y
-            + (track_h - thumb_h) * (state.scroll / layout.max_scroll).clamp(0.0, 1.0);
+        let thumb_h = even((track_h * layout.content_h / total_h).max(24.0), s);
+        let thumb_y = snap(
+            track_y
+                + (track_h - thumb_h) * (state.scroll / layout.max_scroll).clamp(0.0, 1.0),
+            s,
+        );
         painter.fill_rrect(
             track_x,
             thumb_y,
-            4.0,
+            thumb_w,
             thumb_h,
             theme.shape_full(),
             blend(theme.on_surface_variant, scrollbar_alpha),

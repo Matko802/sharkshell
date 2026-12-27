@@ -590,7 +590,7 @@ Scope {
                 cellHeight: root.imgCellH
                 model: root.imageEntries
                 currentIndex: root.selIdx
-                highlight: Rectangle { color: "transparent"; border.color: M3.primary; border.width: 2 / (Window.window ? Window.window.devicePixelRatio : 1); radius: M3.shapeMedium }
+                highlight: Rectangle { color: "transparent"; border.color: M3.primary; border.width: Pixel.snap(2, Window.window ? Window.window.devicePixelRatio : 1); radius: M3.shapeMedium }
                 highlightMoveDuration: 120
 
                 delegate: Rectangle {

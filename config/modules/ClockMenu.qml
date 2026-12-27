@@ -917,7 +917,7 @@ Item {
                       color: "transparent"
                       border.color: M3.outlineVariant
                       radius: M3.shapeMedium
-                      border.width: 1 / root.dpr
+                      border.width: Pixel.hairline(root.dpr)
                       ColumnLayout {
                         anchors.fill: parent
                         anchors.margins: 8
@@ -1198,7 +1198,7 @@ Item {
                               color: M3.surfaceContainerHighest
                               border.color: M3.outlineVariant
                               radius: M3.shapeMedium
-                              border.width: 1 / root.dpr
+                              border.width: Pixel.hairline(root.dpr)
                               RowLayout {
                                 anchors.fill: parent
                                 spacing: 0
@@ -1309,7 +1309,7 @@ Item {
                                 radius: M3.shapeFull
                                 color: progressBar.hovered ? M3.surfaceContainerHighest : M3.outlineVariant
                                 border.color: M3.outlineVariant
-                                border.width: progressBar.hovered ? 1 / root.dpr : 0
+                                border.width: progressBar.hovered ? Pixel.hairline(root.dpr) : 0
                                 clip: true
                                 property real fillW: width * Math.max(0, Math.min(1, Daemon.mediaPosition / Math.max(1, Daemon.mediaLength)))
                                 Behavior on width { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
@@ -1449,7 +1449,7 @@ Item {
                                 anchors.fill: parent
                                 color: (tabHover.containsMouse) ? M3.overlay(M3.surfaceOn, 0.08) : "transparent"
                                 border.color: M3.outlineVariant
-                                border.width: (tabHover.containsMouse) ? 1 / root.dpr : 0
+                                border.width: (tabHover.containsMouse) ? Pixel.hairline(root.dpr) : 0
                                 radius: M3.shapeFull
                               }
                               RowLayout {
@@ -1543,7 +1543,7 @@ Item {
 
     color: "transparent"
     radius: M3.shapeLarge
-    border.width: 1 / root.dpr
+    border.width: Pixel.hairline(root.dpr)
     border.color: M3.outlineVariant
     clip: true
 

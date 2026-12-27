@@ -11,6 +11,8 @@ import qs.utils
 Scope {
   id: root
 
+  readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
+
   property bool opened: false
   property bool closePending: false
   property bool editingDir: false
@@ -925,7 +927,7 @@ Scope {
           anchors.margins: 3
           radius: M3.shapeMedium
           color: modelData.filePath === page.picker.selectedImage ? M3.overlay(M3.primary, 0.16) : (gridMa.containsMouse ? M3.overlay(M3.surfaceOn, 0.08) : "transparent")
-          border.width: gridMa.containsMouse || modelData.filePath === page.picker.selectedImage ? 2 / (Window.window ? Window.window.devicePixelRatio : 1) : 0
+          border.width: gridMa.containsMouse || modelData.filePath === page.picker.selectedImage ? Pixel.snap(2, root.dpr) : 0
           border.color: modelData.filePath === page.picker.selectedImage ? M3.primary : M3.outline
         }
 
@@ -972,7 +974,7 @@ Scope {
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.bottom: parent.bottom
-          height: 1
+          height: Pixel.hairline(root.dpr)
           opacity: 0.55
           gradient: Gradient {
             orientation: Gradient.Horizontal
