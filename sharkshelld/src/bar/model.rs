@@ -66,6 +66,7 @@ pub struct Theme {
     pub secondary_container: Color,
     pub on_secondary_container: Color,
     pub error: Color,
+    pub tertiary: Color,
     pub dark: bool,
     pub icon_theme: String,
     pub transparent: bool,
@@ -96,6 +97,7 @@ impl Default for Theme {
             secondary_container: Color::rgba(0x4d, 0x4b, 0x4d, 255),
             on_secondary_container: Color::rgba(0xec, 0xe6, 0xe9, 255),
             error: Color::rgba(0xff, 0x55, 0x55, 255),
+            tertiary: Color::rgba(0x7d, 0xd2, 0xc9, 255),
             dark: true,
             icon_theme: "sharkshell-material".to_string(),
             transparent: false,
@@ -260,6 +262,35 @@ impl BatteryState {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct NotificationItem {
+    pub notif_id: i64,
+    pub app: String,
+    pub desktop_entry: String,
+    pub app_name: String,
+    pub app_icon: String,
+    pub summary: String,
+    pub body: String,
+    pub urgency: i64,
+    pub image: String,
+    pub time: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MediaPlayer {
+    pub key: String,
+    pub identity: String,
+    pub track_title: String,
+    pub track_artist: String,
+    pub track_album: String,
+    pub track_art_url: String,
+    pub is_playing: bool,
+    pub position: f64,
+    pub length: f64,
+    pub position_supported: bool,
+    pub length_supported: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct DaemonState {
     pub theme: Theme,
@@ -274,6 +305,24 @@ pub struct DaemonState {
     pub layout_current: usize,
     pub overview_open: bool,
     pub niri_available: bool,
+    pub notifications: Vec<NotificationItem>,
+    pub notif_dnd: bool,
+    pub notif_revision: i64,
+    pub media_players: usize,
+    pub media_index: usize,
+    pub media_current: Option<MediaPlayer>,
+    pub media_position: f64,
+    pub media_length: f64,
+    pub stats_cpu: i64,
+    pub stats_mem: i64,
+    pub stats_disk: i64,
+    pub stats_gpu: i64,
+    pub idle_stay_awake: bool,
+    pub vis_mode: String,
+    pub vis_bars: i64,
+    pub vis_fps: i64,
+    pub vis_wave_smoothing: f64,
+    pub vis_available: bool,
 }
 
 impl Default for DaemonState {
@@ -291,6 +340,24 @@ impl Default for DaemonState {
             layout_current: 0,
             overview_open: false,
             niri_available: false,
+            notifications: Vec::new(),
+            notif_dnd: false,
+            notif_revision: 0,
+            media_players: 0,
+            media_index: 0,
+            media_current: None,
+            media_position: 0.0,
+            media_length: 0.0,
+            stats_cpu: -1,
+            stats_mem: -1,
+            stats_disk: -1,
+            stats_gpu: -1,
+            idle_stay_awake: false,
+            vis_mode: "bars".to_string(),
+            vis_bars: 48,
+            vis_fps: 15,
+            vis_wave_smoothing: 0.5,
+            vis_available: false,
         }
     }
 }
@@ -470,6 +537,155 @@ impl DaemonState {
                     .unwrap_or(0);
                 true
             }
+            "notifications" => {
+                self.notif_dnd = msg
+                    .get("dnd")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(self.notif_dnd);
+                self.notif_revision = msg
+                    .get("revision")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(self.notif_revision);
+                if let Some(meaningful) = msg.get("meaningful_count").and_then(Value::as_i64) {
+                    self.notif_count = meaningful;
+                }
+                self.notifications = msg
+                    .get("notifications")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .map(|item| {
+                                let text = |key: &str| {
+                                    item.get(key)
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string()
+                                };
+                                NotificationItem {
+                                    notif_id: item
+                                        .get("notifId")
+                                        .and_then(Value::as_i64)
+                                        .unwrap_or(0),
+                                    app: text("app"),
+                                    desktop_entry: text("desktopEntry"),
+                                    app_name: text("appName"),
+                                    app_icon: text("appIcon"),
+                                    summary: text("summary"),
+                                    body: text("body"),
+                                    urgency: item
+                                        .get("urgency")
+                                        .and_then(Value::as_i64)
+                                        .unwrap_or(0),
+                                    image: text("image"),
+                                    time: text("time"),
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                true
+            }
+            "media" => {
+                self.media_players = msg
+                    .get("players")
+                    .and_then(Value::as_array)
+                    .map(|list| list.len())
+                    .unwrap_or(0);
+                self.media_index = msg
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                self.media_current = msg
+                    .get("current")
+                    .filter(|value| value.is_object())
+                    .map(|item| {
+                        let text = |key: &str| {
+                            item.get(key)
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string()
+                        };
+                        MediaPlayer {
+                            key: text("key"),
+                            identity: text("identity"),
+                            track_title: text("trackTitle"),
+                            track_artist: text("trackArtist"),
+                            track_album: text("trackAlbum"),
+                            track_art_url: text("trackArtUrl"),
+                            is_playing: item
+                                .get("isPlaying")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                            position: item
+                                .get("position")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0),
+                            length: item
+                                .get("length")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0),
+                            position_supported: item
+                                .get("positionSupported")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                            length_supported: item
+                                .get("lengthSupported")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                        }
+                    });
+                self.media_position = self
+                    .media_current
+                    .as_ref()
+                    .filter(|cur| cur.position_supported)
+                    .map(|cur| cur.position)
+                    .unwrap_or(0.0);
+                self.media_length = self
+                    .media_current
+                    .as_ref()
+                    .filter(|cur| cur.length_supported)
+                    .map(|cur| cur.length)
+                    .unwrap_or(0.0);
+                true
+            }
+            "stats" => {
+                let field = |key: &str| msg.get(key).and_then(Value::as_i64).unwrap_or(-1);
+                self.stats_cpu = field("cpu");
+                self.stats_mem = field("mem");
+                self.stats_disk = field("disk");
+                self.stats_gpu = field("gpu");
+                true
+            }
+            "idle" => {
+                self.idle_stay_awake = msg
+                    .get("stay_awake")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(self.idle_stay_awake);
+                true
+            }
+            "visualizer" => {
+                if let Some(mode) = msg.get("mode").and_then(Value::as_str) {
+                    self.vis_mode = mode.to_string();
+                }
+                if let Some(bars) = msg.get("bars").and_then(Value::as_i64) {
+                    self.vis_bars = bars;
+                }
+                if let Some(fps) = msg.get("fps").and_then(Value::as_i64) {
+                    self.vis_fps = fps;
+                }
+                if let Some(smoothing) = msg.get("wave_smoothing").and_then(Value::as_f64) {
+                    self.vis_wave_smoothing = smoothing;
+                }
+                self.vis_available = msg
+                    .get("sharkvis_available")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    || msg
+                        .get("cava_available")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                true
+            }
             _ => false,
         }
     }
@@ -526,6 +742,7 @@ impl DaemonState {
         self.theme.on_secondary_container =
             Color::from_hex(&role("on_secondary_container", "#ece6e9"), 1.0);
         self.theme.error = Color::from_hex("#ff5555", 1.0);
+        self.theme.tertiary = Color::from_hex(&role("tertiary", "#7dd2c9"), 1.0);
         if let Some(theme) = msg.get("iconTheme").and_then(Value::as_str) {
             if !theme.is_empty() {
                 self.theme.icon_theme = theme.to_string();

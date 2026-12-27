@@ -301,7 +301,7 @@ fn artwork_color_source_url(url: &str) -> String {
     out
 }
 
-fn resolve_art(url: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_art(url: &str) -> Option<PathBuf> {
     if url.starts_with("http://") || url.starts_with("https://") {
         remote_art(&artwork_color_source_url(url))
     } else {

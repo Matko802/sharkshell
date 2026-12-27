@@ -846,7 +846,7 @@ fn rgba_to_pixmap(image: image::RgbaImage) -> Option<Pixmap> {
     Pixmap::from_vec(raw, size)
 }
 
-fn decode_pixmap_file(path: &Path) -> Option<Pixmap> {
+pub(crate) fn decode_pixmap_file(path: &Path) -> Option<Pixmap> {
     let bytes = fs::read(path).ok()?;
     let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
     let (w, h) = image.dimensions();
