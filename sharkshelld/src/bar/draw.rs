@@ -751,6 +751,185 @@ impl<'a> Painter<'a> {
         self.stroke_rrect(x, y, w, h, 0.0, width, color);
     }
 
+    pub(crate) fn stroke_arc(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        start: f32,
+        sweep: f32,
+        width: f32,
+        color: Color,
+    ) {
+        if radius <= 0.0 || sweep.abs() < 0.0001 || width <= 0.0 || color.a == 0 {
+            return;
+        }
+        let steps = ((sweep.abs() / std::f32::consts::TAU) * 96.0)
+            .ceil()
+            .max(2.0) as usize;
+        let mut points = Vec::with_capacity(steps + 1);
+        for i in 0..=steps {
+            let a = start + sweep * (i as f32 / steps as f32);
+            points.push((cx + radius * a.cos(), cy + radius * a.sin()));
+        }
+        self.stroke_polyline(&points, width, color);
+    }
+
+    pub(crate) fn wrap_text_lines(&self, text: &str, size: f32, max_width: f32) -> Vec<String> {
+        if text.is_empty() || max_width <= 0.0 {
+            return Vec::new();
+        }
+        let mut lines = Vec::new();
+        for para in text.split('\n') {
+            let mut current = String::new();
+            for word in para.split_whitespace() {
+                if current.is_empty() {
+                    current.push_str(word);
+                    continue;
+                }
+                let candidate = format!("{} {}", current, word);
+                if self.text_width(&candidate, size) <= max_width {
+                    current = candidate;
+                } else {
+                    lines.push(std::mem::take(&mut current));
+                    current.push_str(word);
+                }
+            }
+            lines.push(current);
+        }
+        while lines.len() > 1 && lines.last().map_or(false, |line| line.is_empty()) {
+            lines.pop();
+        }
+        if lines.len() == 1 && lines[0].is_empty() {
+            lines.clear();
+        }
+        lines
+    }
+
+    pub(crate) fn draw_text_wrapped(
+        &mut self,
+        text: &str,
+        x: f32,
+        top_y: f32,
+        max_width: f32,
+        line_height: f32,
+        size: f32,
+        color: Color,
+        max_lines: usize,
+    ) -> f32 {
+        if text.is_empty() || max_width <= 0.0 || max_lines == 0 || color.a == 0 {
+            return 0.0;
+        }
+        let lines = self.wrap_text_lines(text, size, max_width);
+        let total = lines.len();
+        let count = total.min(max_lines);
+        for (index, line) in lines.iter().take(count).enumerate() {
+            let mid_y = top_y + line_height * (index as f32 + 0.5);
+            if index + 1 == count && total > max_lines {
+                self.draw_text_elided(line, x, mid_y, size, color, max_width);
+            } else {
+                self.draw_text_left(line, x, mid_y, size, color);
+            }
+        }
+        line_height * count as f32
+    }
+
+    pub(crate) fn draw_pixmap_rect(
+        &mut self,
+        pix: &Pixmap,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        cover: bool,
+    ) {
+        self.draw_pixmap_transformed(pix, x, y, w, h, radius, 0.0, cover);
+    }
+
+    pub(crate) fn draw_pixmap_rotated(
+        &mut self,
+        pix: &Pixmap,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        rotation_deg: f32,
+        cover: bool,
+    ) {
+        self.draw_pixmap_transformed(pix, x, y, w, h, radius, rotation_deg, cover);
+    }
+
+    fn draw_pixmap_transformed(
+        &mut self,
+        pix: &Pixmap,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        rotation_deg: f32,
+        cover: bool,
+    ) {
+        if pix.width() == 0 || pix.height() == 0 || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let s = self.scale;
+        let dw = (w * s).round().max(1.0);
+        let dh = (h * s).round().max(1.0);
+        let Some(mut tmp) = Pixmap::new(dw as u32, dh as u32) else {
+            return;
+        };
+        let sw = pix.width() as f32;
+        let sh = pix.height() as f32;
+        let sx = dw / sw;
+        let sy = dh / sh;
+        let k = if cover { sx.max(sy) } else { sx.min(sy) };
+        let ox = (dw - sw * k) / 2.0;
+        let oy = (dh - sh * k) / 2.0;
+        let mask = if radius > 0.0 {
+            let r = (radius * s).round().max(0.0).min(dw / 2.0).min(dh / 2.0);
+            let mut pb = PathBuilder::new();
+            pb.move_to(r, 0.0);
+            pb.line_to(dw - r, 0.0);
+            pb.quad_to(dw, 0.0, dw, r);
+            pb.line_to(dw, dh - r);
+            pb.quad_to(dw, dh, dw - r, dh);
+            pb.line_to(r, dh);
+            pb.quad_to(0.0, dh, 0.0, dh - r);
+            pb.line_to(0.0, r);
+            pb.quad_to(0.0, 0.0, r, 0.0);
+            pb.close();
+            let path = pb.finish();
+            let mut mask = Mask::new(dw as u32, dh as u32);
+            if let (Some(path), Some(mask_ref)) = (path, mask.as_mut()) {
+                mask_ref.fill_path(&path, FillRule::Winding, true, Transform::identity());
+            }
+            mask
+        } else {
+            None
+        };
+        let mut transform = Transform::from_row(k, 0.0, 0.0, k, ox, oy);
+        if rotation_deg != 0.0 {
+            transform = transform.post_rotate_at(rotation_deg, dw / 2.0, dh / 2.0);
+        }
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bicubic,
+            ..Default::default()
+        };
+        tmp.as_mut().draw_pixmap(
+            0,
+            0,
+            pix.as_ref(),
+            &paint,
+            transform,
+            mask.as_ref(),
+        );
+        let rendered = Rc::new(tmp);
+        self.draw_pixmap_at(&rendered, x, y);
+    }
+
     pub(crate) fn stroke_polyline(&mut self, points: &[(f32, f32)], width: f32, color: Color) {
         if points.len() < 2 || color.a == 0 {
             return;
@@ -1565,5 +1744,56 @@ fn draw_tray_menu_row(
         let arrow_size = even(14.0, s);
         let arrow_cx = snap(x + w - 10.0, s) - arrow_size / 2.0;
         p.draw_material_icon("chevron-right", arrow_cx, mid_y, arrow_size, theme.on_surface);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn painter_setup() -> (Fonts, IconCache) {
+        (Fonts::load(), IconCache::new("sharkshell-material".to_string()))
+    }
+
+    #[test]
+    fn stroke_arc_draws_ring_without_filling_center() {
+        let mut pix = Pixmap::new(64, 64).unwrap();
+        pix.fill(tiny_skia::Color::TRANSPARENT);
+        let (fonts, mut icons) = painter_setup();
+        let mut p = Painter::new_on_existing(pix, 1.0, &fonts, &mut icons);
+        p.stroke_arc(
+            32.0,
+            32.0,
+            20.0,
+            -std::f32::consts::FRAC_PI_2,
+            std::f32::consts::TAU,
+            3.0,
+            Color::rgba(255, 0, 0, 255),
+        );
+        let pix = p.into_pixmap();
+        assert!(pix.pixel(32, 12).unwrap().alpha() > 0);
+        assert_eq!(pix.pixel(32, 32).unwrap().alpha(), 0);
+    }
+
+    #[test]
+    fn draw_pixmap_rect_clips_corners_with_radius() {
+        let mut src = Pixmap::new(4, 4).unwrap();
+        src.fill(tiny_skia::Color::from_rgba8(255, 0, 0, 255));
+        let mut dst = Pixmap::new(20, 20).unwrap();
+        dst.fill(tiny_skia::Color::TRANSPARENT);
+        let (fonts, mut icons) = painter_setup();
+        let mut p = Painter::new_on_existing(dst, 1.0, &fonts, &mut icons);
+        p.draw_pixmap_rect(&src, 0.0, 0.0, 20.0, 20.0, 10.0, true);
+        let pix = p.into_pixmap();
+        assert!(pix.pixel(10, 10).unwrap().alpha() > 0);
+        assert_eq!(pix.pixel(0, 0).unwrap().alpha(), 0);
+    }
+
+    #[test]
+    fn wrap_text_lines_keeps_paragraphs_and_limits() {
+        let (fonts, mut icons) = painter_setup();
+        let p = Painter::new_on_existing(Pixmap::new(8, 8).unwrap(), 1.0, &fonts, &mut icons);
+        let lines = p.wrap_text_lines("first\nsecond", 12.0, 1000.0);
+        assert_eq!(lines, vec!["first".to_string(), "second".to_string()]);
     }
 }

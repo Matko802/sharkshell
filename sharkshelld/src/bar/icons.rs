@@ -207,6 +207,18 @@ pub fn material_codepoint(name: &str) -> Option<u32> {
         "hibernate" => 0xF03D,
         "check" => 0xE5CA,
         "chevron-right" => 0xE5CC,
+        "chevron-left" => 0xE5CB,
+        "notifications-disabled" => 0xE7F6,
+        "coffee" => 0xEFEF,
+        "coffee-off" => 0xEFEF,
+        "clear_all" => 0xE0B8,
+        "expand_more" => 0xE5CF,
+        "expand_less" => 0xE5CE,
+        "brand-speedtest" => 0xE9E4,
+        "database" => 0xE1DB,
+        "player-skip-back" => 0xE045,
+        "player-skip-forward" => 0xE044,
+        "player-play" => 0xE037,
         "search" => 0xE8B6,
         "push_pin" => 0xF10D,
         _ => return None,
@@ -699,4 +711,30 @@ fn pixmaps_to_pixmap(list: &[(i32, i32, Vec<u8>)], px: u32) -> Option<Pixmap> {
         None,
     );
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clock_menu_icons_are_mapped() {
+        for name in [
+            "notifications-disabled",
+            "coffee",
+            "coffee-off",
+            "clear_all",
+            "expand_more",
+            "expand_less",
+            "brand-speedtest",
+            "database",
+            "player-skip-back",
+            "player-skip-forward",
+            "player-play",
+            "chevron-left",
+        ] {
+            assert!(material_codepoint(name).is_some(), "missing {name}");
+        }
+        assert_eq!(material_codepoint("not-a-real-icon"), None);
+    }
 }
