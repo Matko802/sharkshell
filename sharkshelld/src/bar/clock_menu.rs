@@ -20,6 +20,7 @@ const CURVE_FAST_SPATIAL: [f32; 6] = [0.42, 1.67, 0.21, 0.9, 1.0, 1.0];
 const CURVE_DEFAULT_SPATIAL: [f32; 6] = [0.38, 1.21, 0.22, 1.0, 1.0, 1.0];
 const CURVE_DEFAULT_EFFECTS: [f32; 6] = [0.34, 0.8, 0.34, 1.0, 1.0, 1.0];
 const CURVE_SLOW_EFFECTS: [f32; 6] = [0.34, 0.88, 0.34, 1.0, 1.0, 1.0];
+const CURVE_STANDARD: [f32; 6] = [0.2, 0.0, 0.0, 1.0, 1.0, 1.0];
 const CONTENT_Y: f32 = 46.0;
 const DURATION_FAST_SPATIAL: Duration = Duration::from_millis(350);
 const DURATION_SLOW_EFFECTS: Duration = Duration::from_millis(300);
@@ -28,6 +29,7 @@ const DURATION_DEFAULT_EFFECTS: Duration = Duration::from_millis(200);
 const DURATION_FAST_EFFECTS: Duration = Duration::from_millis(150);
 const DURATION_SWIPE: Duration = Duration::from_millis(260);
 const DURATION_HOVER: Duration = Duration::from_millis(120);
+const DURATION_RIPPLE: Duration = Duration::from_millis(600);
 const DURATION_EXPAND: Duration = Duration::from_millis(500);
 const DURATION_DISMISS: Duration = Duration::from_millis(240);
 const DURATION_CLEAR: Duration = Duration::from_millis(230);
@@ -304,6 +306,45 @@ struct NotifDrag {
 }
 
 #[derive(Clone, Debug)]
+struct RippleAnim {
+    press_x: f32,
+    press_y: f32,
+    start: Instant,
+    fade_start: Option<Instant>,
+}
+
+fn ripple_end_radius(x: f32, y: f32, w: f32, h: f32) -> f32 {
+    let d0 = x * x + y * y;
+    let dx = x - w;
+    let d1 = dx * dx + y * y;
+    let dy = y - h;
+    let d2 = x * x + dy * dy;
+    let d3 = dx * dx + dy * dy;
+    d0.max(d1).max(d2).max(d3).sqrt() * 1.3
+}
+
+fn clock_hit_key(hit: &ClockHit) -> Option<String> {
+    match hit {
+        ClockHit::Dnd => Some("dnd".to_string()),
+        ClockHit::StayAwake => Some("stay_awake".to_string()),
+        ClockHit::Settings => Some("settings".to_string()),
+        ClockHit::Tab(index) => Some(format!("tab:{}", index)),
+        ClockHit::CalPrev => Some("cal_prev".to_string()),
+        ClockHit::CalNext => Some("cal_next".to_string()),
+        ClockHit::CalTitle => Some("cal_title".to_string()),
+        ClockHit::NotifClearAll => Some("notif_clear".to_string()),
+        ClockHit::MediaPrev => Some("media_prev".to_string()),
+        ClockHit::MediaPlay => Some("media_play".to_string()),
+        ClockHit::MediaNext => Some("media_next".to_string()),
+        ClockHit::NotifGroup(_)
+        | ClockHit::NotifRow(_)
+        | ClockHit::NotifDismiss(_)
+        | ClockHit::MediaProgress
+        | ClockHit::MediaPlayer(_) => None,
+    }
+}
+
+#[derive(Clone, Debug)]
 struct DismissAnim {
     start: Instant,
     dir: i32,
@@ -350,6 +391,7 @@ pub struct ClockMenuState {
     pub scrubbing: bool,
     drag: Option<NotifDrag>,
     dismiss_anims: HashMap<i64, DismissAnim>,
+    ripples: HashMap<String, RippleAnim>,
     pub anim_active_last: bool,
 }
 
@@ -385,6 +427,7 @@ impl Default for ClockMenuState {
             scrubbing: false,
             drag: None,
             dismiss_anims: HashMap::new(),
+            ripples: HashMap::new(),
             anim_active_last: false,
         }
     }
@@ -420,6 +463,7 @@ impl ClockMenuState {
         self.scrubbing = false;
         self.drag = None;
         self.dismiss_anims.clear();
+        self.ripples.clear();
         self.anim_active_last = false;
     }
 
@@ -435,6 +479,7 @@ impl ClockMenuState {
         self.dots_hovered = false;
         self.scrubbing = false;
         self.drag = None;
+        self.ripples.clear();
     }
 
     pub fn shift_month(&mut self, dir: i32) {
@@ -698,6 +743,62 @@ impl ClockMenuState {
         true
     }
 
+    pub fn start_ripple(&mut self, key: &str, press_x: f32, press_y: f32, now: Instant) {
+        self.ripples.retain(|_, ripple| {
+            if let Some(start) = ripple.fade_start {
+                now.saturating_duration_since(start) < DURATION_SLOW_EFFECTS
+            } else {
+                now.saturating_duration_since(ripple.start) < DURATION_RIPPLE
+            }
+        });
+        self.ripples.insert(
+            key.to_string(),
+            RippleAnim {
+                press_x,
+                press_y,
+                start: now,
+                fade_start: None,
+            },
+        );
+    }
+
+    fn ripple(
+        &mut self,
+        key: &str,
+        width: f32,
+        height: f32,
+        now: Instant,
+        pressed: bool,
+    ) -> Option<(f32, f32, f32, f32)> {
+        let anim = self.ripples.get(key)?.clone();
+        let elapsed = now.saturating_duration_since(anim.start);
+        let end_radius = ripple_end_radius(anim.press_x, anim.press_y, width, height);
+        let progress = (elapsed.as_secs_f32() / DURATION_RIPPLE.as_secs_f32()).clamp(0.0, 1.0);
+        let eased = ease_value(Ease::Curve(&CURVE_STANDARD), progress);
+        let radius = end_radius * eased;
+        let mut fade_start = anim.fade_start;
+        if fade_start.is_none() && !pressed && (elapsed >= DURATION_RIPPLE || radius > end_radius * 0.99)
+        {
+            fade_start = Some(now);
+            if let Some(entry) = self.ripples.get_mut(key) {
+                entry.fade_start = fade_start;
+            }
+        }
+        let alpha = if let Some(start) = fade_start {
+            let fade_elapsed = now.saturating_duration_since(start);
+            if fade_elapsed >= DURATION_SLOW_EFFECTS {
+                self.ripples.remove(key);
+                return None;
+            }
+            let fp = fade_elapsed.as_secs_f32() / DURATION_SLOW_EFFECTS.as_secs_f32();
+            let fe = ease_value(Ease::Curve(&CURVE_SLOW_EFFECTS), fp);
+            0.1 * (1.0 - fe)
+        } else {
+            0.1
+        };
+        Some((anim.press_x, anim.press_y, radius, alpha))
+    }
+
     pub fn animating(&self, now: Instant) -> bool {
         self.page_anim.as_ref().map(|a| a.active(now)).unwrap_or(false)
             || self.tab_repeat_dir.is_some()
@@ -706,6 +807,13 @@ impl ClockMenuState {
             || self.clear_all_at.is_some()
             || self.scalar_anims.values().any(|a| a.active(now))
             || self.color_anims.values().any(|a| a.active(now))
+            || self.ripples.values().any(|ripple| {
+                if let Some(start) = ripple.fade_start {
+                    now.saturating_duration_since(start) < DURATION_SLOW_EFFECTS
+                } else {
+                    now.saturating_duration_since(ripple.start) < DURATION_RIPPLE
+                }
+            })
             || self.dismiss_anims.values().any(|anim| {
                 !anim.sent || now.saturating_duration_since(anim.start) < DURATION_DISMISS
             })
@@ -1008,12 +1116,22 @@ impl ClockHub {
                 self.state.pressed = Some(ClockHit::CalTitle);
                 self.state.press_button = button;
                 self.state.press_pos = Some((x, y));
+                if let Some((_, rx, ry, _, _)) = layout.hit_rect_at(x, y) {
+                    self.state.start_ripple("cal_title", x - rx, y - ry, now);
+                }
                 return ClockOutcome::redraw();
             }
             return ClockOutcome::default();
         }
         self.state.press_button = button;
         self.state.press_pos = Some((x, y));
+        if let Some(hit_ref) = hit.as_ref() {
+            if let Some(key) = clock_hit_key(hit_ref) {
+                if let Some((_, rx, ry, _, _)) = layout.hit_rect_at(x, y) {
+                    self.state.start_ripple(&key, x - rx, y - ry, now);
+                }
+            }
+        }
         match hit {
             Some(ClockHit::MediaPrev) => {
                 self.state.pressed = Some(ClockHit::MediaPrev);
@@ -1415,6 +1533,38 @@ fn overlay(color: Color, alpha: f32) -> Color {
     }
 }
 
+fn draw_clock_ripple(
+    painter: &mut Painter<'_>,
+    state: &mut ClockMenuState,
+    key: &str,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    clip: (f32, f32, f32, f32, f32),
+    color: Color,
+    hit: &ClockHit,
+    now: Instant,
+) {
+    let pressed = state.pressed.as_ref() == Some(hit);
+    if let Some((press_x, press_y, circle_radius, alpha)) = state.ripple(key, w, h, now, pressed) {
+        painter.fill_circle_clipped(
+            clip.0,
+            clip.1,
+            clip.2,
+            clip.3,
+            clip.4,
+            x + press_x,
+            y + press_y,
+            circle_radius,
+            Color {
+                a: (color.a as f32 * alpha).round().clamp(0.0, 255.0) as u8,
+                ..color
+            },
+        );
+    }
+}
+
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
@@ -1767,8 +1917,24 @@ fn draw_top_tabs(
         } else {
             theme.on_surface_variant
         };
+        let hit = ClockHit::Tab(idx);
+        if let Some(key) = clock_hit_key(&hit) {
+            draw_clock_ripple(
+                painter,
+                state,
+                &key,
+                x,
+                tab_y,
+                80.0,
+                tab_h,
+                (x + 2.0, tab_y + 2.0, 76.0, 24.0, theme.shape_full()),
+                fg,
+                &hit,
+                now,
+            );
+        }
         painter.draw_text_centered(label, x + 40.0, tab_y + 14.0, 12.0, fg);
-        layout.push_hit(x, tab_y, 80.0, tab_h, ClockHit::Tab(idx));
+        layout.push_hit(x, tab_y, 80.0, tab_h, hit);
     }
 }
 
@@ -1782,69 +1948,87 @@ fn draw_top_buttons(
     layout: &mut ClockLayout,
 ) {
     let s = scale.max(0.01);
-    let theme_btn = daemon.theme.clone();
-    let _ = theme_btn;
     let size = snap(34.0, s);
     let spacing = snap(4.0, s);
     let total_w = size * 3.0 + spacing * 2.0;
     let x0 = snap(CARD_WIDTH - 12.0, s) - total_w;
     let y = snap(12.0, s);
-    let items: [(ClockHit, &str); 3] = [
-        (
-            ClockHit::Dnd,
-            if daemon.notif_dnd {
-                "notifications-disabled"
-            } else {
-                "notifications"
-            },
-        ),
-        (
-            ClockHit::StayAwake,
-            if daemon.idle_stay_awake {
-                "coffee"
-            } else {
-                "coffee-off"
-            },
-        ),
-        (ClockHit::Settings, "settings"),
-    ];
-    for (idx, (hit, glyph)) in items.iter().enumerate() {
+    let hits = [ClockHit::Dnd, ClockHit::StayAwake, ClockHit::Settings];
+    for (idx, hit) in hits.iter().enumerate() {
         let x = x0 + idx as f32 * (size + spacing);
-        painter.fill_rrect(
-            x,
-            y,
-            size,
-            size,
-            theme.shape_full(),
-            theme.secondary_container,
-        );
-        if state.hover == Some(hit.clone()) {
-            let bg = state.color_anim(
-                &format!("topbtn:{}", idx),
-                overlay(theme.on_surface, 0.08),
-                now,
-                DURATION_HOVER,
-                Ease::OutCubic,
-            );
-            if bg.a > 0 {
-                painter.fill_rrect(x, y, size, size, theme.shape_full(), bg);
+        let active = match hit {
+            ClockHit::Dnd => daemon.notif_dnd,
+            ClockHit::StayAwake => daemon.idle_stay_awake,
+            _ => false,
+        };
+        let glyph = match hit {
+            ClockHit::Dnd => "do-not-disturb-on",
+            ClockHit::StayAwake => {
+                if active {
+                    "coffee"
+                } else {
+                    "coffee-off"
+                }
             }
+            _ => "settings",
+        };
+        let bg = state.color_anim(
+            &format!("topbg:{}", idx),
+            if active {
+                theme.primary
+            } else {
+                theme.secondary_container
+            },
+            now,
+            DURATION_DEFAULT_EFFECTS,
+            Ease::Curve(&CURVE_DEFAULT_EFFECTS),
+        );
+        if bg.a > 0 {
+            painter.fill_rrect(x, y, size, size, theme.shape_full(), bg);
+        }
+        let fg = state.color_anim(
+            &format!("topfg:{}", idx),
+            if active {
+                theme.on_primary
+            } else {
+                theme.on_secondary_container
+            },
+            now,
+            DURATION_DEFAULT_EFFECTS,
+            Ease::Curve(&CURVE_DEFAULT_EFFECTS),
+        );
+        let hovered = state.hover.as_ref() == Some(hit);
+        let hover_target = if hovered {
+            overlay(fg, 0.08)
         } else {
-            state.color_anim(
-                &format!("topbtn:{}", idx),
-                Color::TRANSPARENT,
+            Color::TRANSPARENT
+        };
+        let hover_bg = state.color_anim(
+            &format!("topbtn:{}", idx),
+            hover_target,
+            now,
+            DURATION_HOVER,
+            Ease::OutCubic,
+        );
+        if hover_bg.a > 0 {
+            painter.fill_rrect(x, y, size, size, theme.shape_full(), hover_bg);
+        }
+        if let Some(key) = clock_hit_key(hit) {
+            draw_clock_ripple(
+                painter,
+                state,
+                &key,
+                x,
+                y,
+                size,
+                size,
+                (x, y, size, size, theme.shape_full()),
+                fg,
+                hit,
                 now,
-                DURATION_HOVER,
-                Ease::OutCubic,
             );
         }
-        painter.draw_material_icon(
-            glyph,
-            x + size / 2.0,
-            y + size / 2.0,
-            18.0,
-            theme.on_secondary_container,
-        );
+        painter.draw_material_icon(glyph, x + size / 2.0, y + size / 2.0, 18.0, fg);
         layout.push_hit(x, y, size, size, hit.clone());
     }
 }
@@ -2130,81 +2314,120 @@ fn draw_media_page(
         theme.outline_variant_role,
     );
     let tx = transport_x + 1.0;
-    let prev_pressed = state.pressed == Some(ClockHit::MediaPrev);
-    let play_pressed = state.pressed == Some(ClockHit::MediaPlay);
-    let next_pressed = state.pressed == Some(ClockHit::MediaNext);
-    if prev_pressed {
-        fill_selected_round(
-            painter,
-            tx,
-            transport_y,
-            44.0,
-            transport_h,
-            theme.shape_medium(),
-            true,
-            false,
-            theme.primary,
-        );
-    }
-    if play_pressed {
-        painter.fill_rect(tx + 45.0, transport_y, 56.0, transport_h, theme.primary);
-    }
-    if next_pressed {
-        fill_selected_round(
-            painter,
-            tx + 102.0,
-            transport_y,
-            44.0,
-            transport_h,
-            theme.shape_medium(),
-            false,
-            true,
-            theme.primary,
-        );
-    }
-    painter.fill_rect(tx + 44.0, transport_y, 1.0, transport_h, theme.outline_variant_role);
-    painter.fill_rect(tx + 101.0, transport_y, 1.0, transport_h, theme.outline_variant_role);
-    painter.draw_material_icon(
-        "player-skip-back",
-        tx + 22.0,
-        transport_y + transport_h / 2.0,
-        18.0,
-        if prev_pressed {
-            theme.on_primary
-        } else {
-            theme.on_surface
-        },
-    );
     let play_icon = if cur.map(|p| p.is_playing).unwrap_or(false) {
         "player-pause"
     } else {
         "player-play"
     };
-    painter.draw_material_icon(
-        play_icon,
-        tx + 73.0,
-        transport_y + transport_h / 2.0,
-        22.0,
-        if play_pressed {
-            theme.on_primary
+    let transport_hits = [
+        (
+            ClockHit::MediaPrev,
+            "media_prev",
+            tx,
+            44.0,
+            "player-skip-back",
+            18.0,
+            true,
+            false,
+        ),
+        (
+            ClockHit::MediaPlay,
+            "media_play",
+            tx + 45.0,
+            56.0,
+            play_icon,
+            22.0,
+            false,
+            false,
+        ),
+        (
+            ClockHit::MediaNext,
+            "media_next",
+            tx + 102.0,
+            44.0,
+            "player-skip-forward",
+            18.0,
+            false,
+            true,
+        ),
+    ];
+    for (hit, key, bx, bw, icon, icon_size, left_round, right_round) in transport_hits {
+        let pressed = state.pressed.as_ref() == Some(&hit);
+        let hovered = state.hover.as_ref() == Some(&hit);
+        let target_bg = if pressed {
+            theme.primary
+        } else if hovered {
+            overlay(theme.on_surface, 0.08)
         } else {
-            theme.on_surface
-        },
-    );
-    painter.draw_material_icon(
-        "player-skip-forward",
-        tx + 124.0,
-        transport_y + transport_h / 2.0,
-        18.0,
-        if next_pressed {
-            theme.on_primary
-        } else {
-            theme.on_surface
-        },
-    );
-    layout.push_hit(tx, transport_y, 44.0, transport_h, ClockHit::MediaPrev);
-    layout.push_hit(tx + 45.0, transport_y, 56.0, transport_h, ClockHit::MediaPlay);
-    layout.push_hit(tx + 102.0, transport_y, 44.0, transport_h, ClockHit::MediaNext);
+            Color::TRANSPARENT
+        };
+        let bg = state.color_anim(
+            &format!("{}_bg", key),
+            target_bg,
+            now,
+            DURATION_HOVER,
+            Ease::OutCubic,
+        );
+        if bg.a > 0 {
+            if left_round || right_round {
+                fill_selected_round(
+                    painter,
+                    bx,
+                    transport_y,
+                    bw,
+                    transport_h,
+                    theme.shape_medium(),
+                    left_round,
+                    right_round,
+                    bg,
+                );
+            } else {
+                painter.fill_rect(bx, transport_y, bw, transport_h, bg);
+            }
+        }
+        let fg = state.color_anim(
+            &format!("{}_fg", key),
+            if pressed {
+                theme.on_primary
+            } else {
+                theme.on_surface
+            },
+            now,
+            DURATION_HOVER,
+            Ease::OutCubic,
+        );
+        apply_clip(painter, s, (bx, transport_y, bw, transport_h));
+        draw_clock_ripple(
+            painter,
+            state,
+            key,
+            bx,
+            transport_y,
+            bw,
+            transport_h,
+            (
+                transport_x,
+                transport_y,
+                transport_w,
+                transport_h,
+                theme.shape_medium(),
+            ),
+            fg,
+            &hit,
+            now,
+        );
+        apply_clip(painter, s, page_clip);
+        painter.draw_material_icon(
+            icon,
+            bx + bw / 2.0,
+            transport_y + transport_h / 2.0,
+            icon_size,
+            fg,
+        );
+        layout.push_hit(bx, transport_y, bw, transport_h, hit);
+    }
+    painter.fill_rect(tx + 44.0, transport_y, 1.0, transport_h, theme.outline_variant_role);
+    painter.fill_rect(tx + 101.0, transport_y, 1.0, transport_h, theme.outline_variant_role);
     let progress_x = left_x + (left_w - 220.0) / 2.0;
     if show_progress {
         layout.push_hit(progress_x, progress_y, 220.0, progress_h, ClockHit::MediaProgress);
@@ -2406,9 +2629,10 @@ fn draw_media_page(
 
 fn draw_calendar_group(
     painter: &mut Painter<'_>,
-    state: &ClockMenuState,
+    state: &mut ClockMenuState,
     theme: &Theme,
     scale: f32,
+    now: Instant,
     ox: f32,
     layout: &mut ClockLayout,
 ) {
@@ -2436,46 +2660,86 @@ fn draw_calendar_group(
     let nav_h = 28.0;
     let prev_x = ix;
     let next_x = ix + iw - 28.0;
-    let prev_hover = state.hover == Some(ClockHit::CalPrev);
-    if prev_hover {
-        painter.fill_rrect(
-            prev_x,
+    for (hit, key, bx, icon) in [
+        (ClockHit::CalPrev, "cal_prev", prev_x, "chevron-left"),
+        (ClockHit::CalNext, "cal_next", next_x, "chevron-right"),
+    ] {
+        let hovered = state.hover.as_ref() == Some(&hit);
+        let hover_target = if hovered {
+            overlay(theme.on_surface, 0.08)
+        } else {
+            Color::TRANSPARENT
+        };
+        let bg = state.color_anim(
+            &format!("{}_hover", key),
+            hover_target,
+            now,
+            DURATION_HOVER,
+            Ease::OutCubic,
+        );
+        if bg.a > 0 {
+            painter.fill_rrect(bx, nav_y, 28.0, 28.0, theme.shape_full(), bg);
+        }
+        draw_clock_ripple(
+            painter,
+            state,
+            key,
+            bx,
             nav_y,
             28.0,
             28.0,
-            theme.shape_full(),
-            overlay(theme.on_surface, 0.08),
+            (bx, nav_y, 28.0, 28.0, theme.shape_full()),
+            theme.on_surface,
+            &hit,
+            now,
         );
-    }
-    painter.draw_material_icon(
-        "chevron-left",
-        prev_x + 14.0,
-        nav_y + 14.0,
-        16.0,
-        theme.on_surface,
-    );
-    layout.push_hit(prev_x, nav_y, 28.0, 28.0, ClockHit::CalPrev);
-    let next_hover = state.hover == Some(ClockHit::CalNext);
-    if next_hover {
-        painter.fill_rrect(
-            next_x,
-            nav_y,
-            28.0,
-            28.0,
-            theme.shape_full(),
-            overlay(theme.on_surface, 0.08),
+        painter.draw_material_icon(
+            icon,
+            bx + 14.0,
+            nav_y + 14.0,
+            16.0,
+            theme.on_surface,
         );
+        layout.push_hit(bx, nav_y, 28.0, 28.0, hit);
     }
-    painter.draw_material_icon(
-        "chevron-right",
-        next_x + 14.0,
-        nav_y + 14.0,
-        16.0,
-        theme.on_surface,
-    );
-    layout.push_hit(next_x, nav_y, 28.0, 28.0, ClockHit::CalNext);
     let title_x = ix + 32.0;
     let title_w = iw - 64.0;
+    let title_hit = ClockHit::CalTitle;
+    let title_hovered = state.hover.as_ref() == Some(&title_hit);
+    let title_bg = state.color_anim(
+        "cal_title_hover",
+        if title_hovered {
+            overlay(theme.on_surface, 0.08)
+        } else {
+            Color::TRANSPARENT
+        },
+        now,
+        DURATION_HOVER,
+        Ease::OutCubic,
+    );
+    if title_bg.a > 0 {
+        painter.fill_rrect(
+            title_x,
+            nav_y,
+            title_w,
+            nav_h,
+            theme.shape_full(),
+            title_bg,
+        );
+    }
+    draw_clock_ripple(
+        painter,
+        state,
+        "cal_title",
+        title_x,
+        nav_y,
+        title_w,
+        nav_h,
+        (title_x, nav_y, title_w, nav_h, theme.shape_full()),
+        theme.on_surface,
+        &title_hit,
+        now,
+    );
     let title_text = if state.numeric_month {
         format!("{:02} {:04}", state.calendar_month, state.calendar_year)
     } else {
@@ -2492,7 +2756,7 @@ fn draw_calendar_group(
         12.0,
         theme.primary,
     );
-    layout.push_hit(title_x, nav_y, title_w, nav_h, ClockHit::CalTitle);
+    layout.push_hit(title_x, nav_y, title_w, nav_h, title_hit);
     let header_y = nav_y + nav_h + 4.0;
     let header_h = 16.0;
     let grid_x = ix;
@@ -2761,16 +3025,42 @@ fn draw_notifications_group(
     let clear_x = ix + iw - 22.0;
     let clear_y = iy;
     if total_notifs > 0 && vis > 0.001 {
-        if state.hover == Some(ClockHit::NotifClearAll) {
+        let clear_hit = ClockHit::NotifClearAll;
+        let clear_hovered = state.hover.as_ref() == Some(&clear_hit);
+        let clear_bg = state.color_anim(
+            "notif_clear_hover",
+            if clear_hovered {
+                overlay(theme.on_surface, 0.08)
+            } else {
+                Color::TRANSPARENT
+            },
+            now,
+            DURATION_HOVER,
+            Ease::OutCubic,
+        );
+        if clear_bg.a > 0 {
             painter.fill_rrect(
                 clear_x,
                 clear_y,
                 22.0,
                 22.0,
                 theme.shape_full(),
-                fade(overlay(theme.on_surface, 0.08), vis),
+                fade(clear_bg, vis),
             );
         }
+        draw_clock_ripple(
+            painter,
+            state,
+            "notif_clear",
+            clear_x,
+            clear_y,
+            22.0,
+            22.0,
+            (clear_x, clear_y, 22.0, 22.0, theme.shape_full()),
+            fade(theme.on_surface, vis),
+            &clear_hit,
+            now,
+        );
         painter.draw_material_icon(
             "clear_all",
             clear_x + 11.0,
@@ -3214,7 +3504,7 @@ fn draw_calendar_page(
     interactive: bool,
 ) {
     let _ = daemon;
-    draw_calendar_group(painter, state, theme, scale, ox, layout);
+    draw_calendar_group(painter, state, theme, scale, now, ox, layout);
     draw_notifications_group(
         painter,
         state,
@@ -3382,5 +3672,72 @@ mod tests {
         assert_eq!(flip_toggle(&mut daemon, &ClockHit::Dnd), Some(false));
         assert!(!daemon.notif_dnd);
         assert_eq!(flip_toggle(&mut daemon, &ClockHit::Settings), None);
+    }
+
+    #[test]
+    fn clock_hit_keys_map_buttons() {
+        assert_eq!(clock_hit_key(&ClockHit::Dnd).as_deref(), Some("dnd"));
+        assert_eq!(
+            clock_hit_key(&ClockHit::StayAwake).as_deref(),
+            Some("stay_awake")
+        );
+        assert_eq!(
+            clock_hit_key(&ClockHit::Settings).as_deref(),
+            Some("settings")
+        );
+        assert_eq!(clock_hit_key(&ClockHit::Tab(2)).as_deref(), Some("tab:2"));
+        assert_eq!(
+            clock_hit_key(&ClockHit::CalPrev).as_deref(),
+            Some("cal_prev")
+        );
+        assert_eq!(
+            clock_hit_key(&ClockHit::CalNext).as_deref(),
+            Some("cal_next")
+        );
+        assert_eq!(
+            clock_hit_key(&ClockHit::CalTitle).as_deref(),
+            Some("cal_title")
+        );
+        assert_eq!(
+            clock_hit_key(&ClockHit::NotifClearAll).as_deref(),
+            Some("notif_clear")
+        );
+        assert_eq!(
+            clock_hit_key(&ClockHit::MediaPrev).as_deref(),
+            Some("media_prev")
+        );
+        assert_eq!(
+            clock_hit_key(&ClockHit::MediaPlay).as_deref(),
+            Some("media_play")
+        );
+        assert_eq!(
+            clock_hit_key(&ClockHit::MediaNext).as_deref(),
+            Some("media_next")
+        );
+        assert_eq!(clock_hit_key(&ClockHit::NotifRow(1)), None);
+        assert_eq!(clock_hit_key(&ClockHit::MediaProgress), None);
+    }
+
+    #[test]
+    fn ripple_expands_then_fades_after_release() {
+        let start = Instant::now();
+        let mut state = ClockMenuState::default();
+        state.start_ripple("dnd", 17.0, 17.0, start);
+        assert!(state.animating(start));
+        let (px, py, radius0, alpha0) = state.ripple("dnd", 34.0, 34.0, start, true).unwrap();
+        assert_eq!((px, py), (17.0, 17.0));
+        assert_eq!(alpha0, 0.1);
+        assert!(radius0 < 1.0);
+        let expanded_at = start + DURATION_RIPPLE;
+        let (_, _, radius1, alpha1) = state
+            .ripple("dnd", 34.0, 34.0, expanded_at, true)
+            .unwrap();
+        assert!(radius1 > 20.0);
+        assert!((alpha1 - 0.1).abs() < 0.001);
+        let fade_start = expanded_at + Duration::from_millis(10);
+        assert!(state.ripple("dnd", 34.0, 34.0, fade_start, false).is_some());
+        let faded = fade_start + DURATION_SLOW_EFFECTS;
+        assert!(state.ripple("dnd", 34.0, 34.0, faded, false).is_none());
+        assert!(!state.animating(faded + Duration::from_millis(1)));
     }
 }
