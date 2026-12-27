@@ -10,6 +10,7 @@ pub const CARD_WIDTH: f32 = 380.0;
 pub const CARD_HEIGHT: f32 = 56.0;
 pub const SURFACE_WIDTH: f32 = 380.0;
 pub const SURFACE_HEIGHT: f32 = 200.0;
+pub const VOLUME_SOUND_SCRIPT: &str = "d=\"$XDG_DATA_DIRS:/usr/share:/usr/local/share:/run/current-system/sw/share\"; oifs=\"$IFS\"; IFS=':'; for x in $d; do p=\"$x/sounds/freedesktop/stereo/audio-volume-change.oga\"; if [ -f \"$p\" ]; then if command -v pw-play >/dev/null 2>&1; then exec pw-play \"$p\" 2>/dev/null; fi; if command -v paplay >/dev/null 2>&1; then exec paplay \"$p\" 2>/dev/null; fi; fi; done; IFS=\"$oifs\"";
 
 const ARM_DELAY: Duration = Duration::from_millis(1500);
 const HIDE_DELAY: Duration = Duration::from_millis(1800);
@@ -1325,5 +1326,13 @@ mod tests {
         let final_pix = draw_volume_surface(&muted, &mut osd, &fonts, &mut icons, &theme, 380.0, 200.0, 1.0, done, None);
         let p = final_pix.pixel(17, 108).unwrap();
         assert_eq!((p.red(), p.green(), p.blue()), (0x93, 0x00, 0x0a));
+    }
+
+    #[test]
+    fn volume_sound_script_matches_qml_lookup() {
+        assert!(VOLUME_SOUND_SCRIPT.contains("sounds/freedesktop/stereo/audio-volume-change.oga"));
+        assert!(VOLUME_SOUND_SCRIPT.contains("XDG_DATA_DIRS"));
+        assert!(VOLUME_SOUND_SCRIPT.contains("pw-play"));
+        assert!(VOLUME_SOUND_SCRIPT.contains("paplay"));
     }
 }

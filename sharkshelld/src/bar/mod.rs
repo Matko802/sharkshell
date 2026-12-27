@@ -73,6 +73,10 @@ use model::{
     clamp_pct, write_cava_conf, AudioState, BatteryState, DaemonState, VisMode, VisSettings,
 };
 use tray::{MenuEntry, TrayItem};
+use volume_osd::{
+    draw_volume_surface, outcome_messages, VolumeHit, VolumeOsd, VolumeOutcome,
+    VOLUME_SOUND_SCRIPT,
+};
 
 const BAR_HEIGHT: f32 = 30.0;
 
@@ -290,6 +294,25 @@ impl ClockCardAnim {
     fn finished(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.start) >= self.duration
     }
+}
+
+struct VolumeSurface {
+    output: wl_output::WlOutput,
+    layer: LayerSurface,
+    background: Option<ExtBackgroundEffectSurfaceV1>,
+    blur_applied: bool,
+    blur_rect: Option<(i32, i32, i32, i32)>,
+    pool: SlotPool,
+    buffers: SurfaceBuffers,
+    scratch: Option<Pixmap>,
+    width: u32,
+    height: u32,
+    scale: ScaleState,
+    configured: bool,
+    pending: bool,
+    hover: Option<VolumeHit>,
+    pointer: (f32, f32),
+    applied_input: Option<(bool, i32, i32, i32, i32, u32, u32)>,
 }
 
 struct ClockSurface {
@@ -653,6 +676,8 @@ struct App {
     clock: ClockHub,
     clock_surface: Option<ClockSurface>,
     clock_backdrop: Option<TrayMenuBackdrop>,
+    volume_osd: VolumeOsd,
+    volume_surfaces: Vec<VolumeSurface>,
     settings_info_gen: u64,
     settings_audio_gen: u64,
     settings_perf_gen: u64,
@@ -714,6 +739,8 @@ impl App {
             clock: ClockHub::new(),
             clock_surface: None,
             clock_backdrop: None,
+            volume_osd: VolumeOsd::new(Instant::now()),
+            volume_surfaces: Vec::new(),
             settings_info_gen: 0,
             settings_audio_gen: 0,
             settings_perf_gen: 0,
@@ -812,6 +839,9 @@ impl App {
         }
         if self.clock_surface.is_some() {
             self.redraw_clock();
+        }
+        if !self.volume_surfaces.is_empty() {
+            self.redraw_volume_surfaces();
         }
     }
 
@@ -1041,6 +1071,258 @@ impl App {
         } else if outcome.redraw {
             self.redraw_settings();
         }
+    }
+
+    fn apply_volume_outcome(&mut self, qh: &QueueHandle<App>, outcome: VolumeOutcome) {
+        if outcome.slider_delta != 0 {
+            self.state.control_slider_drags =
+                (self.state.control_slider_drags + outcome.slider_delta).max(0);
+        }
+        for message in outcome_messages(&outcome) {
+            send_daemon(message);
+        }
+        if outcome.play_sound {
+            spawn_volume_sound();
+        }
+        if outcome.show_surfaces {
+            self.ensure_volume_surfaces(qh);
+            if self.volume_osd.enter_pending()
+                && self.volume_surfaces.iter().any(|s| s.configured)
+            {
+                self.volume_osd.begin_enter(Instant::now());
+                self.redraw_volume_surfaces();
+            }
+        }
+        if outcome.destroy_surfaces {
+            self.volume_surfaces.clear();
+            self.cursor_icon = CursorIcon::Default;
+        }
+        if outcome.redraw {
+            self.redraw_volume_surfaces();
+        }
+    }
+
+    fn ensure_volume_surfaces(&mut self, qh: &QueueHandle<App>) {
+        let outputs: Vec<wl_output::WlOutput> = self.output_state.outputs().collect();
+        for output in outputs {
+            if self.volume_surfaces.iter().any(|s| s.output == output) {
+                continue;
+            }
+            let Some(info) = self.output_state.info(&output) else {
+                continue;
+            };
+            let output_scale = info.scale_factor.max(1);
+            let surface = self.compositor_state.create_surface(qh);
+            let scale = self.create_scale_state(&surface, qh, output_scale);
+            let background = self.background_effect.get_background_effect(&surface, qh).ok();
+            let layer = self.layer_shell.create_layer_surface(
+                qh,
+                surface,
+                Layer::Overlay,
+                Some("quickshell-modal"),
+                Some(&output),
+            );
+            layer.set_anchor(Anchor::BOTTOM);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            layer.set_exclusive_zone(-1);
+            layer.set_size(
+                volume_osd::SURFACE_WIDTH as u32,
+                volume_osd::SURFACE_HEIGHT as u32,
+            );
+            layer.commit();
+            let Ok(pool) = SlotPool::new(256, &self.shm) else {
+                continue;
+            };
+            self.volume_surfaces.push(VolumeSurface {
+                output,
+                layer,
+                background,
+                blur_applied: false,
+                blur_rect: None,
+                pool,
+                buffers: SurfaceBuffers::new(),
+                scratch: None,
+                width: 0,
+                height: 0,
+                scale,
+                configured: false,
+                pending: false,
+                hover: None,
+                pointer: (-1.0, -1.0),
+                applied_input: None,
+            });
+        }
+    }
+
+    fn update_volume_blur(&mut self, index: usize, rect: Option<(i32, i32, i32, i32)>) {
+        let supported = self
+            .background_effect
+            .capabilities()
+            .map(|caps| caps.contains(BackgroundEffectCapability::Blur))
+            .unwrap_or(false);
+        let Some(surface) = self.volume_surfaces.get(index) else {
+            return;
+        };
+        let want = supported && rect.is_some();
+        if surface.blur_applied == want && surface.blur_rect == rect {
+            return;
+        }
+        let Some(background) = surface.background.clone() else {
+            return;
+        };
+        if want {
+            let (x, y, w, h) = rect.unwrap();
+            if w > 0 && h > 0 {
+                if let Ok(region) = Region::new(&self.compositor_state) {
+                    region.add(x, y, w, h);
+                    background.set_blur_region(Some(region.wl_region()));
+                }
+            } else {
+                background.set_blur_region(None);
+            }
+        } else {
+            background.set_blur_region(None);
+        }
+        if let Some(surface) = self.volume_surfaces.get_mut(index) {
+            surface.blur_applied = want;
+            surface.blur_rect = if want { rect } else { None };
+        }
+    }
+
+    fn redraw_volume_surfaces(&mut self) {
+        for i in 0..self.volume_surfaces.len() {
+            self.redraw_volume_surface(i);
+        }
+    }
+
+    fn redraw_volume_surface(&mut self, index: usize) -> bool {
+        let now = Instant::now();
+        let Some((logical_w, logical_h, scale, px_w, px_h)) =
+            self.volume_surfaces.get(index).and_then(|s| {
+                if !s.configured || s.width == 0 || s.height == 0 {
+                    None
+                } else {
+                    let scale = s.scale.render_scale();
+                    let logical_w = s.width.max(1);
+                    let logical_h = s.height.max(1);
+                    let px_w = (logical_w as f32 * scale).round().max(1.0) as u32;
+                    let px_h = (logical_h as f32 * scale).round().max(1.0) as u32;
+                    Some((logical_w, logical_h, scale, px_w, px_h))
+                }
+            })
+        else {
+            return false;
+        };
+        let buffer_index = {
+            let Some(surface) = self.volume_surfaces.get_mut(index) else {
+                return false;
+            };
+            match surface.buffers.acquire(&mut surface.pool, px_w, px_h) {
+                Some(index) => index,
+                None => {
+                    surface.pending = true;
+                    return false;
+                }
+            }
+        };
+        let reuse = self
+            .volume_surfaces
+            .get_mut(index)
+            .and_then(|s| s.scratch.take());
+        let pixmap = draw_volume_surface(
+            &self.audio,
+            &mut self.volume_osd,
+            &self.fonts,
+            &mut self.icons,
+            &self.state.theme,
+            logical_w as f32,
+            logical_h as f32,
+            scale,
+            now,
+            reuse,
+        );
+        let wrote = {
+            let Some(surface) = self.volume_surfaces.get_mut(index) else {
+                return false;
+            };
+            match surface.buffers.canvas(buffer_index, &mut surface.pool) {
+                Some(canvas) => {
+                    for (dst, px) in canvas.chunks_exact_mut(4).zip(pixmap.data().chunks_exact(4)) {
+                        dst[0] = px[2];
+                        dst[1] = px[1];
+                        dst[2] = px[0];
+                        dst[3] = px[3];
+                    }
+                    true
+                }
+                None => false,
+            }
+        };
+        if let Some(surface) = self.volume_surfaces.get_mut(index) {
+            surface.scratch = Some(pixmap);
+        }
+        if !wrote {
+            if let Some(surface) = self.volume_surfaces.get_mut(index) {
+                surface.pending = true;
+            }
+            return false;
+        }
+        let width = logical_w as f32;
+        let height = logical_h as f32;
+        let visible = self.volume_osd.visible(now);
+        let (card_x, card_y, card_w, card_h) = self.volume_osd.card_rect(width, height, now);
+        let x0 = card_x.round().clamp(0.0, width) as i32;
+        let y0 = card_y.round().clamp(0.0, height) as i32;
+        let x1 = (card_x + card_w).round().clamp(0.0, width) as i32;
+        let y1 = (card_y + card_h).round().clamp(0.0, height) as i32;
+        let input_key = (
+            visible,
+            x0,
+            y0,
+            (x1 - x0).max(0),
+            (y1 - y0).max(0),
+            logical_w,
+            logical_h,
+        );
+        let blur_rect = if self.state.theme.transparent && visible {
+            Some((
+                (card_x + 1.0).round() as i32,
+                (card_y + 1.0).round() as i32,
+                (card_w - 2.0).round() as i32,
+                (card_h - 2.0).round() as i32,
+            ))
+        } else {
+            None
+        };
+        self.update_volume_blur(index, blur_rect);
+        let Some(surface) = self.volume_surfaces.get_mut(index) else {
+            return false;
+        };
+        let wl = surface.layer.wl_surface();
+        if let Some(viewport) = &surface.scale.viewport {
+            viewport.set_destination(logical_w as i32, logical_h as i32);
+            wl.set_buffer_scale(1);
+        } else {
+            wl.set_buffer_scale(surface.scale.scale_factor.max(1));
+        }
+        if surface.applied_input != Some(input_key) {
+            if let Ok(region) = Region::new(&self.compositor_state) {
+                if visible && x1 > x0 && y1 > y0 {
+                    region.add(x0, y0, x1 - x0, y1 - y0);
+                }
+                wl.set_input_region(Some(region.wl_region()));
+                surface.applied_input = Some(input_key);
+            }
+        }
+        wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
+        if !surface.buffers.attach(buffer_index, &wl) {
+            surface.pending = true;
+            return false;
+        }
+        surface.layer.commit();
+        surface.pending = false;
+        self.volume_osd.mark_ready();
+        true
     }
 
     fn clock_tab_visible(&self, tab: usize) -> bool {
@@ -2386,6 +2668,9 @@ impl App {
                         self.redraw_menu_and_refresh();
                     }
                 }
+                if !self.volume_surfaces.is_empty() && (state_changed || is_theme) {
+                    self.redraw_volume_surfaces();
+                }
                 let mut clock_needs_redraw = state_changed || is_theme;
                 if kind == "bar_ui" {
                     self.sync_clock_menu(qh);
@@ -2416,7 +2701,18 @@ impl App {
             }
             AppEvent::Audio(audio) => {
                 if self.audio != audio {
-                    self.audio = audio;
+                    let prev = self.audio.clone();
+                    self.audio = audio.clone();
+                    let now = Instant::now();
+                    let outcome = self.volume_osd.on_audio(
+                        now,
+                        &prev,
+                        &audio,
+                        self.state.locked,
+                        self.state.ui.control_open,
+                        self.state.control_slider_drags,
+                    );
+                    self.apply_volume_outcome(qh, outcome);
                     self.update_vis_wanted();
                     self.redraw_all();
                 }
@@ -2472,7 +2768,7 @@ impl App {
         }
     }
 
-    fn tick(&mut self) -> Duration {
+    fn tick(&mut self, qh: &QueueHandle<App>) -> Duration {
         let mut dirty = false;
         if self.update_clock() {
             dirty = true;
@@ -2484,6 +2780,11 @@ impl App {
                 .saturating_sub(tick_start.elapsed())
                 .max(Duration::from_millis(1))
         };
+        let mut outcome = self.volume_osd.tick(now);
+        if self.volume_osd.animating(now) {
+            outcome.redraw = true;
+        }
+        self.apply_volume_outcome(qh, outcome);
         let mut settings_delay: Option<Duration> = None;
         let mut settings_animating = false;
         let mut clock_animating = false;
@@ -2774,10 +3075,31 @@ impl App {
         if let Some(settings_delay) = settings_delay {
             delay = delay.min(settings_delay);
         }
+        for i in 0..self.volume_surfaces.len() {
+            if self.volume_surfaces[i].pending {
+                self.redraw_volume_surface(i);
+            }
+        }
+        let volume_active = self.volume_osd.animating(now)
+            || self.volume_surfaces.iter().any(|s| s.pending);
+        let volume_deadline = if !self.volume_surfaces.is_empty()
+            || self.volume_osd.visible(now)
+            || self.volume_osd.enter_pending()
+        {
+            self.volume_osd.next_deadline(now)
+        } else {
+            None
+        };
+        if let Some(deadline) = volume_deadline {
+            delay = delay.min(deadline.max(Duration::from_millis(1)));
+        }
         if settings_animating {
             delay = delay.min(frame_delay());
         }
         if clock_animating {
+            delay = delay.min(frame_delay());
+        }
+        if volume_active {
             delay = delay.min(frame_delay());
         }
         if pending_redraw {
@@ -3834,6 +4156,16 @@ fn spawn_reap(mut command: Command) -> bool {
     }
 }
 
+fn spawn_volume_sound() {
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", VOLUME_SOUND_SCRIPT])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    spawn_reap(command);
+}
+
 fn frame_silent(arr: &[f64], mode: VisMode) -> bool {
     for (i, &v) in arr.iter().enumerate() {
         match mode {
@@ -3938,6 +4270,11 @@ impl OutputHandler for App {
                     }
                 }
             }
+            for s in &mut self.volume_surfaces {
+                if s.output == output && s.scale.set_output_scale(info.scale_factor) {
+                    changed = true;
+                }
+            }
             if self.menu_surface.as_ref().map_or(false, |s| s.output == output) {
                 if let Some(menu_surface) = self.menu_surface.as_mut() {
                     if menu_surface.scale.set_output_scale(info.scale_factor) {
@@ -4036,6 +4373,9 @@ impl OutputHandler for App {
                 if self.clock_surface.is_some() {
                     self.redraw_clock();
                 }
+                if !self.volume_surfaces.is_empty() {
+                    self.redraw_volume_surfaces();
+                }
             }
         }
     }
@@ -4080,6 +4420,11 @@ impl OutputHandler for App {
             self.close_tray_menu();
         }
         self.surfaces.retain(|s| s.output != output);
+        let had_volume = !self.volume_surfaces.is_empty();
+        self.volume_surfaces.retain(|s| s.output != output);
+        if had_volume && self.volume_surfaces.is_empty() {
+            self.cursor_icon = CursorIcon::Default;
+        }
     }
 }
 
@@ -4119,6 +4464,17 @@ impl LayerShellHandler for App {
                 .map_or(false, |b| b.layer.wl_surface() == layer.wl_surface())
         {
             self.close_tray_menu();
+            return;
+        }
+        if let Some(index) = self
+            .volume_surfaces
+            .iter()
+            .position(|s| s.layer.wl_surface() == layer.wl_surface())
+        {
+            self.volume_surfaces.remove(index);
+            if self.volume_surfaces.is_empty() {
+                self.cursor_icon = CursorIcon::Default;
+            }
             return;
         }
         self.surfaces
@@ -4298,6 +4654,42 @@ impl LayerShellHandler for App {
             if self.menu.is_some() {
                 self.redraw_menu_and_refresh();
             }
+            return;
+        }
+        if let Some(index) = self
+            .volume_surfaces
+            .iter()
+            .position(|s| s.layer.wl_surface() == layer.wl_surface())
+        {
+            let info = self
+                .volume_surfaces
+                .get(index)
+                .and_then(|s| self.output_state.info(&s.output));
+            let output_scale = info
+                .as_ref()
+                .map(|i| i.scale_factor)
+                .unwrap_or(1)
+                .max(1);
+            let new_w = if configure.new_size.0 > 0 {
+                configure.new_size.0
+            } else {
+                volume_osd::SURFACE_WIDTH as u32
+            };
+            let new_h = if configure.new_size.1 > 0 {
+                configure.new_size.1
+            } else {
+                volume_osd::SURFACE_HEIGHT as u32
+            };
+            if let Some(surface) = self.volume_surfaces.get_mut(index) {
+                surface.scale.set_output_scale(output_scale);
+                surface.width = new_w.max(1);
+                surface.height = new_h.max(1);
+                surface.configured = true;
+            }
+            if self.volume_osd.enter_pending() {
+                self.volume_osd.begin_enter(Instant::now());
+            }
+            self.redraw_volume_surface(index);
             return;
         }
         if self
@@ -4662,6 +5054,9 @@ impl BackgroundEffectHandler for App {
         self.redraw_all();
         if self.clock_surface.is_some() {
             self.redraw_clock();
+        }
+        if !self.volume_surfaces.is_empty() {
+            self.redraw_volume_surfaces();
         }
     }
 }
@@ -5082,7 +5477,7 @@ pub fn run() {
         if app.exit {
             break;
         }
-        timeout = app.tick();
+        timeout = app.tick(&qh);
     }
     app.stop_vis_process();
 }
