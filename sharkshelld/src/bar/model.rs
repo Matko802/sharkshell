@@ -66,6 +66,8 @@ pub struct Theme {
     pub secondary_container: Color,
     pub on_secondary_container: Color,
     pub error: Color,
+    pub error_container: Color,
+    pub on_error_container: Color,
     pub tertiary: Color,
     pub dark: bool,
     pub icon_theme: String,
@@ -97,6 +99,8 @@ impl Default for Theme {
             secondary_container: Color::rgba(0x4d, 0x4b, 0x4d, 255),
             on_secondary_container: Color::rgba(0xec, 0xe6, 0xe9, 255),
             error: Color::rgba(0xff, 0x55, 0x55, 255),
+            error_container: Color::rgba(0x93, 0x00, 0x0a, 255),
+            on_error_container: Color::rgba(0xff, 0xda, 0xd6, 255),
             tertiary: Color::rgba(0x7d, 0xd2, 0xc9, 255),
             dark: true,
             icon_theme: "sharkshell-material".to_string(),
@@ -296,6 +300,7 @@ pub struct DaemonState {
     pub theme: Theme,
     pub ui: BarUi,
     pub locked: bool,
+    pub control_slider_drags: i64,
     pub notif_count: i64,
     pub net_kind: String,
     pub net_sig: i32,
@@ -331,6 +336,7 @@ impl Default for DaemonState {
             theme: Theme::default(),
             ui: BarUi::default(),
             locked: false,
+            control_slider_drags: 0,
             notif_count: 0,
             net_kind: "off".to_string(),
             net_sig: 0,
@@ -529,6 +535,15 @@ impl DaemonState {
             "bar_lock" => {
                 self.locked = msg.get("locked").and_then(Value::as_bool).unwrap_or(false);
                 true
+            }
+            "ui_state" => {
+                let next = msg
+                    .get("control_slider_drags")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(self.control_slider_drags);
+                let changed = next != self.control_slider_drags;
+                self.control_slider_drags = next;
+                changed
             }
             "bar_notif" => {
                 self.notif_count = msg
@@ -742,6 +757,10 @@ impl DaemonState {
         self.theme.on_secondary_container =
             Color::from_hex(&role("on_secondary_container", "#ece6e9"), 1.0);
         self.theme.error = Color::from_hex("#ff5555", 1.0);
+        self.theme.error_container =
+            Color::from_hex(&role("error_container", "#93000a"), 1.0);
+        self.theme.on_error_container =
+            Color::from_hex(&role("on_error_container", "#ffdad6"), 1.0);
         self.theme.tertiary = Color::from_hex(&role("tertiary", "#7dd2c9"), 1.0);
         if let Some(theme) = msg.get("iconTheme").and_then(Value::as_str) {
             if !theme.is_empty() {
@@ -1197,4 +1216,43 @@ pub fn write_cava_conf(settings: &VisSettings) -> std::io::Result<()> {
 
 pub fn clamp_pct(value: i64) -> i64 {
     value.clamp(0, 100)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn theme_parses_error_container_roles() {
+        let mut state = DaemonState::default();
+        assert!(state.apply_message(&json!({
+            "type": "theme",
+            "roles": {
+                "error_container": "#123456",
+                "on_error_container": "#abcdef"
+            }
+        })));
+        assert_eq!(state.theme.error_container, Color::from_hex("#123456", 1.0));
+        assert_eq!(state.theme.on_error_container, Color::from_hex("#abcdef", 1.0));
+    }
+
+    #[test]
+    fn ui_state_parses_slider_drag_count() {
+        let mut state = DaemonState::default();
+        assert!(state.apply_message(&json!({
+            "type": "ui_state",
+            "control_slider_drags": 2
+        })));
+        assert_eq!(state.control_slider_drags, 2);
+        assert!(!state.apply_message(&json!({
+            "type": "ui_state",
+            "control_slider_drags": 2
+        })));
+        assert!(state.apply_message(&json!({
+            "type": "ui_state",
+            "control_slider_drags": 0
+        })));
+        assert_eq!(state.control_slider_drags, 0);
+    }
 }
