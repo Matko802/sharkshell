@@ -1,6 +1,10 @@
 use std::time::{Duration, Instant};
 
-use crate::bar::model::AudioState;
+use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
+
+use crate::bar::draw::Painter;
+use crate::bar::icons::{Fonts, IconCache};
+use crate::bar::model::{AudioState, Color, Theme};
 
 pub const CARD_WIDTH: f32 = 380.0;
 pub const CARD_HEIGHT: f32 = 56.0;
@@ -12,6 +16,8 @@ const HIDE_DELAY: Duration = Duration::from_millis(1800);
 const EXIT_DURATION: Duration = Duration::from_millis(520);
 const SOUND_DEBOUNCE: Duration = Duration::from_millis(150);
 const CARD_ANIM_DURATION: Duration = Duration::from_millis(500);
+const COLOR_SHORT_DURATION: Duration = Duration::from_millis(150);
+const COLOR_SLIDER_DURATION: Duration = Duration::from_millis(300);
 const SLIDER_ANIM_DURATION: Duration = Duration::from_millis(500);
 const HOLD_DURATION: Duration = Duration::from_millis(2500);
 const WAVE_IN_DURATION: Duration = Duration::from_millis(180);
@@ -19,6 +25,7 @@ const WAVE_HOLD_DURATION: Duration = Duration::from_millis(420);
 const WAVE_OUT_DURATION: Duration = Duration::from_millis(180);
 const WAVE_CYCLE_DURATION: Duration = Duration::from_millis(1400);
 const CURVE_DEFAULT_SPATIAL: [f32; 6] = [0.38, 1.21, 0.22, 1.0, 1.0, 1.0];
+const CURVE_SLIDER_EFFECTS: [f32; 6] = [0.34, 0.88, 0.34, 1.0, 1.0, 1.0];
 const SHOWN_MARGIN: f32 = 64.0;
 const HIDDEN_MARGIN: f32 = -(CARD_HEIGHT + 20.0);
 const HIDDEN_SCALE: f32 = 0.94;
@@ -81,32 +88,16 @@ pub fn outcome_messages(outcome: &VolumeOutcome) -> Vec<serde_json::Value> {
 }
 
 fn bezier_eval(values: &[f32; 6], progress: f32) -> f32 {
-    let u = progress.clamp(0.0, 1.0);
-    if u <= 0.0 {
+    let t = progress.clamp(0.0, 1.0);
+    if t <= 0.0 {
         return 0.0;
     }
-    if u >= 1.0 {
+    if t >= 1.0 {
         return values[5];
     }
-    let x1 = values[0];
     let y1 = values[1];
-    let x2 = values[2];
     let y2 = values[3];
-    let x3 = values[4];
     let y3 = values[5];
-    let mut lo = 0.0f32;
-    let mut hi = 1.0f32;
-    for _ in 0..24 {
-        let t = (lo + hi) * 0.5;
-        let mt = 1.0 - t;
-        let x = 3.0 * mt * mt * t * x1 + 3.0 * mt * t * t * x2 + t * t * t * x3;
-        if x < u {
-            lo = t;
-        } else {
-            hi = t;
-        }
-    }
-    let t = (lo + hi) * 0.5;
     let mt = 1.0 - t;
     3.0 * mt * mt * t * y1 + 3.0 * mt * t * t * y2 + t * t * t * y3
 }
@@ -188,6 +179,92 @@ impl ScalarAnim {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ColorAnim {
+    from: Color,
+    to: Color,
+    start: Instant,
+    duration: Duration,
+    curve: Option<[f32; 6]>,
+}
+
+impl ColorAnim {
+    fn fixed(value: Color, now: Instant) -> Self {
+        ColorAnim {
+            from: value,
+            to: value,
+            start: now,
+            duration: Duration::ZERO,
+            curve: None,
+        }
+    }
+
+    fn eval(&self, now: Instant) -> Color {
+        if self.duration.is_zero() {
+            return self.to;
+        }
+        let elapsed = now.saturating_duration_since(self.start).as_secs_f32();
+        let progress = elapsed / self.duration.as_secs_f32();
+        if progress >= 1.0 {
+            return self.to;
+        }
+        let t = match self.curve {
+            Some(curve) => bezier_eval(&curve, progress),
+            None => progress,
+        }
+        .clamp(0.0, 1.0);
+        let lerp = |a: u8, b: u8| -> u8 {
+            (a as f32 + (b as f32 - a as f32) * t)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
+        Color {
+            r: lerp(self.from.r, self.to.r),
+            g: lerp(self.from.g, self.to.g),
+            b: lerp(self.from.b, self.to.b),
+            a: lerp(self.from.a, self.to.a),
+        }
+    }
+}
+
+fn animate_color(
+    slot: &mut Option<ColorAnim>,
+    target: Color,
+    now: Instant,
+    duration: Duration,
+    curve: Option<[f32; 6]>,
+) -> Color {
+    match slot {
+        None => {
+            *slot = Some(ColorAnim::fixed(target, now));
+            target
+        }
+        Some(anim) => {
+            if anim.to != target {
+                let from = anim.eval(now);
+                *anim = ColorAnim {
+                    from,
+                    to: target,
+                    start: now,
+                    duration,
+                    curve,
+                };
+            }
+            anim.eval(now)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CardColors {
+    card: Color,
+    circle: Color,
+    icon: Color,
+    label: Color,
+    slider_primary: Color,
+    slider_remaining: Color,
+}
+
 #[derive(Clone, Debug)]
 pub struct VolumeOsd {
     arm_at: Instant,
@@ -199,6 +276,12 @@ pub struct VolumeOsd {
     card_margin: ScalarAnim,
     card_opacity: ScalarAnim,
     card_scale: ScalarAnim,
+    card_color: Option<ColorAnim>,
+    circle_color: Option<ColorAnim>,
+    icon_color: Option<ColorAnim>,
+    label_color: Option<ColorAnim>,
+    slider_primary_color: Option<ColorAnim>,
+    slider_remaining_color: Option<ColorAnim>,
     last_now: Instant,
     last_clamped: f32,
     dragging: bool,
@@ -229,6 +312,12 @@ impl VolumeOsd {
             card_margin: ScalarAnim::fixed(HIDDEN_MARGIN, now),
             card_opacity: ScalarAnim::fixed(0.0, now),
             card_scale: ScalarAnim::fixed(HIDDEN_SCALE, now),
+            card_color: None,
+            circle_color: None,
+            icon_color: None,
+            label_color: None,
+            slider_primary_color: None,
+            slider_remaining_color: None,
             last_now: now,
             last_clamped: 0.0,
             dragging: false,
@@ -378,6 +467,12 @@ impl VolumeOsd {
                 self.card_margin = ScalarAnim::fixed(HIDDEN_MARGIN, now);
                 self.card_opacity = ScalarAnim::fixed(0.0, now);
                 self.card_scale = ScalarAnim::fixed(HIDDEN_SCALE, now);
+                self.card_color = None;
+                self.circle_color = None;
+                self.icon_color = None;
+                self.label_color = None;
+                self.slider_primary_color = None;
+                self.slider_remaining_color = None;
                 outcome.destroy_surfaces = true;
                 outcome.redraw = true;
             }
@@ -481,6 +576,98 @@ impl VolumeOsd {
 
     pub fn mark_ready(&mut self) {
         self.ready = true;
+    }
+
+    pub fn card_rect(
+        &self,
+        surface_width: f32,
+        surface_height: f32,
+        now: Instant,
+    ) -> (f32, f32, f32, f32) {
+        let margin = self.card_margin.eval(now);
+        let x = (surface_width - CARD_WIDTH) / 2.0;
+        let y = surface_height - CARD_HEIGHT - margin;
+        (x, y, CARD_WIDTH, CARD_HEIGHT)
+    }
+
+    pub fn card_opacity(&self, transparent: bool, now: Instant) -> f32 {
+        if transparent {
+            1.0
+        } else {
+            self.card_opacity.eval(now)
+        }
+    }
+
+    pub fn card_scale(&self, transparent: bool, now: Instant) -> f32 {
+        if transparent {
+            1.0
+        } else {
+            self.card_scale.eval(now)
+        }
+    }
+
+    fn resolve_colors(&mut self, audio: &AudioState, theme: &Theme, now: Instant) -> CardColors {
+        let muted = audio.muted || audio.vol <= 0;
+        let card = theme.surface_container.with_alpha(theme.surface_alpha());
+        let circle = if muted {
+            theme.error_container
+        } else {
+            theme.secondary_container
+        };
+        let icon = if muted {
+            theme.on_error_container
+        } else {
+            theme.on_secondary_container
+        };
+        let label = if muted {
+            theme.on_surface_variant
+        } else {
+            theme.primary
+        };
+        CardColors {
+            card: animate_color(
+                &mut self.card_color,
+                card,
+                now,
+                COLOR_SHORT_DURATION,
+                None,
+            ),
+            circle: animate_color(
+                &mut self.circle_color,
+                circle,
+                now,
+                COLOR_SHORT_DURATION,
+                None,
+            ),
+            icon: animate_color(
+                &mut self.icon_color,
+                icon,
+                now,
+                COLOR_SHORT_DURATION,
+                None,
+            ),
+            label: animate_color(
+                &mut self.label_color,
+                label,
+                now,
+                COLOR_SHORT_DURATION,
+                None,
+            ),
+            slider_primary: animate_color(
+                &mut self.slider_primary_color,
+                theme.primary,
+                now,
+                COLOR_SLIDER_DURATION,
+                Some(CURVE_SLIDER_EFFECTS),
+            ),
+            slider_remaining: animate_color(
+                &mut self.slider_remaining_color,
+                theme.secondary_container,
+                now,
+                COLOR_SLIDER_DURATION,
+                Some(CURVE_SLIDER_EFFECTS),
+            ),
+        }
     }
 
     pub fn hit_at(&self, x: f32, y: f32) -> Option<VolumeHit> {
@@ -775,6 +962,145 @@ impl VolumeOsd {
     }
 }
 
+pub fn draw_volume_surface(
+    audio: &AudioState,
+    osd: &mut VolumeOsd,
+    fonts: &Fonts,
+    icons: &mut IconCache,
+    theme: &Theme,
+    surface_width: f32,
+    surface_height: f32,
+    scale: f32,
+    now: Instant,
+    reuse: Option<Pixmap>,
+) -> Pixmap {
+    let s = if scale > 0.0 { scale } else { 1.0 };
+    let pw = (surface_width * s).round().max(1.0) as u32;
+    let ph = (surface_height * s).round().max(1.0) as u32;
+    let mut surface = match reuse {
+        Some(pixmap) if pixmap.width() == pw && pixmap.height() == ph => pixmap,
+        _ => Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
+    };
+    surface.fill(tiny_skia::Color::TRANSPARENT);
+    let colors = osd.resolve_colors(audio, theme, now);
+    let geometry = osd.slider_geometry(SLIDER_WIDTH, s, audio, now);
+    let wave_amount = osd.wave_amount(now);
+    let wave_phase = osd.wave_phase(now);
+    let shown = osd.slider_shown(audio, now);
+    let label = format!(
+        "{}",
+        (shown.clamp(0.0, 1.0) * 100.0).round().max(0.0) as i32
+    );
+    let cw = (CARD_WIDTH * s).round().max(1.0) as u32;
+    let ch = (CARD_HEIGHT * s).round().max(1.0) as u32;
+    let card_pixmap = Pixmap::new(cw, ch).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+    let radius = theme.shape_extra_large();
+    let mut painter = Painter::new(card_pixmap, s, fonts, icons);
+    painter.fill_rrect(
+        0.0,
+        0.0,
+        CARD_WIDTH,
+        CARD_HEIGHT,
+        radius,
+        colors.card,
+    );
+    painter.stroke_rrect(
+        0.0,
+        0.0,
+        CARD_WIDTH,
+        CARD_HEIGHT,
+        radius,
+        1.0 / s,
+        theme.outline_variant_role,
+    );
+    painter.fill_rrect(14.0, 10.0, 36.0, 36.0, radius, colors.circle);
+    painter.draw_material_icon(audio.icon(), 32.0, 28.0, 20.0, colors.icon);
+    let cy = 10.0 + SLIDER_HEIGHT / 2.0;
+    let rem_w = (SLIDER_WIDTH - geometry.remaining_x).max(0.0);
+    if rem_w > 0.0 && geometry.remaining_opacity > 0.0 {
+        let remaining = Color {
+            a: (colors.slider_remaining.a as f32 * geometry.remaining_opacity)
+                .round()
+                .clamp(0.0, 255.0) as u8,
+            ..colors.slider_remaining
+        };
+        painter.fill_rrect(
+            SLIDER_X + geometry.remaining_x,
+            cy - geometry.track_h / 2.0,
+            rem_w,
+            geometry.track_h,
+            theme.shape_full(),
+            remaining,
+        );
+    }
+    if geometry.fill > 0.0 {
+        if wave_amount >= 0.01 {
+            let pad = geometry.track_h / 2.0;
+            let end = geometry.fill - pad;
+            let span = SLIDER_WIDTH.max(1.0);
+            let amplitude = wave_amount * 2.2;
+            let mut points: Vec<(f32, f32)> = Vec::new();
+            if end <= pad {
+                points.push((SLIDER_X + pad, cy));
+            } else {
+                let step = ((end - pad) / 40.0).clamp(2.0, 4.0);
+                let mut px = pad;
+                while px < end {
+                    let angle = 5.0 * std::f32::consts::TAU * px / span
+                        + wave_phase * std::f32::consts::TAU;
+                    points.push((SLIDER_X + px, cy + amplitude * angle.sin()));
+                    px += step;
+                }
+                let angle = 5.0 * std::f32::consts::TAU * end / span
+                    + wave_phase * std::f32::consts::TAU;
+                points.push((SLIDER_X + end, cy + amplitude * angle.sin()));
+            }
+            if points.len() >= 2 {
+                painter.stroke_polyline(&points, geometry.track_h, theme.primary);
+            }
+        } else {
+            painter.fill_rrect(
+                SLIDER_X,
+                cy - geometry.track_h / 2.0,
+                geometry.fill,
+                geometry.track_h,
+                theme.shape_full(),
+                colors.slider_primary,
+            );
+        }
+    }
+    painter.fill_rrect(
+        SLIDER_X + geometry.handle_x,
+        cy - geometry.handle_h / 2.0,
+        geometry.handle_w,
+        geometry.handle_h,
+        theme.shape_full(),
+        colors.slider_primary,
+    );
+    let label_w = painter.text_width(&label, 14.0);
+    painter.draw_text_left(&label, 360.0 - label_w, 28.0, 14.0, colors.label);
+    let card = painter.into_pixmap();
+    let (card_x, card_y, _, _) = osd.card_rect(surface_width, surface_height, now);
+    let k = osd.card_scale(theme.transparent, now);
+    let opacity = osd.card_opacity(theme.transparent, now);
+    let card_w = card.width() as f32;
+    let card_h = card.height() as f32;
+    let base_x = card_x * s + card_w / 2.0;
+    let base_y = card_y * s + card_h;
+    let tx = base_x - k * card_w / 2.0;
+    let ty = base_y - k * card_h;
+    let transform = Transform::from_row(k, 0.0, 0.0, k, tx, ty);
+    let paint = PixmapPaint {
+        opacity,
+        quality: FilterQuality::Bilinear,
+        ..PixmapPaint::default()
+    };
+    surface
+        .as_mut()
+        .draw_pixmap(0, 0, card.as_ref(), &paint, transform, None);
+    surface
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -927,5 +1253,77 @@ mod tests {
         assert!(wave.wave_amount(change + Duration::from_millis(420)) > 0.99);
         assert!(wave.wave_amount(change + Duration::from_millis(600)) < 0.01);
         assert!(!wave.animating(change + Duration::from_millis(700)));
+    }
+
+    #[test]
+    fn card_motion_and_scale_follow_500ms_default_spatial() {
+        let t0 = Instant::now();
+        let start = t0 + Duration::from_millis(1500);
+        let mut osd = VolumeOsd::new(t0);
+        osd.on_audio(start, &audio(50, false), &audio(55, false), false, false, 0);
+        assert_eq!(osd.card_rect(380.0, 200.0, start), (0.0, 220.0, 380.0, 56.0));
+        osd.begin_enter(start);
+        let (_x, y_start, _, _) = osd.card_rect(380.0, 200.0, start);
+        assert!((y_start - 220.0).abs() < 0.01);
+        assert_eq!(osd.card_opacity(false, start), 0.0);
+        assert_eq!(osd.card_scale(false, start), 0.94);
+        let (_x, y_mid, _, _) = osd.card_rect(380.0, 200.0, start + Duration::from_millis(250));
+        assert!(y_mid < 220.0 && y_mid > 80.0);
+        let (_x, y_end, _, _) = osd.card_rect(380.0, 200.0, start + Duration::from_millis(500));
+        assert!((y_end - 80.0).abs() < 0.01);
+        assert_eq!(osd.card_opacity(false, start + Duration::from_millis(500)), 1.0);
+        assert_eq!(osd.card_scale(false, start + Duration::from_millis(500)), 1.0);
+        assert_eq!(osd.card_opacity(true, start), 1.0);
+        assert_eq!(osd.card_scale(true, start), 1.0);
+    }
+
+    #[test]
+    fn card_exit_runs_500ms_before_surfaces_destroy_at_520() {
+        let t0 = Instant::now();
+        let start = t0 + Duration::from_millis(1500);
+        let mut osd = VolumeOsd::new(t0);
+        osd.on_audio(start, &audio(50, false), &audio(55, false), false, false, 0);
+        osd.begin_enter(start);
+        let hide_at = start + Duration::from_millis(1800);
+        assert!(osd.tick(hide_at).redraw);
+        let (_, y0, _, _) = osd.card_rect(380.0, 200.0, hide_at);
+        assert!((y0 - 80.0).abs() < 0.01);
+        assert_eq!(osd.card_opacity(false, hide_at), 1.0);
+        let (_, y_mid, _, _) = osd.card_rect(380.0, 200.0, hide_at + Duration::from_millis(250));
+        assert!(y_mid > 80.0 && y_mid < 220.0);
+        let (_, y_end, _, _) = osd.card_rect(380.0, 200.0, hide_at + Duration::from_millis(500));
+        assert!((y_end - 220.0).abs() < 0.01);
+        assert_eq!(osd.card_opacity(false, hide_at + Duration::from_millis(500)), 0.0);
+        assert_eq!(osd.card_scale(false, hide_at + Duration::from_millis(500)), 0.94);
+        assert!(osd.tick(hide_at + Duration::from_millis(520)).destroy_surfaces);
+    }
+
+    #[test]
+    fn muted_zero_volume_draws_error_circle_with_low_icon_and_animates_colors() {
+        let t0 = Instant::now();
+        let start = t0 + Duration::from_millis(1500);
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut osd = VolumeOsd::new(t0);
+        let unmuted = audio(50, false);
+        osd.on_audio(start, &audio(49, false), &unmuted, false, false, 0);
+        osd.begin_enter(start);
+        osd.mark_ready();
+        let theme = Theme::default();
+        let at = start + Duration::from_millis(500);
+        let old = draw_volume_surface(&unmuted, &mut osd, &fonts, &mut icons, &theme, 380.0, 200.0, 1.0, at, None);
+        let p = old.pixel(17, 108).unwrap();
+        assert_eq!((p.red(), p.green(), p.blue()), (0x4d, 0x4b, 0x4d));
+        let changed = start + Duration::from_millis(501);
+        let muted = audio(0, false);
+        osd.on_audio(changed, &unmuted, &muted, false, false, 0);
+        assert_eq!(muted.icon(), "audio-volume-low");
+        let early = draw_volume_surface(&muted, &mut osd, &fonts, &mut icons, &theme, 380.0, 200.0, 1.0, changed, None);
+        let p = early.pixel(17, 108).unwrap();
+        assert_eq!((p.red(), p.green(), p.blue()), (0x4d, 0x4b, 0x4d));
+        let done = changed + Duration::from_millis(150);
+        let final_pix = draw_volume_surface(&muted, &mut osd, &fonts, &mut icons, &theme, 380.0, 200.0, 1.0, done, None);
+        let p = final_pix.pixel(17, 108).unwrap();
+        assert_eq!((p.red(), p.green(), p.blue()), (0x93, 0x00, 0x0a));
     }
 }
