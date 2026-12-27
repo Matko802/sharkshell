@@ -192,15 +192,6 @@ ShellRoot {
   Variants {
     model: Quickshell.screens
     delegate: Component {
-      VolumeOSD {
-        required property var modelData
-        screen: modelData
-      }
-    }
-  }
-  Variants {
-    model: Quickshell.screens
-    delegate: Component {
       Wallpaper {
         required property var modelData
         screen: modelData
@@ -393,109 +384,6 @@ ShellRoot {
     sourceComponent: Component {
       Lock {
         blurEnabled: root.lockBlurEnabled
-      }
-    }
-  }
-
-  component VolumeOSD: Scope {
-    id: osd
-
-    property var screen
-    property bool armed: false
-    property bool loaded: false
-    property bool pendingShow: false
-
-    function showCard() {
-      unloadTimer.stop()
-      loaded = true
-      if (windowLoader.item) {
-        pendingShow = false
-        windowLoader.item.showCard()
-      } else {
-        pendingShow = true
-      }
-    }
-
-    function releaseCard() {
-      pendingShow = false
-      unloadTimer.restart()
-    }
-
-    function trigger() {
-      if (!osd.armed || Daemon.controlOpen || Daemon.locked)
-        return
-      osd.showCard()
-      if (Daemon.controlSliderDrags === 0)
-        Daemon.playVolumeSound()
-    }
-
-    Timer {
-      interval: 1500
-      running: true
-      onTriggered: osd.armed = true
-    }
-
-    Timer {
-      id: unloadTimer
-      interval: 520
-      onTriggered: {
-        osd.loaded = false
-        osd.pendingShow = false
-      }
-    }
-
-    Connections {
-      target: Daemon
-      function onAudioVolChanged() { osd.trigger() }
-      function onAudioMutedChanged() { osd.trigger() }
-    }
-
-    Loader {
-      id: windowLoader
-      active: osd.loaded
-      onLoaded: {
-        if (osd.pendingShow) {
-          osd.pendingShow = false
-          item.showCard()
-        }
-      }
-      sourceComponent: Component {
-        PanelWindow {
-          id: osdWindow
-          screen: osd.screen
-          anchors.bottom: true
-          margins.bottom: 0
-          exclusionMode: ExclusionMode.Ignore
-          color: "transparent"
-          WlrLayershell.namespace: "quickshell-modal"
-          BackgroundEffect.blurRegion: Region {
-            item: Daemon.transparent && bar.visible ? osdBlur : null
-            radius: osdBlur.radius
-          }
-          WlrLayershell.layer: WlrLayer.Overlay
-          implicitWidth: 380
-          implicitHeight: 200
-          mask: Region { item: bar; radius: bar.radius }
-
-          function showCard() {
-            bar.show()
-          }
-
-          VolumeCard {
-            id: bar
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            onShownChanged: if (!bar.shown) osd.releaseCard()
-          }
-
-          Rectangle {
-            id: osdBlur
-            anchors.fill: bar
-            anchors.margins: 1
-            color: "transparent"
-            radius: Math.max(0, bar.radius - 1)
-          }
-        }
       }
     }
   }
