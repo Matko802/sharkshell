@@ -3467,14 +3467,14 @@ fn draw_content_painted(
             PageItem::Message { icon, label } => {
                 if visible {
                     let s = scale.max(0.01);
-                    let box = even(54.0, s);
+                    let box_size = even(54.0, s);
                     let cx = snap(x0 + w0 / 2.0, s);
                     let cy = snap(y + 98.0, s);
                     painter.fill_rrect(
-                        cx - box / 2.0,
-                        cy - box / 2.0,
-                        box,
-                        box,
+                        cx - box_size / 2.0,
+                        cy - box_size / 2.0,
+                        box_size,
+                        box_size,
                         theme.shape_full(),
                         theme.surface_container_highest,
                     );

@@ -1536,12 +1536,12 @@ fn draw_tray_menu_row(
             p.draw_material_icon("check", icon_cx, mid_y, check_size, theme.on_surface);
         } else {
             let hw = 1.0 / s;
-            let box = even(8.0, s);
+            let box_size = even(8.0, s);
             p.stroke_rect(
-                icon_cx - box / 2.0,
-                mid_y - box / 2.0,
-                box,
-                box,
+                icon_cx - box_size / 2.0,
+                mid_y - box_size / 2.0,
+                box_size,
+                box_size,
                 hw,
                 theme.outline_role,
             );
