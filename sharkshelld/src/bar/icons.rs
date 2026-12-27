@@ -10,6 +10,7 @@ use fontdue::{Font, FontSettings, Metrics};
 use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
 const MATERIAL_FONT_BYTES: &[u8] = include_bytes!("../../fonts/material-icons.ttf");
+const MATERIAL_OUTLINED_FONT_BYTES: &[u8] = include_bytes!("../../fonts/material-icons-outlined.otf");
 
 pub(crate) struct CachedGlyph {
     pub(crate) metrics: Metrics,
@@ -20,6 +21,7 @@ pub(crate) struct CachedGlyph {
 pub struct Fonts {
     pub text: Option<Font>,
     pub material: Option<Font>,
+    pub material_outlined: Option<Font>,
     glyphs: RefCell<HashMap<(u8, u32, u32), Rc<CachedGlyph>>>,
 }
 
@@ -28,25 +30,29 @@ impl Fonts {
         let material = load_material_font().and_then(|bytes| {
             Font::from_bytes(bytes, FontSettings::default()).ok()
         });
+        let material_outlined = load_material_outlined_font().and_then(|bytes| {
+            Font::from_bytes(bytes, FontSettings::default()).ok()
+        });
         let text = load_text_font().or_else(|| {
             load_material_font().and_then(|bytes| Font::from_bytes(bytes, FontSettings::default()).ok())
         });
         Fonts {
             text,
             material,
+            material_outlined,
             glyphs: RefCell::new(HashMap::new()),
         }
     }
 
-    pub(crate) fn glyph(&self, material: bool, ch: char, px: f32) -> Option<Rc<CachedGlyph>> {
-        let key = (material as u8, ch as u32, px.to_bits());
+    fn glyph_slot(&self, slot: u8, ch: char, px: f32) -> Option<Rc<CachedGlyph>> {
+        let key = (slot, ch as u32, px.to_bits());
         if let Some(cached) = self.glyphs.borrow().get(&key) {
             return Some(cached.clone());
         }
-        let font = if material {
-            self.material.as_ref()?
-        } else {
-            self.text.as_ref()?
+        let font = match slot {
+            0 => self.text.as_ref()?,
+            1 => self.material.as_ref()?,
+            _ => self.material_outlined.as_ref()?,
         };
         let (metrics, bitmap) = font.rasterize(ch, px);
         let glyph = Rc::new(CachedGlyph {
@@ -60,6 +66,14 @@ impl Fonts {
         }
         cache.insert(key, glyph.clone());
         Some(glyph)
+    }
+
+    pub(crate) fn glyph(&self, material: bool, ch: char, px: f32) -> Option<Rc<CachedGlyph>> {
+        self.glyph_slot(if material { 1 } else { 0 }, ch, px)
+    }
+
+    pub(crate) fn glyph_outlined(&self, ch: char, px: f32) -> Option<Rc<CachedGlyph>> {
+        self.glyph_slot(2, ch, px)
     }
 }
 
@@ -82,6 +96,31 @@ fn load_material_font() -> Option<Vec<u8>> {
         }
     }
     Some(MATERIAL_FONT_BYTES.to_vec())
+}
+
+fn load_material_outlined_font() -> Option<Vec<u8>> {
+    if let Ok(path) = env::var("SHARKSHELL_MATERIAL_OUTLINED_FONT") {
+        if !path.is_empty() {
+            if let Ok(bytes) = fs::read(path) {
+                return Some(bytes);
+            }
+        }
+    }
+    let home = env::var("HOME").unwrap_or_default();
+    let candidates = [
+        format!("{}/.config/quickshell/fonts/material-icons-outlined.otf", home),
+        format!("{}/.local/share/fonts/material-icons-outlined.otf", home),
+    ];
+    for path in candidates {
+        if let Ok(bytes) = fs::read(path) {
+            return Some(bytes);
+        }
+    }
+    Some(MATERIAL_OUTLINED_FONT_BYTES.to_vec())
+}
+
+pub fn material_icon_outlined(name: &str) -> bool {
+    matches!(name, "coffee-off" | "new-releases")
 }
 
 fn load_text_font() -> Option<Font> {
@@ -209,6 +248,7 @@ pub fn material_codepoint(name: &str) -> Option<u32> {
         "chevron-right" => 0xE5CC,
         "chevron-left" => 0xE5CB,
         "notifications-disabled" => 0xE7F6,
+        "do-not-disturb-on" => 0xE644,
         "coffee" => 0xEFEF,
         "coffee-off" => 0xEFEF,
         "clear_all" => 0xE0B8,
@@ -736,5 +776,19 @@ mod tests {
             assert!(material_codepoint(name).is_some(), "missing {name}");
         }
         assert_eq!(material_codepoint("not-a-real-icon"), None);
+    }
+
+    #[test]
+    fn dnd_uses_do_not_disturb_icon() {
+        assert_eq!(material_codepoint("do-not-disturb-on"), Some(0xE644));
+    }
+
+    #[test]
+    fn coffee_off_uses_outlined_font() {
+        assert!(material_icon_outlined("coffee-off"));
+        assert!(!material_icon_outlined("coffee"));
+        let fonts = Fonts::load();
+        assert!(fonts.material_outlined.is_some());
+        assert!(fonts.glyph_outlined('\u{efef}', 18.0).is_some());
     }
 }

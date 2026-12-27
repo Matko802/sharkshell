@@ -19,6 +19,7 @@ let
     cp ${./sharkshelld/build.rs} $out/build.rs
     cp -r ${./sharkshelld/src} $out/src
     cp ${./config/fonts/material-icons.ttf} $out/fonts/material-icons.ttf
+    cp ${./config/fonts/material-icons-outlined.otf} $out/fonts/material-icons-outlined.otf
     cp ${./config/assets/watchshark.png} $out/assets/watchshark.png
   '';
   deps = pkgs.rustPlatform.buildRustPackage {

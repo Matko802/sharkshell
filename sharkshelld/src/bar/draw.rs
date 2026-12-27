@@ -7,7 +7,7 @@ use tiny_skia::{
     PixmapPaint, Rect, Stroke, Transform,
 };
 
-use crate::bar::icons::{material_codepoint, Fonts, IconCache};
+use crate::bar::icons::{material_codepoint, material_icon_outlined, Fonts, IconCache};
 use crate::bar::model::{
     AudioState, BatteryState, Color, DaemonState, Theme, VisMode, VisSettings,
 };
@@ -388,6 +388,10 @@ impl<'a> Painter<'a> {
         self.fonts.material.as_ref()
     }
 
+    fn material_outlined_font(&self) -> Option<&'a fontdue::Font> {
+        self.fonts.material_outlined.as_ref()
+    }
+
     pub(crate) fn text_width(&self, text: &str, size: f32) -> f32 {
         if self.text_font().is_none() {
             return 0.0;
@@ -546,12 +550,30 @@ impl<'a> Painter<'a> {
         self.draw_text_left(&out, x, mid_y, size, color)
     }
 
-    fn draw_glyph_centered(&mut self, ch: char, cx: f32, cy: f32, size: f32, color: Color) -> bool {
-        let Some(font) = self.material_font() else {
+    fn draw_glyph_centered(
+        &mut self,
+        ch: char,
+        cx: f32,
+        cy: f32,
+        size: f32,
+        color: Color,
+        outlined: bool,
+    ) -> bool {
+        let font = if outlined {
+            self.material_outlined_font()
+        } else {
+            self.material_font()
+        };
+        let Some(font) = font else {
             return false;
         };
         let px = (size * self.scale).round().max(1.0);
-        let Some(glyph) = self.fonts.glyph(true, ch, px) else {
+        let glyph = if outlined {
+            self.fonts.glyph_outlined(ch, px)
+        } else {
+            self.fonts.glyph(true, ch, px)
+        };
+        let Some(glyph) = glyph else {
             return false;
         };
         let metrics = glyph.metrics;
@@ -577,7 +599,14 @@ impl<'a> Painter<'a> {
     pub(crate) fn draw_material_icon(&mut self, name: &str, cx: f32, cy: f32, size: f32, color: Color) {
         if let Some(cp) = material_codepoint(name) {
             if let Some(ch) = char::from_u32(cp) {
-                if self.draw_glyph_centered(ch, cx, cy, size, color) {
+                if self.draw_glyph_centered(
+                    ch,
+                    cx,
+                    cy,
+                    size,
+                    color,
+                    material_icon_outlined(name),
+                ) {
                     return;
                 }
             }
