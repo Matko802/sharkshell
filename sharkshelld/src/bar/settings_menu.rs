@@ -1289,6 +1289,46 @@ pub enum SliderId {
     Suspend,
 }
 
+fn slider_quantized_value(id: &SliderId, value: f64) -> f64 {
+    let value = value.clamp(0.0, 1.0);
+    match id {
+        SliderId::Blur | SliderId::Corner => (value * 32.0 * 10.0).round() / 10.0,
+        SliderId::Transparency => (value * 0.5 * 100.0).round() / 100.0,
+        SliderId::LockTimeout | SliderId::LockedOff | SliderId::ScreenOff => {
+            (value * 1800.0).round()
+        }
+        SliderId::Suspend => (value * 3600.0).round(),
+    }
+}
+
+fn slider_preview_display(id: &SliderId, fraction: f32) -> (String, f32) {
+    let value = slider_quantized_value(id, fraction as f64);
+    match id {
+        SliderId::Blur | SliderId::Corner => (
+            format!("{}", value.round() as i64),
+            (value / 32.0).clamp(0.0, 1.0) as f32,
+        ),
+        SliderId::Transparency => (
+            format!("{}%", (value * 100.0).round() as i64),
+            (value / 0.5).clamp(0.0, 1.0) as f32,
+        ),
+        SliderId::LockTimeout | SliderId::LockedOff | SliderId::ScreenOff => {
+            let seconds = value as i64;
+            (
+                fmt_dur(seconds),
+                (seconds.max(0) as f32 / 1800.0).clamp(0.0, 1.0),
+            )
+        }
+        SliderId::Suspend => {
+            let seconds = value as i64;
+            (
+                fmt_dur(seconds),
+                (seconds.max(0) as f32 / 3600.0).clamp(0.0, 1.0),
+            )
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VisAction {
     Mode,
@@ -1401,6 +1441,7 @@ pub struct SettingsMenuState {
     pub app_search: String,
     pub search_focus: bool,
     pub dragging: Option<SliderId>,
+    drag_preview: Option<f32>,
     pub scroll_active_until: Option<Instant>,
     pub page_pos: f32,
     page_anim: Option<ScalarAnim>,
@@ -1437,6 +1478,7 @@ impl Default for SettingsMenuState {
             app_search: String::new(),
             search_focus: false,
             dragging: None,
+            drag_preview: None,
             scroll_active_until: None,
             page_pos: 0.0,
             page_anim: None,
@@ -1478,6 +1520,7 @@ impl SettingsMenuState {
         self.app_search.clear();
         self.search_focus = false;
         self.dragging = None;
+        self.drag_preview = None;
         self.scroll_active_until = None;
         self.page_pos = self.tab as f32;
         self.page_anim = None;
@@ -1543,6 +1586,7 @@ impl SettingsMenuState {
         self.pressed = None;
         self.press_pos = None;
         self.dragging = None;
+        self.drag_preview = None;
         self.slider_waves.clear();
         self.closing = true;
         self.card_anim = Some(ScalarAnim::new(
@@ -1594,6 +1638,7 @@ impl SettingsMenuState {
         self.app_search.clear();
         self.search_focus = false;
         self.dragging = None;
+        self.drag_preview = None;
         self.slider_waves.clear();
         self.scroll_active_until = None;
         self.pressed = None;
@@ -2316,6 +2361,7 @@ impl SettingsHub {
                 let now = Instant::now();
                 self.state.start_slider_wave(&format!("{:?}", id), now);
                 self.state.dragging = Some(id);
+                self.state.drag_preview = None;
                 SettingsOutcome {
                     redraw: true,
                     ..Default::default()
@@ -2335,6 +2381,9 @@ impl SettingsHub {
         let Some(id) = self.state.dragging.take() else {
             return false;
         };
+        if let Some(value) = self.state.drag_preview.take() {
+            let _ = self.set_slider(&id, value);
+        }
         self.state
             .release_slider_wave(&format!("{:?}", id), Instant::now());
         true
@@ -2348,15 +2397,20 @@ impl SettingsHub {
             return SettingsOutcome::default();
         };
         let value = ((x - sx) / sw.max(1.0)).clamp(0.0, 1.0);
-        self.set_slider(&id, value)
+        let changed = self.state.drag_preview != Some(value);
+        self.state.drag_preview = Some(value);
+        SettingsOutcome {
+            redraw: changed,
+            ..Default::default()
+        }
     }
 
     fn set_slider(&mut self, id: &SliderId, value: f32) -> SettingsOutcome {
-        let value = value.clamp(0.0, 1.0) as f64;
+        let value = slider_quantized_value(id, value as f64);
         let mut changed = false;
         match id {
             SliderId::Blur => {
-                let radius = (value * 32.0 * 10.0).round() / 10.0;
+                let radius = value;
                 if (radius - self.data.blur).abs() > 0.0001 {
                     let seq = self.take_seq();
                     self.data.blur = radius;
@@ -2366,7 +2420,7 @@ impl SettingsHub {
                 }
             }
             SliderId::Corner => {
-                let radius = (value * 32.0 * 10.0).round() / 10.0;
+                let radius = value;
                 if (radius - self.data.corner).abs() > 0.0001 {
                     let seq = self.take_seq();
                     self.data.corner = radius;
@@ -2376,7 +2430,7 @@ impl SettingsHub {
                 }
             }
             SliderId::Transparency => {
-                let amount = (value * 0.5 * 100.0).round() / 100.0;
+                let amount = value;
                 let transparency = amount > 0.0;
                 if (amount - self.data.transparency_amount).abs() > 0.0001
                     || transparency != self.data.transparency
@@ -2392,7 +2446,7 @@ impl SettingsHub {
                 }
             }
             SliderId::LockTimeout => {
-                let value = (value * 1800.0).round() as i64;
+                let value = value as i64;
                 if value != self.data.lock_timeout {
                     let seq = self.take_seq();
                     self.data.lock_timeout = value;
@@ -2402,7 +2456,7 @@ impl SettingsHub {
                 }
             }
             SliderId::LockedOff => {
-                let value = (value * 1800.0).round() as i64;
+                let value = value as i64;
                 if value != self.data.locked_screen_off_delay {
                     let seq = self.take_seq();
                     self.data.locked_screen_off_delay = value;
@@ -2412,7 +2466,7 @@ impl SettingsHub {
                 }
             }
             SliderId::ScreenOff => {
-                let value = (value * 1800.0).round() as i64;
+                let value = value as i64;
                 if value != self.data.screen_off_delay {
                     let seq = self.take_seq();
                     self.data.screen_off_delay = value;
@@ -2422,7 +2476,7 @@ impl SettingsHub {
                 }
             }
             SliderId::Suspend => {
-                let value = (value * 3600.0).round() as i64;
+                let value = value as i64;
                 if value != self.data.suspend_timeout {
                     let seq = self.take_seq();
                     self.data.suspend_timeout = value;
@@ -4577,6 +4631,22 @@ fn draw_content_painted(
             } => {
                 if visible {
                     let s = scale.max(0.01);
+                    let dragging = state.dragging.as_ref() == Some(id);
+                    let preview = if dragging {
+                        state
+                            .drag_preview
+                            .map(|fraction| slider_preview_display(id, fraction))
+                    } else {
+                        None
+                    };
+                    let text = preview
+                        .as_ref()
+                        .map(|(text, _)| text.as_str())
+                        .unwrap_or(text.as_str());
+                    let value = preview
+                        .as_ref()
+                        .map(|(_, value)| *value)
+                        .unwrap_or(*value);
                     let cy = snap(y + 20.0, s);
                     painter.draw_material_icon(
                         icon,
@@ -4656,10 +4726,9 @@ fn draw_content_painted(
                     let tx = snap(x0 + 14.0 + 31.0, s);
                     let tw = (snap(x0 + w0 - 14.0, s) - tx).max(10.0);
                     let ty = snap(y + 45.0, s);
-                    let dragging = state.dragging.as_ref() == Some(id);
                     let visual = state.slider_visual(
                         &format!("{:?}", id),
-                        *value,
+                        value,
                         dragging,
                         now,
                     );
