@@ -230,6 +230,14 @@ pub struct InfoData {
     pub kernel: String,
     pub uptime: String,
     pub host: String,
+    pub renderer: String,
+    pub renderer_device: String,
+    pub renderer_detail: String,
+    pub renderer_setting: String,
+    pub renderer_override: String,
+    pub session: String,
+    pub display: String,
+    pub pid: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -399,6 +407,7 @@ pub struct SettingsData {
     pub static_rgb: bool,
     pub static_rgb_available: bool,
     pub dark_mode: bool,
+    pub renderer: String,
     pub icon_theme: String,
     pub icon_themes: Vec<(String, String)>,
     pub pause_mode: String,
@@ -432,6 +441,7 @@ impl Default for SettingsData {
             static_rgb: false,
             static_rgb_available: false,
             dark_mode: true,
+            renderer: "auto".into(),
             icon_theme: "sharkshell-material".into(),
             icon_themes: Vec::new(),
             pause_mode: "off".into(),
@@ -486,6 +496,10 @@ impl SettingsData {
         }
     }
 
+    pub fn renderer_label(&self) -> &'static str {
+        renderer_mode_label(&self.renderer)
+    }
+
     pub fn reload(&mut self, force: bool) -> bool {
         let stamp = file_stamp(&settings::settings_path());
         if !force && stamp == self.settings_stamp {
@@ -497,6 +511,18 @@ impl SettingsData {
         if let Some(value) = settings::get_bool(&doc, "appearance", "darkMode") {
             if value != self.dark_mode {
                 self.dark_mode = value;
+                changed = true;
+            }
+        }
+        if let Some(value) = settings::get_str(&doc, "system", "renderer") {
+            let value = match value.trim().to_ascii_lowercase().as_str() {
+                "vulkan" | "vk" => "vulkan",
+                "opengl" | "gl" | "egl" | "gles" => "opengl",
+                "software" | "cpu" | "skia" => "software",
+                _ => "auto",
+            };
+            if value != self.renderer {
+                self.renderer = value.to_string();
                 changed = true;
             }
         }
@@ -870,16 +896,21 @@ pub(crate) fn decode_pixmap_file(path: &Path) -> Option<Pixmap> {
 pub(crate) fn decode_pixmap_file_cover(path: &Path, target_px: u32) -> Option<Pixmap> {
     let image = load_pixmap_image(path)?;
     let (w, h) = image.dimensions();
-    let min_dim = w.min(h).max(1);
-    let image = if target_px > 0 && min_dim > target_px {
-        let k = target_px as f32 / min_dim as f32;
-        let tw = ((w as f32 * k).round() as u32).max(1);
-        let th = ((h as f32 * k).round() as u32).max(1);
-        image::imageops::resize(&image, tw, th, image::imageops::FilterType::Lanczos3)
-    } else {
-        image
-    };
-    rgba_to_pixmap(image)
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let side = w.min(h);
+    let x0 = (w - side) / 2;
+    let y0 = (h - side) / 2;
+    let cropped = image::imageops::crop_imm(&image, x0, y0, side, side).to_image();
+    let target = target_px.clamp(1, 4096);
+    let resized = image::imageops::resize(
+        &cropped,
+        target,
+        target,
+        image::imageops::FilterType::Lanczos3,
+    );
+    rgba_to_pixmap(resized)
 }
 
 fn file_stamp(path: &Path) -> Option<(u128, u64)> {
@@ -1049,12 +1080,59 @@ pub fn collect_info() -> InfoData {
         .filter(|value| !value.is_empty())
         .or_else(|| env::var("HOSTNAME").ok())
         .unwrap_or_default();
+    let renderer_status = crate::gpu::status();
+    let renderer = match renderer_status.backend {
+        crate::gpu::Backend::Vulkan => "Vulkan",
+        crate::gpu::Backend::OpenGL => "OpenGL",
+        crate::gpu::Backend::Software => "Software",
+    }
+    .to_string();
+    let renderer_device = if renderer_status.device.is_empty() {
+        "unknown".into()
+    } else {
+        renderer_status.device
+    };
+    let renderer_detail = if renderer_status.detail.is_empty() {
+        "unknown".into()
+    } else {
+        renderer_status.detail
+    };
+    let doc = settings::load();
+    let renderer_setting = renderer_mode_label(
+        settings::get_str(&doc, "system", "renderer").unwrap_or("auto"),
+    )
+    .to_string();
+    let env_override = env::var("SHARKSHELL_RENDERER")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let renderer_override = match env_override {
+        Some(value) if renderer_setting == "Auto" => format!("SHARKSHELL_RENDERER={}", value),
+        Some(value) => format!("SHARKSHELL_RENDERER={} (ignored)", value),
+        None => "none".into(),
+    };
+    let session = env::var("XDG_SESSION_TYPE")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "unknown".into());
+    let display = env::var("WAYLAND_DISPLAY")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "unknown".into());
     InfoData {
         qs_version,
         compositor,
         kernel,
         uptime,
         host: format!("{}@{}", user, host),
+        renderer,
+        renderer_device,
+        renderer_detail,
+        renderer_setting,
+        renderer_override,
+        session,
+        display,
+        pid: std::process::id().to_string(),
     }
 }
 
@@ -1221,6 +1299,8 @@ pub enum Action {
     ToggleIconThemes,
     SetIconTheme(String),
     CyclePauseWallpaper,
+    CycleRenderer,
+    ToggleDebug,
     ToggleDarkMode,
     ToggleStaticRgb,
     Visualizer(VisAction),
@@ -1296,6 +1376,7 @@ pub struct SettingsOutcome {
     pub refresh_audio: bool,
     pub refresh_perf: bool,
     pub refresh_info: bool,
+    pub renderer_changed: bool,
     pub audio_default: Option<i64>,
     pub perf_set: Option<String>,
 }
@@ -1307,6 +1388,7 @@ pub struct SettingsMenuState {
     pub keyboard_hover: bool,
     pub scroll: f32,
     pub icon_theme_expanded: bool,
+    pub debug_expanded: bool,
     pub expanded_app: Option<usize>,
     pub app_search: String,
     pub search_focus: bool,
@@ -1342,6 +1424,7 @@ impl Default for SettingsMenuState {
             keyboard_hover: true,
             scroll: 0.0,
             icon_theme_expanded: false,
+            debug_expanded: false,
             expanded_app: None,
             app_search: String::new(),
             search_focus: false,
@@ -1382,6 +1465,7 @@ impl SettingsMenuState {
         self.keyboard_hover = true;
         self.scroll = 0.0;
         self.icon_theme_expanded = false;
+        self.debug_expanded = false;
         self.expanded_app = None;
         self.app_search.clear();
         self.search_focus = false;
@@ -1497,6 +1581,7 @@ impl SettingsMenuState {
         self.keyboard_hover = true;
         self.scroll = 0.0;
         self.icon_theme_expanded = false;
+        self.debug_expanded = false;
         self.expanded_app = None;
         self.app_search.clear();
         self.search_focus = false;
@@ -2051,6 +2136,22 @@ impl SettingsHub {
                 };
                 self.data.pause_mode = next.to_string();
                 settings::set_str("appearance", "pauseWallpaper", next);
+            }
+            Action::CycleRenderer => {
+                let next = match self.data.renderer.as_str() {
+                    "auto" => "vulkan",
+                    "vulkan" => "opengl",
+                    "opengl" => "software",
+                    _ => "auto",
+                };
+                self.data.renderer = next.to_string();
+                settings::set_str("system", "renderer", next);
+                crate::gpu::reload();
+                crate::gpu::active();
+                outcome.renderer_changed = true;
+            }
+            Action::ToggleDebug => {
+                self.state.debug_expanded = !self.state.debug_expanded;
             }
             Action::ToggleDarkMode => {
                 let value = !self.data.dark_mode;
@@ -2697,6 +2798,15 @@ fn vis_mode_label(mode: VisMode) -> &'static str {
     }
 }
 
+fn renderer_mode_label(value: &str) -> &'static str {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "vulkan" | "vk" => "Vulkan",
+        "opengl" | "gl" | "egl" | "gles" => "OpenGL",
+        "software" | "cpu" | "skia" => "Software",
+        _ => "Auto",
+    }
+}
+
 fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) -> Vec<PageItem> {
     let mut items = Vec::new();
     match tab {
@@ -2797,6 +2907,14 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                 text: format!("{}%", (data.transparency_amount * 100.0).round() as i64),
                 value: (data.transparency_amount / 0.5).clamp(0.0, 1.0) as f32,
                 id: SliderId::Transparency,
+            });
+            items.push(PageItem::Section("Graphics"));
+            items.push(PageItem::Value {
+                icon: "cpu",
+                label: "Renderer",
+                value: data.renderer_label().into(),
+                action: Action::CycleRenderer,
+                active: None,
             });
         }
         1 => {
@@ -3085,6 +3203,33 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                 items.push(PageItem::Info { label, value });
                 if i + 1 < 5 {
                     items.push(PageItem::Gap(4.0));
+                }
+            }
+            items.push(PageItem::Gap(4.0));
+            items.push(PageItem::Value {
+                icon: "cpu",
+                label: "Debug",
+                value: if state.debug_expanded { "Hide".into() } else { "Show".into() },
+                action: Action::ToggleDebug,
+                active: None,
+            });
+            if state.debug_expanded {
+                let debug_rows = [
+                    ("Rendering engine", info.renderer.clone()),
+                    ("Renderer device", info.renderer_device.clone()),
+                    ("Renderer status", info.renderer_detail.clone()),
+                    ("Renderer mode", info.renderer_setting.clone()),
+                    ("Env override", info.renderer_override.clone()),
+                    ("Session", info.session.clone()),
+                    ("Display", info.display.clone()),
+                    ("PID", info.pid.clone()),
+                ];
+                for (label, value) in debug_rows {
+                    items.push(PageItem::Gap(4.0));
+                    items.push(PageItem::Info {
+                        label: label.to_string(),
+                        value,
+                    });
                 }
             }
         }
@@ -4806,6 +4951,23 @@ pub fn draw_settings_menu(
         border_w,
         theme.primary,
     );
+    let card_w_px = (width * scale).round().max(1.0);
+    let card_h_px = (height * scale).round().max(1.0);
+    let card_r_px = (radius * scale).round().max(0.0);
+    let card_inner_w = (card_w_px - 2.0).max(1.0);
+    let card_inner_h = (card_h_px - 2.0).max(1.0);
+    let card_inner_r = (card_r_px - 1.0).max(0.0);
+    painter.set_clip_rounded(
+        1.0,
+        1.0,
+        card_inner_w,
+        card_inner_h,
+        1.0,
+        1.0,
+        card_inner_w,
+        card_inner_h,
+        card_inner_r,
+    );
     let s = scale.max(0.01);
     let header_size = even(34.0, s);
     let header_cx = snap(33.0, s);
@@ -4932,9 +5094,10 @@ pub fn draw_settings_menu(
     let base = page_pos.floor() as i32;
     let frac = page_pos - base as f32;
     let steady = frac.abs() <= 0.0001;
+    let content_clip_w = (content_w - 12.0).max(1.0);
     let ox = (content_x * scale).round();
     let oy = (content_y * scale).round();
-    let cw = (content_w * scale).round().max(1.0);
+    let cw = (content_clip_w * scale).round().max(1.0);
     let ch = (content_h * scale).round().max(1.0);
     let mut page_indices = Vec::new();
     if steady {
@@ -4945,7 +5108,17 @@ pub fn draw_settings_menu(
         page_indices.push(base);
         page_indices.push(base + 1);
     }
-    painter.set_clip(ox, oy, cw, ch);
+    painter.set_clip_rounded(
+        ox,
+        oy,
+        cw,
+        ch,
+        1.0,
+        1.0,
+        (card_w_px - 2.0).max(1.0),
+        (card_h_px - 2.0).max(1.0),
+        (card_r_px - 1.0).max(0.0),
+    );
     for idx in page_indices {
         let dx_logical = if steady {
             0.0
@@ -4992,7 +5165,14 @@ pub fn draw_settings_menu(
             now,
         );
         if is_target && steady {
-            clip_content_hits(&mut layout, hits_before, content_x, content_y, content_w, content_h);
+            clip_content_hits(
+                &mut layout,
+                hits_before,
+                content_x,
+                content_y,
+                content_clip_w,
+                content_h,
+            );
         }
     }
     painter.clear_offset();
@@ -5001,6 +5181,17 @@ pub fn draw_settings_menu(
     let scrollbar_alpha = state.scrollbar_alpha(now);
     if layout.max_scroll > 0.0 && scrollbar_alpha > 0.001 {
         let mut painter = Painter::new_on_existing(main_pix, scale, fonts, icons);
+        painter.set_clip_rounded(
+            1.0,
+            1.0,
+            card_inner_w,
+            card_inner_h,
+            1.0,
+            1.0,
+            card_inner_w,
+            card_inner_h,
+            card_inner_r,
+        );
         let s = scale.max(0.01);
         let thumb_w = even(4.0, s);
         let track_x = snap(layout.content_x + layout.content_w - 7.0, s) - thumb_w;

@@ -23,9 +23,9 @@ mod unicode;
 pub use crate::font::*;
 
 #[cfg(feature = "hashbrown")]
-pub(crate) use hashbrown::{HashMap, HashSet};
+pub(crate) use hashbrown::HashMap;
 #[cfg(not(feature = "hashbrown"))]
-pub(crate) use std::collections::{HashMap, HashSet};
+pub(crate) use std::collections::HashMap;
 
 /// Alias for Result<T, &'static str>.
 pub type FontResult<T> = Result<T, &'static str>;

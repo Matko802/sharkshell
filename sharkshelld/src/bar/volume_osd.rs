@@ -1068,6 +1068,19 @@ pub fn draw_volume_surface(
         1.0 / s,
         theme.outline_variant_role,
     );
+    let card_inner_w = (cw as f32 - 2.0).max(1.0);
+    let card_inner_h = (ch as f32 - 2.0).max(1.0);
+    painter.set_clip_rounded(
+        1.0,
+        1.0,
+        card_inner_w,
+        card_inner_h,
+        1.0,
+        1.0,
+        card_inner_w,
+        card_inner_h,
+        (radius * s - 1.0).max(0.0),
+    );
     painter.fill_rrect(14.0, 10.0, 36.0, 36.0, radius, colors.circle);
     painter.draw_material_icon(audio.icon(), 32.0, 28.0, 20.0, colors.icon);
     let cy = 10.0 + SLIDER_HEIGHT / 2.0;

@@ -7,6 +7,7 @@ struct VIn {
     @location(5) circle: vec4<f32>,
     @location(6) color: vec4<f32>,
     @location(7) uv: vec4<f32>,
+    @location(8) clip_rr: vec4<f32>,
 };
 
 struct VOut {
@@ -18,6 +19,7 @@ struct VOut {
     @location(4) circle: vec4<f32>,
     @location(5) color: vec4<f32>,
     @location(6) uv: vec4<f32>,
+    @location(7) clip_rr: vec4<f32>,
 };
 
 @group(0) @binding(0) var atlas_tex: texture_2d<f32>;
@@ -34,6 +36,7 @@ fn vs_main(in: VIn) -> VOut {
     out.circle = in.circle;
     out.color = in.color;
     out.uv = in.uv;
+    out.clip_rr = in.clip_rr;
     return out;
 }
 
@@ -117,6 +120,13 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
         let cov = clamp(0.5 - d, 0.0, 1.0);
         let a = in.color.a * cov;
         out_color = vec4<f32>(in.color.rgb * a, a);
+    }
+    if (in.params.w > 0.0 && in.clip_rr.z > 0.0 && in.clip_rr.w > 0.0) {
+        let c = in.clip_rr.xy + in.clip_rr.zw * 0.5;
+        let h = in.clip_rr.zw * 0.5;
+        let d = sd_rrect(in.pix, c, h, in.params.w);
+        let cov = clamp(0.5 - d, 0.0, 1.0);
+        out_color = out_color * cov;
     }
     return out_color;
 }

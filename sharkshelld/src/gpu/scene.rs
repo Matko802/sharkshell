@@ -18,6 +18,11 @@ pub enum Command {
         y: f32,
         w: f32,
         h: f32,
+        round_x: f32,
+        round_y: f32,
+        round_w: f32,
+        round_h: f32,
+        round_radius: f32,
     },
     ClipPop,
     Rect {
@@ -133,6 +138,7 @@ impl Scene {
         gy: i32,
         color: [u8; 4],
         clip: Option<[f32; 4]>,
+        clip_mask: Option<&Mask>,
     ) {
         let (mw, mh) = metrics;
         if color[3] == 0 || mw == 0 || mh == 0 {
@@ -156,6 +162,7 @@ impl Scene {
         if x1 <= x0 || y1 <= y0 {
             return;
         }
+        let mask_data = clip_mask.map(|mask| mask.data());
         let data = pixmap.data_mut();
         let cr = color[0] as u32;
         let cg = color[1] as u32;
@@ -166,9 +173,17 @@ impl Scene {
             let src_row = &bitmap[row * mw as usize..(row + 1) * mw as usize];
             for px in x0..x1 {
                 let col = (px - gx) as usize;
-                let cov = src_row[col] as u32;
+                let mut cov = src_row[col] as u32;
                 if cov == 0 {
                     continue;
+                }
+                if let Some(mask_data) = mask_data {
+                    let index = py as usize * pw as usize + px as usize;
+                    let masked = mask_data.get(index).copied().unwrap_or(0) as u32;
+                    cov = (cov * masked + 127) / 255;
+                    if cov == 0 {
+                        continue;
+                    }
                 }
                 let sa = (ca * cov + 127) / 255;
                 if sa == 0 {
@@ -194,7 +209,18 @@ impl Scene {
         let mut clip_rects: Vec<[f32; 4]> = Vec::new();
         let mut clip_masks: Vec<Option<Mask>> = Vec::new();
         for command in &self.commands {
-            if let Command::ClipPush { x, y, w, h } = command {
+            if let Command::ClipPush {
+                x,
+                y,
+                w,
+                h,
+                round_x,
+                round_y,
+                round_w,
+                round_h,
+                round_radius,
+            } = command
+            {
                 let mut rect = [*x, *y, *x + *w, *y + *h];
                 if let Some(parent) = clip_rects.last() {
                     rect[0] = rect[0].max(parent[0]);
@@ -203,13 +229,27 @@ impl Scene {
                     rect[3] = rect[3].min(parent[3]);
                 }
                 clip_rects.push(rect);
-                let mask = if rect[2] > rect[0] && rect[3] > rect[1] {
+                let parent_none = matches!(clip_masks.last(), Some(None));
+                let parent_mask = clip_masks.last().and_then(|mask| mask.as_ref());
+                let mask = if !parent_none && rect[2] > rect[0] && rect[3] > rect[1] {
                     Mask::new(pw_full, ph_full).map(|mut m| {
                         if let Some(r) =
                             Rect::from_xywh(rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1])
                         {
                             let path = PathBuilder::from_rect(r);
                             m.fill_path(&path, FillRule::Winding, false, Transform::identity());
+                        }
+                        if *round_radius > 0.0 && *round_w > 0.0 && *round_h > 0.0 {
+                            if let Some(path) =
+                                rrect_path(*round_x, *round_y, *round_w, *round_h, *round_radius)
+                            {
+                                m.intersect_path(&path, FillRule::Winding, true, Transform::identity());
+                            }
+                        }
+                        if let Some(parent) = parent_mask {
+                            for (a, b) in m.data_mut().iter_mut().zip(parent.data().iter()) {
+                                *a = ((*a as u32 * *b as u32 + 127) / 255) as u8;
+                            }
                         }
                         m
                     })
@@ -425,7 +465,9 @@ impl Scene {
                     data,
                     color,
                 } => {
-                    Self::blend_glyph(pixmap, (*w, *h), &data[..], *x, *y, *color, clip_rect);
+                    Self::blend_glyph(
+                        pixmap, (*w, *h), &data[..], *x, *y, *color, clip_rect, clip_mask,
+                    );
                 }
                 Command::Pixmap {
                     x,

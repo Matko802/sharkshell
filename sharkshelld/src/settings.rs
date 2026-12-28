@@ -76,6 +76,9 @@ pub fn defaults() -> Value {
         "wallpaperPicker": {
             "directories": "",
         },
+        "system": {
+            "renderer": "auto",
+        },
     })
 }
 

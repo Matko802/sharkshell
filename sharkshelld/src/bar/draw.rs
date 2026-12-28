@@ -133,7 +133,35 @@ impl<'a> Painter<'a> {
         self.offset_y = 0.0;
     }
 
-    pub(crate) fn set_clip(&mut self, x: f32, y: f32, w: f32, h: f32) {
+    pub(crate) fn set_clip_rounded(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        round_x: f32,
+        round_y: f32,
+        round_w: f32,
+        round_h: f32,
+        radius: f32,
+    ) {
+        self.set_clip_impl(
+            x,
+            y,
+            w,
+            h,
+            Some((round_x, round_y, round_w, round_h, radius)),
+        );
+    }
+
+    fn set_clip_impl(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        round: Option<(f32, f32, f32, f32, f32)>,
+    ) {
         if self.clip_active || self.clip_rect.is_some() {
             self.clear_clip();
         }
@@ -142,8 +170,28 @@ impl<'a> Painter<'a> {
         let w = w.round().max(1.0);
         let h = h.round().max(1.0);
         self.clip_rect = Some([x, y, x + w, y + h]);
+        let (round_x, round_y, round_w, round_h, radius) = match round {
+            Some((rx, ry, rw, rh, r)) if r > 0.0 && rw > 0.0 && rh > 0.0 => (
+                rx.round(),
+                ry.round(),
+                rw.round().max(1.0),
+                rh.round().max(1.0),
+                r.max(0.0),
+            ),
+            _ => (0.0, 0.0, 0.0, 0.0, 0.0),
+        };
         if let Some(scene) = self.scene.as_mut() {
-            scene.commands.push(GpuCommand::ClipPush { x, y, w, h });
+            scene.commands.push(GpuCommand::ClipPush {
+                x,
+                y,
+                w,
+                h,
+                round_x,
+                round_y,
+                round_w,
+                round_h,
+                round_radius: radius,
+            });
             self.clip_active = true;
             return;
         }
@@ -160,6 +208,16 @@ impl<'a> Painter<'a> {
             false,
             Transform::identity(),
         );
+        if radius > 0.0 {
+            if let Some(round_path) = rrect_path(round_x, round_y, round_w, round_h, radius) {
+                mask.intersect_path(
+                    &round_path,
+                    FillRule::Winding,
+                    true,
+                    Transform::identity(),
+                );
+            }
+        }
         self.clip_mask = Some(mask);
     }
 
@@ -443,6 +501,7 @@ impl<'a> Painter<'a> {
             ),
             None => (0, 0, pw, ph),
         };
+        let mask_data = self.clip_mask.as_ref().map(|mask| mask.data());
         let data = self.pixmap.data_mut();
         let cr = color.r as u32;
         let cg = color.g as u32;
@@ -459,9 +518,17 @@ impl<'a> Painter<'a> {
                 if px < clip_x0 || px >= clip_x1 {
                     continue;
                 }
-                let cov = src_row[col] as u32;
+                let mut cov = src_row[col] as u32;
                 if cov == 0 {
                     continue;
+                }
+                if let Some(mask_data) = mask_data {
+                    let index = py as usize * pw as usize + px as usize;
+                    let masked = mask_data.get(index).copied().unwrap_or(0) as u32;
+                    cov = (cov * masked + 127) / 255;
+                    if cov == 0 {
+                        continue;
+                    }
                 }
                 let sa = (ca * cov + 127) / 255;
                 if sa == 0 {
@@ -1617,6 +1684,19 @@ pub fn draw_tray_menu(
         radius,
         hairline,
         theme.primary,
+    );
+    let card_inner_w = (card_px_w - 2.0).max(1.0);
+    let card_inner_h = (card_px_h - 2.0).max(1.0);
+    painter.set_clip_rounded(
+        1.0,
+        1.0,
+        card_inner_w,
+        card_inner_h,
+        1.0,
+        1.0,
+        card_inner_w,
+        card_inner_h,
+        (radius * s - 1.0).max(0.0),
     );
     painter.draw_pixmap_at(&content, viewport_x, viewport_y);
     (painter.into_pixmap(), layout)

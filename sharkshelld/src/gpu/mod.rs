@@ -5,7 +5,8 @@ mod vk;
 
 use std::cell::RefCell;
 use std::env;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use tiny_skia::{Color as SkColor, Pixmap};
 
@@ -34,10 +35,18 @@ enum ActiveRenderer {
     OpenGl(gl::Renderer),
 }
 
+#[derive(Clone, Debug)]
+pub struct RendererStatus {
+    pub backend: Backend,
+    pub device: String,
+    pub detail: String,
+}
+
 struct ThreadState {
     initialized: bool,
     active: Option<ActiveRenderer>,
     selected: Backend,
+    epoch: u64,
 }
 
 thread_local! {
@@ -45,13 +54,15 @@ thread_local! {
         initialized: false,
         active: None,
         selected: Backend::Software,
+        epoch: 0,
     });
 }
 
 static LOGGED: AtomicBool = AtomicBool::new(false);
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+static STATUS: OnceLock<Mutex<RendererStatus>> = OnceLock::new();
 
-fn env_backend() -> Option<Backend> {
-    let value = env::var("SHARKSHELL_RENDERER").ok()?;
+fn parse_backend(value: &str) -> Option<Backend> {
     match value.trim().to_ascii_lowercase().as_str() {
         "" | "auto" => None,
         "vulkan" | "vk" => Some(Backend::Vulkan),
@@ -59,6 +70,49 @@ fn env_backend() -> Option<Backend> {
         "software" | "cpu" | "skia" => Some(Backend::Software),
         _ => None,
     }
+}
+
+fn env_backend() -> Option<Backend> {
+    let value = env::var("SHARKSHELL_RENDERER").ok()?;
+    parse_backend(&value)
+}
+
+fn setting_backend() -> Option<Backend> {
+    let doc = crate::settings::load();
+    let value = crate::settings::get_str(&doc, "system", "renderer")?;
+    parse_backend(value)
+}
+
+fn configured_backend() -> Option<Backend> {
+    setting_backend().or_else(env_backend)
+}
+
+fn status_cell() -> &'static Mutex<RendererStatus> {
+    STATUS.get_or_init(|| {
+        Mutex::new(RendererStatus {
+            backend: Backend::Software,
+            device: String::new(),
+            detail: "not initialized".into(),
+        })
+    })
+}
+
+fn publish_status(status: RendererStatus) {
+    let mut guard = status_cell()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    *guard = status;
+}
+
+pub fn status() -> RendererStatus {
+    let guard = status_cell()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    guard.clone()
+}
+
+pub fn reload() {
+    EPOCH.fetch_add(1, Ordering::Relaxed);
 }
 
 fn log_line(message: &str) {
@@ -69,7 +123,8 @@ fn log_line(message: &str) {
 
 fn init_state(state: &mut ThreadState) {
     state.initialized = true;
-    let forced = env_backend();
+    state.epoch = EPOCH.load(Ordering::Relaxed);
+    let forced = configured_backend();
     let order: Vec<Backend> = match forced {
         Some(Backend::Vulkan) => vec![Backend::Vulkan, Backend::OpenGL, Backend::Software],
         Some(Backend::OpenGL) => vec![Backend::OpenGL, Backend::Software],
@@ -82,8 +137,14 @@ fn init_state(state: &mut ThreadState) {
         match backend {
             Backend::Vulkan => match vk::Renderer::new(allow_software) {
                 Ok(renderer) => {
-                    let message = format!("vulkan ({})", renderer.device_name());
-                    log_line(&message);
+                    let device = renderer.device_name().to_string();
+                    let detail = format!("vulkan ({})", device);
+                    publish_status(RendererStatus {
+                        backend: Backend::Vulkan,
+                        device,
+                        detail: detail.clone(),
+                    });
+                    log_line(&detail);
                     state.selected = Backend::Vulkan;
                     state.active = Some(ActiveRenderer::Vulkan(renderer));
                     return;
@@ -92,8 +153,14 @@ fn init_state(state: &mut ThreadState) {
             },
             Backend::OpenGL => match gl::Renderer::new(allow_software) {
                 Ok(renderer) => {
-                    let message = format!("opengl ({})", renderer.device_name());
-                    log_line(&message);
+                    let device = renderer.device_name().to_string();
+                    let detail = format!("opengl ({})", device);
+                    publish_status(RendererStatus {
+                        backend: Backend::OpenGL,
+                        device,
+                        detail: detail.clone(),
+                    });
+                    log_line(&detail);
                     state.selected = Backend::OpenGL;
                     state.active = Some(ActiveRenderer::OpenGl(renderer));
                     return;
@@ -105,19 +172,31 @@ fn init_state(state: &mut ThreadState) {
     }
     state.selected = Backend::Software;
     state.active = None;
-    if errors.is_empty() {
-        log_line("software");
+    let detail = if errors.is_empty() {
+        "software".to_string()
     } else {
-        log_line(&format!("software ({})", errors.join("; ")));
+        format!("software ({})", errors.join("; "))
+    };
+    publish_status(RendererStatus {
+        backend: Backend::Software,
+        device: "CPU".into(),
+        detail: detail.clone(),
+    });
+    log_line(&detail);
+}
+
+fn ensure_init(state: &mut ThreadState) {
+    let epoch = EPOCH.load(Ordering::Relaxed);
+    if !state.initialized || state.epoch != epoch {
+        state.active = None;
+        init_state(state);
     }
 }
 
 pub fn active() -> bool {
     STATE.with(|cell| {
         let mut state = cell.borrow_mut();
-        if !state.initialized {
-            init_state(&mut state);
-        }
+        ensure_init(&mut state);
         state.active.is_some()
     })
 }
@@ -137,9 +216,7 @@ pub fn render_scene(scene: &Scene, pixmap: &mut Pixmap) -> bool {
     }
     STATE.with(|cell| {
         let mut state = cell.borrow_mut();
-        if !state.initialized {
-            init_state(&mut state);
-        }
+        ensure_init(&mut state);
         let result = match state.active.as_mut() {
             Some(ActiveRenderer::Vulkan(renderer)) => renderer.render(scene, pixmap),
             Some(ActiveRenderer::OpenGl(renderer)) => renderer.render(scene, pixmap),
@@ -166,9 +243,7 @@ pub fn draw_scene(scene: &Scene, pixmap: &mut Pixmap) {
 pub fn probe_backend() -> Backend {
     STATE.with(|cell| {
         let mut state = cell.borrow_mut();
-        if !state.initialized {
-            init_state(&mut state);
-        }
+        ensure_init(&mut state);
         state.selected
     })
 }

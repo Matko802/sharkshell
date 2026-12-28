@@ -15,6 +15,14 @@ pub struct Vertex {
     pub circle: [f32; 4],
     pub color: [f32; 4],
     pub uv: [f32; 4],
+    pub clip_rr: [f32; 4],
+}
+
+#[derive(Clone, Copy)]
+struct ClipState {
+    rect: [f32; 4],
+    rr: [f32; 4],
+    radius: f32,
 }
 
 pub fn vertex_bytes(vertices: &[Vertex]) -> &[u8] {
@@ -101,14 +109,44 @@ impl PreparedScene {
         let tw = target_w as f32;
         let th = target_h as f32;
         self.vertices.clear();
-        let mut clip_rect: Option<[f32; 4]> = None;
+        let mut clips: Vec<ClipState> = Vec::new();
         for (idx, command) in scene.commands.iter().enumerate() {
+            let clip = clips.last().copied();
             match command {
-                Command::ClipPush { x, y, w, h } => {
-                    clip_rect = Some([*x, *y, *x + *w, *y + *h]);
+                Command::ClipPush {
+                    x,
+                    y,
+                    w,
+                    h,
+                    round_x,
+                    round_y,
+                    round_w,
+                    round_h,
+                    round_radius,
+                } => {
+                    let mut rect = [*x, *y, *x + *w, *y + *h];
+                    let parent = clips.last().copied();
+                    if let Some(parent) = parent {
+                        rect[0] = rect[0].max(parent.rect[0]);
+                        rect[1] = rect[1].max(parent.rect[1]);
+                        rect[2] = rect[2].min(parent.rect[2]);
+                        rect[3] = rect[3].min(parent.rect[3]);
+                    }
+                    let mut rr = [0.0; 4];
+                    let mut radius = 0.0;
+                    if *round_radius > 0.0 && *round_w > 0.0 && *round_h > 0.0 {
+                        rr = [*round_x, *round_y, *round_w, *round_h];
+                        radius = *round_radius;
+                    } else if let Some(parent) = parent {
+                        if parent.radius > 0.0 {
+                            rr = parent.rr;
+                            radius = parent.radius;
+                        }
+                    }
+                    clips.push(ClipState { rect, rr, radius });
                 }
                 Command::ClipPop => {
-                    clip_rect = None;
+                    clips.pop();
                 }
                 Command::Rect { x, y, w, h, color } => {
                     push_quad(
@@ -125,7 +163,7 @@ impl PreparedScene {
                         [0.0; 4],
                         *color,
                         [0.0; 4],
-                        clip_rect,
+                        clip,
                     );
                 }
                 Command::RRect {
@@ -150,7 +188,7 @@ impl PreparedScene {
                         [0.0; 4],
                         *color,
                         [0.0; 4],
-                        clip_rect,
+                        clip,
                     );
                 }
                 Command::RRectStroke {
@@ -180,7 +218,7 @@ impl PreparedScene {
                         [0.0; 4],
                         *color,
                         [0.0; 4],
-                        clip_rect,
+                        clip,
                     );
                 }
                 Command::CircleClip {
@@ -212,7 +250,7 @@ impl PreparedScene {
                         [*cx, *cy, *radius, 0.0],
                         *color,
                         [0.0; 4],
-                        clip_rect,
+                        clip,
                     );
                 }
                 Command::Segment {
@@ -242,7 +280,7 @@ impl PreparedScene {
                         [0.0; 4],
                         *color,
                         [0.0; 4],
-                        clip_rect,
+                        clip,
                     );
                 }
                 Command::Glyph {
@@ -277,7 +315,7 @@ impl PreparedScene {
                         [0.0; 4],
                         *color,
                         uv,
-                        clip_rect,
+                        clip,
                     );
                 }
                 Command::Pixmap {
@@ -318,7 +356,7 @@ impl PreparedScene {
                         [0.0; 4],
                         [255, 255, 255, a],
                         uv,
-                        clip_rect,
+                        clip,
                     );
                 }
             }
@@ -544,9 +582,10 @@ fn push_quad(
     circle: [f32; 4],
     color: [u8; 4],
     uv: [f32; 4],
-    clip_rect: Option<[f32; 4]>,
+    clip_state: Option<ClipState>,
 ) {
-    if let Some(c) = clip_rect {
+    if let Some(state) = clip_state {
+        let c = state.rect;
         x0 = x0.max(c[0]);
         y0 = y0.max(c[1]);
         x1 = x1.min(c[2]);
@@ -555,6 +594,14 @@ fn push_quad(
     if !(x1 > x0 && y1 > y0) || target_w <= 0.0 || target_h <= 0.0 {
         return;
     }
+    let (clip_rr, clip_radius) = match clip_state {
+        Some(state) if state.radius > 0.0 && state.rr[2] > 0.0 && state.rr[3] > 0.0 => {
+            (state.rr, state.radius)
+        }
+        _ => ([0.0; 4], 0.0),
+    };
+    let mut params = params;
+    params[3] = clip_radius;
     let color = [
         color[0] as f32 / 255.0,
         color[1] as f32 / 255.0,
@@ -582,6 +629,7 @@ fn push_quad(
             circle,
             color,
             uv,
+            clip_rr,
         });
     }
 }

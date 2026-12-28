@@ -839,10 +839,10 @@ pub struct ClockHub {
     pub vis_wave_history: Vec<f64>,
     vis_key: (String, i64, i64),
     notif_images: HashMap<String, Option<Rc<Pixmap>>>,
-    art_raw: String,
-    art_tried: String,
-    art_px: u32,
-    art_fallback: bool,
+    art_key: (String, u32),
+    art_generation: u64,
+    art_pending: bool,
+    art_done: bool,
     art_pixmap: Option<Rc<Pixmap>>,
 }
 
@@ -862,10 +862,10 @@ impl ClockHub {
             vis_wave_history: Vec::new(),
             vis_key: (String::new(), 0, 0),
             notif_images: HashMap::new(),
-            art_raw: String::new(),
-            art_tried: String::new(),
-            art_px: 0,
-            art_fallback: false,
+            art_key: (String::new(), 0),
+            art_generation: 0,
+            art_pending: false,
+            art_done: false,
             art_pixmap: None,
         }
     }
@@ -978,50 +978,47 @@ impl ClockHub {
         changed
     }
 
-    fn ensure_media_art(&mut self, daemon: &DaemonState, target_px: u32) {
+    pub fn request_media_art(
+        &mut self,
+        daemon: &DaemonState,
+        scale: f32,
+    ) -> Option<(u64, String, u32)> {
         let raw = daemon
             .media_current
             .as_ref()
             .map(|cur| cur.track_art_url.clone())
             .unwrap_or_default();
-        if raw != self.art_raw {
-            self.art_raw = raw;
-            self.art_tried.clear();
-            self.art_px = target_px;
-            self.art_fallback = false;
+        let target_px = (((CARD_HEIGHT - CONTENT_Y - 16.0) * scale.max(0.01)).round().max(1.0))
+            as u32;
+        let key = (raw, target_px);
+        if self.art_key != key {
+            self.art_key = key;
             self.art_pixmap = None;
+            self.art_done = false;
+            self.art_pending = false;
+            self.art_generation = self.art_generation.wrapping_add(1);
         }
-        if target_px != self.art_px {
-            self.art_px = target_px;
-            self.art_tried.clear();
+        if self.art_key.0.is_empty() || self.art_done || self.art_pending {
+            return None;
         }
-        if self.art_raw.is_empty() {
-            return;
+        self.art_pending = true;
+        self.art_generation = self.art_generation.wrapping_add(1);
+        Some((
+            self.art_generation,
+            self.art_key.0.clone(),
+            self.art_key.1,
+        ))
+    }
+
+    pub fn apply_media_art(&mut self, generation: u64, pixmap: Option<Pixmap>) -> bool {
+        if !self.art_pending || generation != self.art_generation {
+            return false;
         }
-        let hi = hi_res_art(&self.art_raw);
-        let candidate = if self.art_fallback || hi.is_empty() {
-            self.art_raw.clone()
-        } else {
-            hi
-        };
-        if candidate == self.art_tried {
-            return;
-        }
-        let loaded = load_art(&candidate, self.art_px);
-        if loaded.is_some() {
-            self.art_tried = candidate;
-            self.art_pixmap = loaded;
-            return;
-        }
-        if candidate != self.art_raw {
-            self.art_fallback = true;
-            let raw_loaded = load_art(&self.art_raw, self.art_px);
-            self.art_tried = self.art_raw.clone();
-            self.art_pixmap = raw_loaded;
-        } else {
-            self.art_tried = candidate;
-            self.art_pixmap = None;
-        }
+        self.art_pending = false;
+        self.art_done = true;
+        let changed = pixmap.is_some();
+        self.art_pixmap = pixmap.map(Rc::new);
+        changed
     }
 
     fn seek_at(&self, daemon: &DaemonState, x: f32, layout: &ClockLayout) {
@@ -1716,9 +1713,26 @@ fn hi_res_art(raw: &str) -> String {
     url
 }
 
-fn load_art(url: &str, target_px: u32) -> Option<Rc<Pixmap>> {
-    let path = cover::resolve_media_art(url)?;
-    decode_pixmap_file_cover(&path, target_px).map(Rc::new)
+pub(crate) fn load_media_art(raw: &str, target_px: u32) -> Option<Pixmap> {
+    if raw.is_empty() {
+        return None;
+    }
+    let hi = hi_res_art(raw);
+    let load = |url: &str| -> Option<Pixmap> {
+        let path = cover::resolve_media_art(url)?;
+        decode_pixmap_file_cover(&path, target_px)
+    };
+    if !hi.is_empty() {
+        if let Some(pix) = load(&hi) {
+            return Some(pix);
+        }
+    }
+    if hi != raw {
+        if let Some(pix) = load(raw) {
+            return Some(pix);
+        }
+    }
+    None
 }
 
 fn file_art(item: &NotificationItem) -> String {
@@ -1852,13 +1866,21 @@ fn rect_intersect(a: Rect, b: Rect) -> Option<Rect> {
     }
 }
 
-fn apply_clip(painter: &mut Painter<'_>, scale: f32, rect: Rect) {
+fn apply_clip(painter: &mut Painter<'_>, scale: f32, rect: Rect, radius: f32) {
     let s = scale.max(0.01);
-    painter.set_clip(
+    let card_w = (CARD_WIDTH * s).round().max(1.0);
+    let card_h = (CARD_HEIGHT * s).round().max(1.0);
+    let card_r = (radius * s).round().max(0.0);
+    painter.set_clip_rounded(
         (rect.0 * s).round(),
         (rect.1 * s).round(),
         (rect.2 * s).round().max(1.0),
         (rect.3 * s).round().max(1.0),
+        1.0,
+        1.0,
+        (card_w - 2.0).max(1.0),
+        (card_h - 2.0).max(1.0),
+        (card_r - 1.0).max(0.0),
     );
 }
 
@@ -2413,7 +2435,7 @@ fn draw_media_page(
             DURATION_HOVER,
             Ease::OutCubic,
         );
-        apply_clip(painter, s, (bx, transport_y, bw, transport_h));
+        apply_clip(painter, s, (bx, transport_y, bw, transport_h), theme.shape_extra_large());
         draw_clock_ripple(
             painter,
             state,
@@ -2433,7 +2455,7 @@ fn draw_media_page(
             &hit,
             now,
         );
-        apply_clip(painter, s, page_clip);
+        apply_clip(painter, s, page_clip, theme.shape_extra_large());
         painter.draw_material_icon(
             icon,
             bx + bw / 2.0,
@@ -2515,7 +2537,7 @@ fn draw_media_page(
                 theme.on_surface_variant,
             );
             if let Some(clip) = rect_intersect(page_clip, (bx, progress_y, fill_w, progress_h)) {
-                apply_clip(painter, scale, clip);
+                apply_clip(painter, scale, clip, theme.shape_extra_large());
                 painter.draw_text_left(
                     &current_text,
                     progress_x + 6.0,
@@ -2530,10 +2552,10 @@ fn draw_media_page(
                     9.0,
                     theme.on_primary,
                 );
-                apply_clip(painter, scale, page_clip);
+                apply_clip(painter, scale, page_clip, theme.shape_extra_large());
             }
         } else {
-            apply_clip(painter, scale, page_clip);
+            apply_clip(painter, scale, page_clip, theme.shape_extra_large());
         }
     }
     let art_size = CARD_HEIGHT - CONTENT_Y - 16.0;
@@ -2541,7 +2563,7 @@ fn draw_media_page(
     let art_y = CONTENT_Y + 8.0;
     let art_rect = (art_x, art_y, art_size, art_size);
     if let Some(pix) = art_pixmap {
-        painter.draw_pixmap_rect(&**pix, art_x, art_y, art_size, art_size, 0.0, true);
+        painter.draw_pixmap_at(pix, art_x, art_y);
     } else {
         painter.fill_rect(
             art_x,
@@ -2589,7 +2611,7 @@ fn draw_media_page(
         let container_x = center_x - container_w / 2.0;
         layout.dots_rect = Some((container_x, container_y, container_w, container_h));
         if let Some(clip) = rect_intersect(page_clip, art_rect) {
-            apply_clip(painter, scale, clip);
+            apply_clip(painter, scale, clip, theme.shape_extra_large());
             if dots_anim > 0.001 || state.dots_hovered {
                 painter.fill_rrect(
                     container_x,
@@ -2639,7 +2661,7 @@ fn draw_media_page(
                 }
                 cursor += *width + spacing;
             }
-            apply_clip(painter, scale, page_clip);
+            apply_clip(painter, scale, page_clip, theme.shape_extra_large());
         }
     }
 }
@@ -3101,7 +3123,7 @@ fn draw_notifications_group(
     layout.notif_rect = Some(scroll_rect);
     if groups.is_empty() {
         if let Some(clip) = rect_intersect(page_clip, scroll_rect) {
-            apply_clip(painter, scale, clip);
+            apply_clip(painter, scale, clip, theme.shape_extra_large());
             let cx = scroll_x + scroll_w / 2.0;
             let cy = scroll_y + scroll_h / 2.0;
             let top = cy - 29.5;
@@ -3119,7 +3141,7 @@ fn draw_notifications_group(
                 13.0,
                 theme.outline_variant_role,
             );
-            apply_clip(painter, scale, page_clip);
+            apply_clip(painter, scale, page_clip, theme.shape_extra_large());
         }
         return;
     }
@@ -3133,7 +3155,7 @@ fn draw_notifications_group(
     let Some(scroll_clip) = rect_intersect(page_clip, scroll_rect) else {
         return;
     };
-    apply_clip(painter, scale, scroll_clip);
+    apply_clip(painter, scale, scroll_clip, theme.shape_extra_large());
     let mut group_y = scroll_y - state.notif_scroll;
     for (gidx, group) in groups.iter().enumerate() {
         let Some(geom) = geoms.get(gidx) else {
@@ -3388,7 +3410,7 @@ fn draw_notifications_group(
                                 let sy = row_y + (row_h - scaled_h) / 2.0;
                                 let visual = (sx, sy, scaled_w, scaled_h);
                                 if let Some(clip) = rect_intersect(outer_clip, visual) {
-                                    apply_clip(painter, scale, clip);
+                                    apply_clip(painter, scale, clip, theme.shape_extra_large());
                                     painter.fill_rrect(
                                         sx,
                                         sy,
@@ -3464,7 +3486,7 @@ fn draw_notifications_group(
                                         8.0,
                                         fade(theme.on_surface_variant, alpha),
                                     );
-                                    apply_clip(painter, scale, scroll_clip);
+                                    apply_clip(painter, scale, scroll_clip, theme.shape_extra_large());
                                 }
                                 if interactive
                                     && !state.clearing_all
@@ -3494,13 +3516,13 @@ fn draw_notifications_group(
                         }
                         row_y += row_h + 6.0;
                     }
-                    apply_clip(painter, scale, scroll_clip);
+                    apply_clip(painter, scale, scroll_clip, theme.shape_extra_large());
                 }
             }
         }
         group_y += geom.group_h + 6.0;
     }
-    apply_clip(painter, scale, page_clip);
+    apply_clip(painter, scale, page_clip, theme.shape_extra_large());
 }
 
 fn draw_calendar_page(
@@ -3547,17 +3569,23 @@ pub fn draw_clock_menu(
     now: Instant,
     reuse: Option<Pixmap>,
 ) -> (Pixmap, ClockLayout) {
-    if hub.state.tab == 2 {
-        let art_px = (((CARD_HEIGHT - CONTENT_Y - 16.0) * scale.max(0.01)).ceil() as u32).max(1);
-        hub.ensure_media_art(daemon, art_px);
-    }
     let theme = &daemon.theme;
-    let groups = build_notif_groups(daemon);
+    let page_pos = hub.state.page_position(now);
+    let need_notifs = page_pos < 1.0;
+    let groups = if need_notifs {
+        build_notif_groups(daemon)
+    } else {
+        Vec::new()
+    };
     let icon_px = (20.0 * scale.max(0.01)).round().max(1.0) as u32;
-    let group_icons: Vec<Option<Rc<Pixmap>>> = groups
-        .iter()
-        .map(|group| group_icon_pixmap(icons, group, icon_px))
-        .collect();
+    let group_icons: Vec<Option<Rc<Pixmap>>> = if need_notifs {
+        groups
+            .iter()
+            .map(|group| group_icon_pixmap(icons, group, icon_px))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let s = scale.max(0.01);
     let pw = (width * s).round().max(1.0) as u32;
     let ph = (height * s).round().max(1.0) as u32;
@@ -3567,7 +3595,6 @@ pub fn draw_clock_menu(
     };
     main.fill(tiny_skia::Color::TRANSPARENT);
     let mut layout = ClockLayout::default();
-    let page_pos = hub.state.page_position(now);
     let art_pixmap = hub.art_pixmap.clone();
     let levels = &hub.vis_levels;
     let wave_history = &hub.vis_wave_history;
@@ -3589,6 +3616,12 @@ pub fn draw_clock_menu(
         1.0 / s,
         theme.primary,
     );
+    apply_clip(
+        &mut painter,
+        s,
+        (0.0, 0.0, CARD_WIDTH, CARD_HEIGHT),
+        radius,
+    );
     draw_top_tabs(&mut painter, state, theme, s, now, &mut layout);
     draw_top_buttons(&mut painter, state, daemon, theme, s, now, &mut layout);
     let swipe_clip = (0.0, CONTENT_Y, width, (height - CONTENT_Y).max(0.0));
@@ -3609,7 +3642,7 @@ pub fn draw_clock_menu(
             let before = target.hits.len();
             match idx {
                 0 => {
-                    apply_clip(&mut painter, s, clip);
+                    apply_clip(&mut painter, s, clip, theme.shape_extra_large());
                     draw_calendar_page(
                         &mut painter,
                         daemon,
@@ -3627,11 +3660,11 @@ pub fn draw_clock_menu(
                     );
                 }
                 1 => {
-                    apply_clip(&mut painter, s, clip);
+                    apply_clip(&mut painter, s, clip, theme.shape_extra_large());
                     draw_system_page(&mut painter, state, theme, s, ox);
                 }
                 _ => {
-                    apply_clip(&mut painter, s, clip);
+                    apply_clip(&mut painter, s, clip, theme.shape_extra_large());
                     draw_media_page(
                         &mut painter,
                         daemon,

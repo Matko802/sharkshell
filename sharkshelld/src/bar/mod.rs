@@ -100,6 +100,7 @@ enum AppEvent {
     SettingsInfo(settings_menu::InfoData, u64),
     SettingsAudio(settings_menu::AudioData, u64),
     SettingsPerf(settings_menu::PerfData, u64),
+    ClockArt(u64, Option<Pixmap>),
 }
 
 struct ScaleState {
@@ -1056,6 +1057,9 @@ impl App {
     }
 
     fn apply_settings_outcome(&mut self, outcome: SettingsOutcome) {
+        if outcome.renderer_changed {
+            self.redraw_all();
+        }
         if let Some(id) = outcome.audio_default {
             self.spawn_settings_audio_set(id);
         } else if outcome.refresh_audio {
@@ -1623,6 +1627,17 @@ impl App {
         };
         if let Some(surface) = self.clock_surface.as_mut() {
             surface.begin_pending_open(now);
+        }
+        if self.clock.state.tab == 2 {
+            if let Some((generation, raw, target_px)) =
+                self.clock.request_media_art(&self.state, scale)
+            {
+                let tx = self.event_tx.clone();
+                thread::spawn(move || {
+                    let pix = clock_menu::load_media_art(&raw, target_px);
+                    let _ = tx.send(AppEvent::ClockArt(generation, pix));
+                });
+            }
         }
         let content_active = self.clock.animating(now);
         let reuse_cache = allow_cache
@@ -2762,6 +2777,11 @@ impl App {
                     if self.settings_surface.is_some() {
                         self.redraw_settings();
                     }
+                }
+            }
+            AppEvent::ClockArt(generation, pixmap) => {
+                if self.clock.apply_media_art(generation, pixmap) && self.clock_surface.is_some() {
+                    self.redraw_clock();
                 }
             }
         }
