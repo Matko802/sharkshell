@@ -3130,7 +3130,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
             items.push(PageItem::Section("Screen Behavior"));
             items.push(PageItem::Slider {
                 icon: "lock",
-                label: "Lock",
+                label: "Lock the screen after",
                 text: fmt_dur(data.lock_timeout),
                 value: (data.lock_timeout as f32 / 1800.0).clamp(0.0, 1.0),
                 id: SliderId::LockTimeout,
@@ -3138,7 +3138,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
             items.push(PageItem::Gap(4.0));
             items.push(PageItem::Slider {
                 icon: "device-desktop",
-                label: "Monitor",
+                label: "Turn off the screen after",
                 text: fmt_dur(data.screen_off_delay),
                 value: (data.screen_off_delay as f32 / 1800.0).clamp(0.0, 1.0),
                 id: SliderId::ScreenOff,
@@ -3146,7 +3146,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
             items.push(PageItem::Gap(4.0));
             items.push(PageItem::Slider {
                 icon: "suspend",
-                label: "Sleep",
+                label: "Automatic suspend",
                 text: fmt_dur(data.suspend_timeout),
                 value: (data.suspend_timeout as f32 / 3600.0).clamp(0.0, 1.0),
                 id: SliderId::Suspend,
