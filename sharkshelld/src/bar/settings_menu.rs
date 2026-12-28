@@ -153,14 +153,22 @@ impl ColorAnim {
             return self.to;
         }
         let t = ease_value(self.ease, progress).clamp(0.0, 1.0);
-        let lerp = |a: u8, b: u8| -> u8 {
-            (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8
+        let from_a = self.from.a as f32 / 255.0;
+        let to_a = self.to.a as f32 / 255.0;
+        let out_a = from_a + (to_a - from_a) * t;
+        if out_a <= 0.0 {
+            return Color::TRANSPARENT;
+        }
+        let channel = |from: u8, to: u8| -> u8 {
+            let premultiplied =
+                from as f32 * from_a + (to as f32 * to_a - from as f32 * from_a) * t;
+            (premultiplied / out_a).round().clamp(0.0, 255.0) as u8
         };
         Color {
-            r: lerp(self.from.r, self.to.r),
-            g: lerp(self.from.g, self.to.g),
-            b: lerp(self.from.b, self.to.b),
-            a: lerp(self.from.a, self.to.a),
+            r: channel(self.from.r, self.to.r),
+            g: channel(self.from.g, self.to.g),
+            b: channel(self.from.b, self.to.b),
+            a: (out_a * 255.0).round().clamp(0.0, 255.0) as u8,
         }
     }
 

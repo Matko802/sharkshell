@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -56,7 +57,7 @@ const MONTH_NAMES: [&str; 12] = [
     "December",
 ];
 
-const WEEKDAY_SHORT: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const WEEKDAY_FALLBACK: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 const SYS_CARDS: [(&str, &str); 4] = [
     ("Cpu", "brand-speedtest"),
@@ -276,16 +277,21 @@ impl ColorAnim {
             return self.to;
         }
         let t = ease_value(self.ease, progress).clamp(0.0, 1.0);
-        let lerp = |a: u8, b: u8| -> u8 {
-            (a as f32 + (b as f32 - a as f32) * t)
-                .round()
-                .clamp(0.0, 255.0) as u8
+        let from_a = self.from.a as f32 / 255.0;
+        let to_a = self.to.a as f32 / 255.0;
+        let out_a = from_a + (to_a - from_a) * t;
+        if out_a <= 0.0 {
+            return Color::TRANSPARENT;
+        }
+        let channel = |from: u8, to: u8| -> u8 {
+            let premultiplied = from as f32 * from_a + (to as f32 * to_a - from as f32 * from_a) * t;
+            (premultiplied / out_a).round().clamp(0.0, 255.0) as u8
         };
         Color {
-            r: lerp(self.from.r, self.to.r),
-            g: lerp(self.from.g, self.to.g),
-            b: lerp(self.from.b, self.to.b),
-            a: lerp(self.from.a, self.to.a),
+            r: channel(self.from.r, self.to.r),
+            g: channel(self.from.g, self.to.g),
+            b: channel(self.from.b, self.to.b),
+            a: (out_a * 255.0).round().clamp(0.0, 255.0) as u8,
         }
     }
 
@@ -1616,6 +1622,66 @@ fn weekday(year: i32, month: i32, day: i32) -> i32 {
     (days_from_civil(year, month, day) + 4).rem_euclid(7) as i32
 }
 
+fn monday_first_weekday(year: i32, month: i32) -> i32 {
+    (weekday(year, month, 1) + 6) % 7
+}
+
+fn capitalize_label(text: &str) -> String {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut out: String = first.to_uppercase().collect();
+    out.push_str(chars.as_str());
+    out
+}
+
+fn weekday_labels() -> &'static [String; 7] {
+    static LABELS: OnceLock<[String; 7]> = OnceLock::new();
+    LABELS.get_or_init(|| {
+        let locale = unsafe {
+            libc::newlocale(
+                libc::LC_TIME_MASK,
+                b"\0".as_ptr() as *const libc::c_char,
+                std::ptr::null_mut(),
+            )
+        };
+        if locale.is_null() {
+            return std::array::from_fn(|i| WEEKDAY_FALLBACK[i].to_string());
+        }
+        let labels: [String; 7] = std::array::from_fn(|i| {
+            let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+            tm.tm_year = 124;
+            tm.tm_mon = 0;
+            tm.tm_mday = (i + 1) as libc::c_int;
+            tm.tm_wday = ((i + 1) % 7) as libc::c_int;
+            let mut buf = [0u8; 64];
+            let n = unsafe {
+                libc::strftime_l(
+                    buf.as_mut_ptr() as *mut libc::c_char,
+                    buf.len(),
+                    b"%a\0".as_ptr() as *const libc::c_char,
+                    &tm,
+                    locale,
+                )
+            };
+            if n == 0 {
+                return WEEKDAY_FALLBACK[i].to_string();
+            }
+            let label = std::str::from_utf8(&buf[..n]).unwrap_or(WEEKDAY_FALLBACK[i]);
+            if label.is_empty() {
+                WEEKDAY_FALLBACK[i].to_string()
+            } else {
+                capitalize_label(label)
+            }
+        });
+        unsafe {
+            libc::freelocale(locale);
+        }
+        labels
+    })
+}
+
 fn is_leap(year: i32) -> bool {
     (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
 }
@@ -2102,10 +2168,10 @@ fn draw_system_page(
             hairline,
             theme.outline_variant_role,
         );
-        let inner_x = x + 8.0;
-        let inner_y = y + 8.0;
-        let inner_w = (card_w - 16.0).max(0.0);
-        let inner_h = (card_h - 16.0).max(0.0);
+        let inner_x = x + 10.0;
+        let inner_y = y + 10.0;
+        let inner_w = (card_w - 20.0).max(0.0);
+        let inner_h = (card_h - 20.0).max(0.0);
         let top_h = 14.0;
         let top_cy = inner_y + top_h / 2.0;
         let (label, icon) = SYS_CARDS[idx];
@@ -2805,9 +2871,10 @@ fn draw_calendar_group(
     let spacing = 3.0;
     let cell_w = ((grid_w - spacing * 6.0) / 7.0).max(0.0);
     let cell_h = ((grid_h - spacing * 5.0) / 6.0).max(0.0);
-    for (col, label) in WEEKDAY_SHORT.iter().enumerate() {
+    let labels = weekday_labels();
+    for (col, label) in labels.iter().enumerate() {
         let cx = grid_x + col as f32 * (cell_w + spacing) + cell_w / 2.0;
-        let color = if col == 0 || col == 6 {
+        let color = if col >= 5 {
             theme.tertiary
         } else {
             theme.on_surface
@@ -2820,7 +2887,7 @@ fn draw_calendar_group(
     let (today_y, today_m, today_d) = today_ymd();
     let year = state.calendar_year;
     let month = state.calendar_month.clamp(1, 12);
-    let first_weekday = weekday(year, month, 1);
+    let first_weekday = monday_first_weekday(year, month);
     let month_days = days_in_month(year, month);
     let (py, pm) = prev_month(year, month);
     let (ny, nm) = next_month(year, month);
@@ -2849,7 +2916,7 @@ fn draw_calendar_group(
                 theme.primary,
             );
         }
-        let weekend = col == 0 || col == 6;
+        let weekend = col >= 5;
         let base_color = if is_today {
             theme.on_primary
         } else if weekend {
