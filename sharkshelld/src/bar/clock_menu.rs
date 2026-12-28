@@ -42,7 +42,7 @@ const TAB_LABELS: [(&str, &str); 3] = [
     ("Media", "media"),
 ];
 
-const MONTH_NAMES: [&str; 12] = [
+const MONTH_FALLBACK: [&str; 12] = [
     "January",
     "February",
     "March",
@@ -1682,6 +1682,51 @@ fn weekday_labels() -> &'static [String; 7] {
     })
 }
 
+fn month_labels() -> &'static [String; 12] {
+    static LABELS: OnceLock<[String; 12]> = OnceLock::new();
+    LABELS.get_or_init(|| {
+        let locale = unsafe {
+            libc::newlocale(
+                libc::LC_TIME_MASK,
+                b"\0".as_ptr() as *const libc::c_char,
+                std::ptr::null_mut(),
+            )
+        };
+        if locale.is_null() {
+            return std::array::from_fn(|i| MONTH_FALLBACK[i].to_string());
+        }
+        let labels: [String; 12] = std::array::from_fn(|i| {
+            let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+            tm.tm_year = 124;
+            tm.tm_mon = i as libc::c_int;
+            tm.tm_mday = 1;
+            let mut buf = [0u8; 64];
+            let n = unsafe {
+                libc::strftime_l(
+                    buf.as_mut_ptr() as *mut libc::c_char,
+                    buf.len(),
+                    b"%B\0".as_ptr() as *const libc::c_char,
+                    &tm,
+                    locale,
+                )
+            };
+            if n == 0 {
+                return MONTH_FALLBACK[i].to_string();
+            }
+            let label = std::str::from_utf8(&buf[..n]).unwrap_or(MONTH_FALLBACK[i]);
+            if label.is_empty() {
+                MONTH_FALLBACK[i].to_string()
+            } else {
+                capitalize_label(label)
+            }
+        });
+        unsafe {
+            libc::freelocale(locale);
+        }
+        labels
+    })
+}
+
 fn is_leap(year: i32) -> bool {
     (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
 }
@@ -2854,9 +2899,9 @@ fn draw_calendar_group(
     let title_text = if state.numeric_month {
         format!("{:02} {:04}", state.calendar_month, state.calendar_year)
     } else {
-        let month_name = MONTH_NAMES
+        let month_name = month_labels()
             .get((state.calendar_month - 1).clamp(0, 11) as usize)
-            .copied()
+            .map(String::as_str)
             .unwrap_or("");
         format!("{} {}", month_name, state.calendar_year)
     };
