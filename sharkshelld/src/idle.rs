@@ -15,7 +15,7 @@ use wayland_protocols::ext::idle_notify::v1::client::{
 
 use crate::{read_backlight, settings, Ctx};
 
-const DIM_TIMEOUT: i64 = 30;
+const DIM_TIMEOUT: i64 = 15;
 const DIM_RATIO: f64 = 0.3;
 const LOCK_DEF: i64 = 300;
 const SCREEN_OFF_DEF: i64 = 300;
