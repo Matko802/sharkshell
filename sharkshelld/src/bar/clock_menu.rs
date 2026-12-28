@@ -22,6 +22,9 @@ const CURVE_DEFAULT_EFFECTS: [f32; 6] = [0.34, 0.8, 0.34, 1.0, 1.0, 1.0];
 const CURVE_SLOW_EFFECTS: [f32; 6] = [0.34, 0.88, 0.34, 1.0, 1.0, 1.0];
 const CURVE_STANDARD: [f32; 6] = [0.2, 0.0, 0.0, 1.0, 1.0, 1.0];
 const CONTENT_Y: f32 = 46.0;
+const CONTENT_MARGIN_X: f32 = 12.0;
+const CONTENT_MARGIN_TOP: f32 = 8.0;
+const CONTENT_MARGIN_BOTTOM: f32 = 12.0;
 const DURATION_FAST_SPATIAL: Duration = Duration::from_millis(350);
 const DURATION_SLOW_EFFECTS: Duration = Duration::from_millis(300);
 const DURATION_DEFAULT_EFFECTS: Duration = Duration::from_millis(200);
@@ -994,8 +997,13 @@ impl ClockHub {
             .as_ref()
             .map(|cur| cur.track_art_url.clone())
             .unwrap_or_default();
-        let target_px = (((CARD_HEIGHT - CONTENT_Y - 16.0) * scale.max(0.01)).round().max(1.0))
-            as u32;
+        let target_px = (((CARD_HEIGHT
+            - CONTENT_Y
+            - CONTENT_MARGIN_TOP
+            - CONTENT_MARGIN_BOTTOM)
+            * scale.max(0.01))
+            .round()
+            .max(1.0)) as u32;
         let key = (raw, target_px);
         if self.art_key != key {
             self.art_key = key;
@@ -2191,12 +2199,13 @@ fn draw_system_page(
     ox: f32,
 ) {
     let s = scale.max(0.01);
-    let margin_x = snap(12.0, s);
-    let margin_y = snap(8.0, s);
+    let margin_x = snap(CONTENT_MARGIN_X, s);
+    let margin_top = snap(CONTENT_MARGIN_TOP, s);
+    let margin_bottom = snap(CONTENT_MARGIN_BOTTOM, s);
     let grid_x = ox + margin_x;
-    let grid_y = CONTENT_Y + margin_y;
+    let grid_y = CONTENT_Y + margin_top;
     let grid_w = CARD_WIDTH - margin_x * 2.0;
-    let grid_h = CARD_HEIGHT - CONTENT_Y - margin_y * 2.0;
+    let grid_h = CARD_HEIGHT - CONTENT_Y - margin_top - margin_bottom;
     let gap = snap(8.0, s);
     let card_w = (grid_w - gap) / 2.0;
     let card_h = (grid_h - gap) / 2.0;
@@ -2318,12 +2327,13 @@ fn draw_media_page(
     interactive: bool,
 ) {
     let s = scale.max(0.01);
-    let margin_x = snap(12.0, s);
-    let margin_y = snap(8.0, s);
+    let margin_x = snap(CONTENT_MARGIN_X, s);
+    let margin_top = snap(CONTENT_MARGIN_TOP, s);
+    let margin_bottom = snap(CONTENT_MARGIN_BOTTOM, s);
     let left_x = ox + margin_x;
-    let left_y = CONTENT_Y + margin_y;
+    let left_y = CONTENT_Y + margin_top;
     let left_w = 302.0;
-    let left_h = CARD_HEIGHT - CONTENT_Y - margin_y * 2.0;
+    let left_h = CARD_HEIGHT - CONTENT_Y - margin_top - margin_bottom;
     let cur = daemon.media_current.as_ref();
     let title = if let Some(player) = cur {
         if player.track_title.is_empty() {
@@ -2673,9 +2683,9 @@ fn draw_media_page(
             apply_clip(painter, scale, page_clip, theme.shape_extra_large());
         }
     }
-    let art_size = CARD_HEIGHT - CONTENT_Y - margin_y * 2.0;
+    let art_size = CARD_HEIGHT - CONTENT_Y - margin_top - margin_bottom;
     let art_x = ox + CARD_WIDTH - margin_x - art_size;
-    let art_y = CONTENT_Y + margin_y;
+    let art_y = CONTENT_Y + margin_top;
     let art_rect = (art_x, art_y, art_size, art_size);
     if let Some(pix) = art_pixmap {
         painter.draw_pixmap_at(pix, art_x, art_y);
@@ -2791,12 +2801,13 @@ fn draw_calendar_group(
     layout: &mut ClockLayout,
 ) {
     let s = scale.max(0.01);
-    let margin_x = snap(12.0, s);
-    let margin_y = snap(8.0, s);
+    let margin_x = snap(CONTENT_MARGIN_X, s);
+    let margin_top = snap(CONTENT_MARGIN_TOP, s);
+    let margin_bottom = snap(CONTENT_MARGIN_BOTTOM, s);
     let gx = ox + margin_x;
-    let gy = CONTENT_Y + margin_y;
+    let gy = CONTENT_Y + margin_top;
     let gw = 330.0;
-    let gh = CARD_HEIGHT - CONTENT_Y - margin_y * 2.0;
+    let gh = CARD_HEIGHT - CONTENT_Y - margin_top - margin_bottom;
     let hairline = 1.0 / s;
     painter.stroke_rrect(
         gx,
@@ -3131,12 +3142,13 @@ fn draw_notifications_group(
     interactive: bool,
 ) {
     let s = scale.max(0.01);
-    let margin_x = snap(12.0, s);
-    let margin_y = snap(8.0, s);
+    let margin_x = snap(CONTENT_MARGIN_X, s);
+    let margin_top = snap(CONTENT_MARGIN_TOP, s);
+    let margin_bottom = snap(CONTENT_MARGIN_BOTTOM, s);
     let gx = ox + CARD_WIDTH - margin_x - 330.0;
-    let gy = CONTENT_Y + margin_y;
+    let gy = CONTENT_Y + margin_top;
     let gw = 330.0;
-    let gh = CARD_HEIGHT - CONTENT_Y - margin_y * 2.0;
+    let gh = CARD_HEIGHT - CONTENT_Y - margin_top - margin_bottom;
     let hairline = 1.0 / s;
     painter.stroke_rrect(
         gx,
