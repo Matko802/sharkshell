@@ -110,6 +110,17 @@ ShellRoot {
   }
 
   IpcHandler {
+    target: "audio"
+    function up(): void {
+      Daemon.audioSetVol((Daemon.audioVol < 0 ? 50 : Daemon.audioVol) + 5)
+    }
+    function down(): void {
+      Daemon.audioSetVol((Daemon.audioVol < 0 ? 50 : Daemon.audioVol) - 5)
+    }
+    function mute(): void { Daemon.audioToggleMute() }
+  }
+
+  IpcHandler {
     target: "perf"
     function set(m: string): void { Daemon.perfSetMode(m) }
     function cycle(): void { Daemon.perfCycle() }

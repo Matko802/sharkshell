@@ -792,9 +792,9 @@ fn niri_keys_text() -> String {
         "binds {",
         "  XF86PowerOff allow-when-locked=true { spawn \"powermenu\"; }",
         "  XF86Calculator { spawn \"calculator\"; }",
-        "  XF86AudioRaiseVolume allow-when-locked=true { spawn \"wpctl\" \"set-volume\" \"-l\" \"1.0\" \"@DEFAULT_AUDIO_SINK@\" \"5%+\"; }",
-        "  XF86AudioLowerVolume allow-when-locked=true { spawn \"wpctl\" \"set-volume\" \"@DEFAULT_AUDIO_SINK@\" \"5%-\"; }",
-        "  XF86AudioMute allow-when-locked=true { spawn \"wpctl\" \"set-mute\" \"@DEFAULT_AUDIO_SINK@\" \"toggle\"; }",
+        "  XF86AudioRaiseVolume allow-when-locked=true { spawn \"sharkshellctl\" \"audio\" \"up\"; }",
+        "  XF86AudioLowerVolume allow-when-locked=true { spawn \"sharkshellctl\" \"audio\" \"down\"; }",
+        "  XF86AudioMute allow-when-locked=true { spawn \"sharkshellctl\" \"audio\" \"mute\"; }",
         "  XF86AudioPlay allow-when-locked=true { spawn \"playpause\"; }",
         "}",
     ]
