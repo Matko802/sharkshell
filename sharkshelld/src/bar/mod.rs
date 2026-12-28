@@ -90,6 +90,92 @@ fn socket_path() -> PathBuf {
     PathBuf::from(format!("/tmp/sharkshell-{}.sock", uid))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BlurShape {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    radius: i32,
+}
+
+impl BlurShape {
+    fn rounded(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<Self> {
+        let x = x.round() as i32;
+        let y = y.round() as i32;
+        let w = w.round() as i32;
+        let h = h.round() as i32;
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let radius = (radius.round() as i32).clamp(0, w.min(h) / 2);
+        Some(Self { x, y, w, h, radius })
+    }
+}
+
+fn rounded_rect_spans(shape: BlurShape) -> Vec<(i32, i32, i32, i32)> {
+    let left = shape.x;
+    let top = shape.y;
+    let right = shape.x + shape.w;
+    let bottom = shape.y + shape.h;
+    let radius = shape.radius.clamp(0, shape.w.min(shape.h) / 2);
+    if radius <= 0 {
+        return vec![(left, top, shape.w, shape.h)];
+    }
+    let radius_f = radius as f64;
+    let top_center = top as f64 + radius_f;
+    let bottom_center = bottom as f64 - radius_f;
+    let span = |row: i32| -> (i32, i32) {
+        let yc = row as f64 + 0.5;
+        let dy = if yc < top_center {
+            top_center - yc
+        } else if yc > bottom_center {
+            yc - bottom_center
+        } else {
+            0.0
+        };
+        if dy <= 0.0 {
+            return (left, right);
+        }
+        let inset = radius_f - (radius_f * radius_f - dy * dy).max(0.0).sqrt();
+        let xl = (left as f64 + inset).ceil() as i32;
+        let xr = (right as f64 - inset).floor() as i32;
+        (xl, xr)
+    };
+    let mut spans = Vec::new();
+    let mut row = top;
+    while row < bottom {
+        let (xl, xr) = span(row);
+        let mut end = row + 1;
+        while end < bottom && span(end) == (xl, xr) {
+            end += 1;
+        }
+        if xr > xl {
+            spans.push((xl, row, xr - xl, end - row));
+        }
+        row = end;
+    }
+    spans
+}
+
+fn set_blur_shape(
+    compositor: &CompositorState,
+    background: &ExtBackgroundEffectSurfaceV1,
+    shape: Option<BlurShape>,
+) {
+    let Some(shape) = shape else {
+        background.set_blur_region(None);
+        return;
+    };
+    let Ok(region) = Region::new(compositor) else {
+        return;
+    };
+    for (x, y, w, h) in rounded_rect_spans(shape) {
+        region.add(x, y, w, h);
+    }
+    background.set_blur_region(Some(region.wl_region()));
+}
+
 enum AppEvent {
     Daemon(Value),
     Audio(AudioState),
@@ -228,7 +314,7 @@ struct SettingsSurface {
     cache_clean: bool,
     pointer: (f32, f32),
     hover: Option<SettingsHit>,
-    blur_rect: Option<(i32, i32, i32, i32)>,
+    blur_shape: Option<BlurShape>,
 }
 
 const CLOCK_CARD_CURVE: [f32; 6] = [0.38, 1.21, 0.22, 1.0, 1.0, 1.0];
@@ -302,7 +388,7 @@ struct VolumeSurface {
     layer: LayerSurface,
     background: Option<ExtBackgroundEffectSurfaceV1>,
     blur_applied: bool,
-    blur_rect: Option<(i32, i32, i32, i32)>,
+    blur_shape: Option<BlurShape>,
     pool: SlotPool,
     buffers: SurfaceBuffers,
     scratch: Option<Pixmap>,
@@ -336,7 +422,7 @@ struct ClockSurface {
     cache_clean: bool,
     pointer: (f32, f32),
     hover: Option<ClockHit>,
-    blur_rect: Option<(i32, i32, i32, i32)>,
+    blur_shape: Option<BlurShape>,
     card_offset: f32,
     card_anim: Option<ClockCardAnim>,
     open_pending: bool,
@@ -1026,7 +1112,7 @@ impl App {
             cache_clean: false,
             pointer: (-1.0, -1.0),
             hover: None,
-            blur_rect: None,
+            blur_shape: None,
         });
         let outcome = self.settings.open(tab);
         self.settings.state.fresh_open();
@@ -1152,7 +1238,7 @@ impl App {
                 layer,
                 background,
                 blur_applied: false,
-                blur_rect: None,
+                blur_shape: None,
                 pool,
                 buffers: SurfaceBuffers::new(),
                 scratch: None,
@@ -1168,7 +1254,7 @@ impl App {
         }
     }
 
-    fn update_volume_blur(&mut self, index: usize, rect: Option<(i32, i32, i32, i32)>) {
+    fn update_volume_blur(&mut self, index: usize, shape: Option<BlurShape>) {
         let supported = self
             .background_effect
             .capabilities()
@@ -1177,29 +1263,22 @@ impl App {
         let Some(surface) = self.volume_surfaces.get(index) else {
             return;
         };
-        let want = supported && rect.is_some();
-        if surface.blur_applied == want && surface.blur_rect == rect {
+        let shape = if supported { shape } else { None };
+        let want = shape.is_some();
+        if surface.blur_applied == want && surface.blur_shape == shape {
             return;
         }
         let Some(background) = surface.background.clone() else {
             return;
         };
         if want {
-            let (x, y, w, h) = rect.unwrap();
-            if w > 0 && h > 0 {
-                if let Ok(region) = Region::new(&self.compositor_state) {
-                    region.add(x, y, w, h);
-                    background.set_blur_region(Some(region.wl_region()));
-                }
-            } else {
-                background.set_blur_region(None);
-            }
+            set_blur_shape(&self.compositor_state, &background, shape);
         } else {
             background.set_blur_region(None);
         }
         if let Some(surface) = self.volume_surfaces.get_mut(index) {
             surface.blur_applied = want;
-            surface.blur_rect = if want { rect } else { None };
+            surface.blur_shape = if want { shape } else { None };
         }
     }
 
@@ -1298,17 +1377,18 @@ impl App {
             logical_w,
             logical_h,
         );
-        let blur_rect = if self.state.theme.transparent && visible {
-            Some((
-                (card_x + 1.0).round() as i32,
-                (card_y + 1.0).round() as i32,
-                (card_w - 2.0).round() as i32,
-                (card_h - 2.0).round() as i32,
-            ))
+        let blur_shape = if self.state.theme.transparent && visible {
+            BlurShape::rounded(
+                card_x + 1.0,
+                card_y + 1.0,
+                card_w - 2.0,
+                card_h - 2.0,
+                self.state.theme.shape_extra_large() - 1.0,
+            )
         } else {
             None
         };
-        self.update_volume_blur(index, blur_rect);
+        self.update_volume_blur(index, blur_shape);
         let Some(surface) = self.volume_surfaces.get_mut(index) else {
             return false;
         };
@@ -1468,7 +1548,7 @@ impl App {
             cache_clean: false,
             pointer: (-1.0, -1.0),
             hover: None,
-            blur_rect: None,
+            blur_shape: None,
             card_offset: 1.0,
             card_anim: None,
             open_pending: true,
@@ -1559,7 +1639,7 @@ impl App {
         }
     }
 
-    fn update_clock_blur(&mut self, rect: Option<(i32, i32, i32, i32)>) {
+    fn update_clock_blur(&mut self, shape: Option<BlurShape>) {
         let supported = self
             .background_effect
             .capabilities()
@@ -1568,29 +1648,22 @@ impl App {
         let Some(surface) = self.clock_surface.as_ref() else {
             return;
         };
-        let want = supported && rect.is_some();
-        if surface.blur_applied == want && surface.blur_rect == rect {
+        let shape = if supported { shape } else { None };
+        let want = shape.is_some();
+        if surface.blur_applied == want && surface.blur_shape == shape {
             return;
         }
         let Some(background) = surface.background.clone() else {
             return;
         };
         if want {
-            let (x, y, w, h) = rect.unwrap();
-            if w > 0 && h > 0 {
-                if let Ok(region) = Region::new(&self.compositor_state) {
-                    region.add(x, y, w, h);
-                    background.set_blur_region(Some(region.wl_region()));
-                }
-            } else {
-                background.set_blur_region(None);
-            }
+            set_blur_shape(&self.compositor_state, &background, shape);
         } else {
             background.set_blur_region(None);
         }
         if let Some(surface) = self.clock_surface.as_mut() {
             surface.blur_applied = want;
-            surface.blur_rect = if want { rect } else { None };
+            surface.blur_shape = if want { shape } else { None };
         }
     }
 
@@ -1678,17 +1751,18 @@ impl App {
         } else {
             (1.0 - offset).clamp(0.0, 1.0)
         };
-        let blur_rect = if self.state.theme.transparent && !self.state.locked {
-            Some((
-                (card_x + 1.0).round() as i32,
-                (card_y + 1.0).round() as i32,
-                (CARD_WIDTH - 2.0).round() as i32,
-                (CARD_HEIGHT - 2.0).round() as i32,
-            ))
+        let blur_shape = if self.state.theme.transparent && !self.state.locked {
+            BlurShape::rounded(
+                card_x + 1.0,
+                card_y + 1.0,
+                CARD_WIDTH - 2.0,
+                CARD_HEIGHT - 2.0,
+                self.state.theme.shape_extra_large() - 1.0,
+            )
         } else {
             None
         };
-        self.update_clock_blur(blur_rect);
+        self.update_clock_blur(blur_shape);
         let Some(surface) = self.clock_surface.as_mut() else {
             return false;
         };
@@ -1858,7 +1932,7 @@ impl App {
         });
     }
 
-    fn update_settings_blur(&mut self, rect: Option<(i32, i32, i32, i32)>) {
+    fn update_settings_blur(&mut self, shape: Option<BlurShape>) {
         let supported = self
             .background_effect
             .capabilities()
@@ -1867,29 +1941,22 @@ impl App {
         let Some(surface) = self.settings_surface.as_ref() else {
             return;
         };
-        let want = supported && rect.is_some();
-        if surface.blur_applied == want && surface.blur_rect == rect {
+        let shape = if supported { shape } else { None };
+        let want = shape.is_some();
+        if surface.blur_applied == want && surface.blur_shape == shape {
             return;
         }
         let Some(background) = surface.background.clone() else {
             return;
         };
         if want {
-            let (x, y, w, h) = rect.unwrap();
-            if w > 0 && h > 0 {
-                if let Ok(region) = Region::new(&self.compositor_state) {
-                    region.add(x, y, w, h);
-                    background.set_blur_region(Some(region.wl_region()));
-                }
-            } else {
-                background.set_blur_region(None);
-            }
+            set_blur_shape(&self.compositor_state, &background, shape);
         } else {
             background.set_blur_region(None);
         }
         if let Some(surface) = self.settings_surface.as_mut() {
             surface.blur_applied = want;
-            surface.blur_rect = if want { rect } else { None };
+            surface.blur_shape = if want { shape } else { None };
         }
     }
 
@@ -1961,17 +2028,18 @@ impl App {
         } else {
             (1.0 - offset).clamp(0.0, 1.0)
         };
-        let blur_rect = if self.state.theme.transparent && !self.state.locked {
-            Some((
-                (card_x + 1.0).round() as i32,
-                (card_y + 1.0).round() as i32,
-                (CARD_WIDTH - 2.0).round() as i32,
-                (CARD_HEIGHT - 2.0).round() as i32,
-            ))
+        let blur_shape = if self.state.theme.transparent && !self.state.locked {
+            BlurShape::rounded(
+                card_x + 1.0,
+                card_y + 1.0,
+                CARD_WIDTH - 2.0,
+                CARD_HEIGHT - 2.0,
+                self.state.theme.shape_extra_large() - 1.0,
+            )
         } else {
             None
         };
-        self.update_settings_blur(blur_rect);
+        self.update_settings_blur(blur_shape);
         let Some(surface) = self.settings_surface.as_mut() else {
             return false;
         };
@@ -5454,4 +5522,30 @@ pub fn run() {
         timeout = app.tick(&qh);
     }
     app.stop_vis_process();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounded_blur_spans_follow_corners() {
+        let shape = BlurShape { x: 10, y: 20, w: 100, h: 60, radius: 20 };
+        let spans = rounded_rect_spans(shape);
+        assert!(spans.len() > 1);
+        let first = spans.first().copied().unwrap();
+        let last = spans.last().copied().unwrap();
+        assert_eq!(first.1, 20);
+        assert_eq!(last.1 + last.3, 80);
+        assert_eq!(first.0 - 10, 110 - (first.0 + first.2));
+        assert_eq!(last.0 - 10, 110 - (last.0 + last.2));
+        assert!(first.0 > 10);
+        assert!(first.0 + first.2 < 110);
+    }
+
+    #[test]
+    fn zero_radius_blur_span_is_one_rect() {
+        let shape = BlurShape { x: 0, y: 0, w: 40, h: 30, radius: 0 };
+        assert_eq!(rounded_rect_spans(shape), vec![(0, 0, 40, 30)]);
+    }
 }
