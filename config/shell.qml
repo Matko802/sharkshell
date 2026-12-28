@@ -4,7 +4,6 @@ import Quickshell.Wayland
 import QtQuick
 import QtQuick.Window
 import QtQuick.Layouts
-import QtQuick.Effects
 import Quickshell.Services.Polkit
 import qs.components
 import qs.modules
@@ -636,16 +635,6 @@ ShellRoot {
 
       anchors.fill: parent
       clip: true
-      layer.enabled: Daemon.overviewOpen
-      layer.smooth: true
-      layer.textureSize: Qt.size(Math.max(1, Math.round(bg.width * 0.5)), Math.max(1, Math.round(bg.height * 0.5)))
-      layer.effect: MultiEffect {
-        blurEnabled: true
-        blurMax: 50
-        blurMultiplier: 1.2
-        brightness: -0.1
-        blur: 0.8
-      }
 
       Loader {
         id: liquidLoader

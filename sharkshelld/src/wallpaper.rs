@@ -170,7 +170,11 @@ struct UiState {
 }
 
 enum LoadedMedia {
-    Static(Pixmap),
+    Static {
+        pixmap: Pixmap,
+        overview_dark: Pixmap,
+        overview_light: Pixmap,
+    },
     Animated {
         frames: Vec<Pixmap>,
         delays: Vec<Duration>,
@@ -215,8 +219,8 @@ struct VideoControl {
 
 struct OverviewBlur {
     source: Rc<Pixmap>,
-    dark: bool,
-    pixmap: Rc<Pixmap>,
+    dark: Option<Rc<Pixmap>>,
+    light: Option<Rc<Pixmap>>,
 }
 
 struct WallpaperSurface {
@@ -224,6 +228,8 @@ struct WallpaperSurface {
     layer: LayerSurface,
     pool: SlotPool,
     buffers: SurfaceBuffers,
+    overview_pool: SlotPool,
+    overview_buffers: SurfaceBuffers,
     pending: bool,
     width: u32,
     height: u32,
@@ -487,17 +493,20 @@ impl App {
         let source = self.media.as_ref().and_then(current_source).cloned()?;
         let dark = self.dark_mode;
         if let Some(cache) = self.overview_blur.as_ref() {
-            if cache.dark == dark && Rc::ptr_eq(&cache.source, &source) {
-                return Some(Media {
-                    kind: MediaKind::Static(cache.pixmap.clone()),
-                });
+            if Rc::ptr_eq(&cache.source, &source) {
+                let cached = if dark { cache.dark.clone() } else { cache.light.clone() };
+                if let Some(pixmap) = cached {
+                    return Some(Media {
+                        kind: MediaKind::Static(pixmap),
+                    });
+                }
             }
         }
         let pixmap = Rc::new(blur_overview(&source, dark));
         self.overview_blur = Some(OverviewBlur {
             source,
-            dark,
-            pixmap: pixmap.clone(),
+            dark: if dark { Some(pixmap.clone()) } else { None },
+            light: if dark { None } else { Some(pixmap.clone()) },
         });
         Some(Media {
             kind: MediaKind::Static(pixmap),
@@ -661,11 +670,16 @@ impl App {
         let Ok(pool) = SlotPool::new(256, &self.shm) else {
             return;
         };
+        let Ok(overview_pool) = SlotPool::new(256, &self.shm) else {
+            return;
+        };
         self.surfaces.push(WallpaperSurface {
             output: output.clone(),
             layer,
             pool,
             buffers: SurfaceBuffers::new(),
+            overview_pool,
+            overview_buffers: SurfaceBuffers::new(),
             pending: false,
             width: 0,
             height: 0,
@@ -714,21 +728,71 @@ impl App {
             return;
         }
         let scale = surface.render_scale();
-        let px_w = ((surface.width.max(1) as f32) * scale).round().max(1.0) as u32;
-        let px_h = ((surface.height.max(1) as f32) * scale).round().max(1.0) as u32;
-        let Some(index_buf) = surface
-            .buffers
-            .acquire_with(&mut surface.pool, px_w, px_h, format)
-        else {
-            surface.pending = true;
-            return;
+        let full_w = ((surface.width.max(1) as f32) * scale).round().max(1.0) as u32;
+        let full_h = ((surface.height.max(1) as f32) * scale).round().max(1.0) as u32;
+        let small_overview = overview && surface.viewport.is_some();
+        let (px_w, px_h, index_buf) = if small_overview {
+            let max_dim = full_w.max(full_h);
+            let (overview_w, overview_h) = if max_dim > 360 {
+                let ratio = 360.0 / max_dim as f32;
+                (
+                    ((full_w as f32 * ratio).round() as u32).max(1),
+                    ((full_h as f32 * ratio).round() as u32).max(1),
+                )
+            } else {
+                (full_w, full_h)
+            };
+            let Some(index_buf) = surface.overview_buffers.acquire_with(
+                &mut surface.overview_pool,
+                overview_w,
+                overview_h,
+                format,
+            ) else {
+                surface.pending = true;
+                return;
+            };
+            (overview_w, overview_h, index_buf)
+        } else {
+            let Some(index_buf) = surface
+                .buffers
+                .acquire_with(&mut surface.pool, full_w, full_h, format)
+            else {
+                surface.pending = true;
+                return;
+            };
+            (full_w, full_h, index_buf)
         };
         let (media, fade) = if overview {
             (overview_media.as_ref(), None)
         } else {
             (self.media.as_ref(), self.fade.as_ref())
         };
-        let wrote = if gpu::active() {
+        let wrote = if small_overview {
+            let bg = self.bg;
+            let pos_x = self.settings.pos_x;
+            let pos_y = self.settings.pos_y;
+            let WallpaperSurface {
+                overview_buffers,
+                overview_pool,
+                ..
+            } = surface;
+            match overview_buffers.canvas(index_buf, overview_pool) {
+                Some(canvas) => {
+                    let Some(mut target) = PixmapMut::from_bytes(canvas, px_w, px_h) else {
+                        return;
+                    };
+                    render_into(&mut target, media, None, bg, pos_x, pos_y);
+                    if swap {
+                        for px in target.data_mut().chunks_exact_mut(4) {
+                            px.swap(0, 2);
+                        }
+                    }
+                    release_canvas(target.data_mut());
+                    true
+                }
+                None => false,
+            }
+        } else if gpu::active() {
             let pixmap = render_pixmap(
                 media,
                 fade,
@@ -791,7 +855,12 @@ impl App {
             wl.set_buffer_scale(surface.scale.max(1));
         }
         wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
-        if !surface.buffers.attach(index_buf, &wl) {
+        let attached = if small_overview {
+            surface.overview_buffers.attach(index_buf, &wl)
+        } else {
+            surface.buffers.attach(index_buf, &wl)
+        };
+        if !attached {
             surface.pending = true;
             return;
         }
@@ -820,10 +889,21 @@ impl App {
                 let old_pos_x = self.settings.pos_x;
                 let old_pos_y = self.settings.pos_y;
                 let mut fade_start = Some(Instant::now());
+                self.overview_blur = None;
                 match loaded {
-                    LoadedMedia::Static(pixmap) => {
+                    LoadedMedia::Static {
+                        pixmap,
+                        overview_dark,
+                        overview_light,
+                    } => {
+                        let source = Rc::new(pixmap);
+                        self.overview_blur = Some(OverviewBlur {
+                            source: source.clone(),
+                            dark: Some(Rc::new(overview_dark)),
+                            light: Some(Rc::new(overview_light)),
+                        });
                         self.media = Some(Media {
-                            kind: MediaKind::Static(Rc::new(pixmap)),
+                            kind: MediaKind::Static(source),
                         });
                     }
                     LoadedMedia::Animated { frames, delays } => {
@@ -859,7 +939,6 @@ impl App {
                     start: fade_start,
                     duration: FADE_DURATION,
                 });
-                self.overview_blur = None;
                 self.update_video_pause();
                 self.redraw_all();
             }
@@ -1354,7 +1433,7 @@ fn load_media(path: &str) -> Result<LoadedMedia, String> {
     let cache_path = decoded_cache_path(file_path);
     if let Some(cache) = cache_path.as_ref() {
         if let Some(pixmap) = read_cached_pixmap(cache) {
-            return Ok(LoadedMedia::Static(pixmap));
+            return Ok(loaded_static(pixmap));
         }
     }
     let bytes = fs::read(file_path).map_err(|err| err.to_string())?;
@@ -1364,7 +1443,17 @@ fn load_media(path: &str) -> Result<LoadedMedia, String> {
     if let Some(cache) = cache_path {
         write_cached_pixmap(&cache, pixmap.width(), pixmap.height(), pixmap.data());
     }
-    Ok(LoadedMedia::Static(pixmap))
+    Ok(loaded_static(pixmap))
+}
+
+fn loaded_static(pixmap: Pixmap) -> LoadedMedia {
+    let overview_dark = blur_overview(&pixmap, true);
+    let overview_light = blur_overview(&pixmap, false);
+    LoadedMedia::Static {
+        pixmap,
+        overview_dark,
+        overview_light,
+    }
 }
 
 fn decoded_cache_path(file_path: &Path) -> Option<PathBuf> {
@@ -1474,7 +1563,7 @@ fn load_animation(path: &Path, ext: &str) -> Result<LoadedMedia, String> {
     }
     if pixmaps.len() == 1 {
         let pixmap = pixmaps.pop().unwrap();
-        return Ok(LoadedMedia::Static(pixmap));
+        return Ok(loaded_static(pixmap));
     }
     Ok(LoadedMedia::Animated {
         frames: pixmaps,
