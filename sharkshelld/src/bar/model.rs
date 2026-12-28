@@ -319,8 +319,17 @@ pub struct MediaPlayer {
     pub length_supported: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BluetoothState {
+    pub available: bool,
+    pub enabled: bool,
+    pub adapter: String,
+    pub address: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct DaemonState {
+    pub bluetooth: BluetoothState,
     pub theme: Theme,
     pub ui: BarUi,
     pub locked: bool,
@@ -358,6 +367,7 @@ pub struct DaemonState {
 impl Default for DaemonState {
     fn default() -> Self {
         DaemonState {
+            bluetooth: BluetoothState::default(),
             theme: Theme::default(),
             ui: BarUi::default(),
             locked: false,
@@ -769,6 +779,28 @@ impl DaemonState {
                     .get("stay_awake")
                     .and_then(Value::as_bool)
                     .unwrap_or(self.idle_stay_awake);
+                true
+            }
+            "bluetooth" => {
+                self.bluetooth.available = msg
+                    .get("available")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.bluetooth.enabled = self.bluetooth.available
+                    && msg
+                        .get("enabled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                self.bluetooth.adapter = msg
+                    .get("adapter")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                self.bluetooth.address = msg
+                    .get("address")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 true
             }
             "visualizer" => {
@@ -1329,6 +1361,28 @@ mod tests {
         })));
         assert_eq!(state.theme.error_container, Color::from_hex("#123456", 1.0));
         assert_eq!(state.theme.on_error_container, Color::from_hex("#abcdef", 1.0));
+    }
+
+    #[test]
+    fn bluetooth_snapshot_parses_availability_and_power() {
+        let mut state = DaemonState::default();
+        assert!(state.apply_message(&json!({
+            "type": "bluetooth",
+            "available": true,
+            "enabled": true,
+            "adapter": "/org/bluez/hci0",
+            "address": "AA:BB:CC:DD:EE:FF"
+        })));
+        assert!(state.bluetooth.available);
+        assert!(state.bluetooth.enabled);
+        assert_eq!(state.bluetooth.adapter, "/org/bluez/hci0");
+        assert!(state.apply_message(&json!({
+            "type": "bluetooth",
+            "available": false,
+            "enabled": true
+        })));
+        assert!(!state.bluetooth.available);
+        assert!(!state.bluetooth.enabled);
     }
 
     #[test]

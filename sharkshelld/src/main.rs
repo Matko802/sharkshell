@@ -23,6 +23,7 @@ mod audio;
 mod audio_watch;
 mod avatar;
 mod brightness;
+mod bluetooth;
 mod bar;
 mod colors;
 mod cover;
@@ -780,6 +781,10 @@ fn serve(child: Option<Child>) -> ! {
         let ctx = ctx.clone();
         thread::spawn(move || notifications::run(ctx));
     }
+    {
+        let ctx = ctx.clone();
+        thread::spawn(move || bluetooth::run(ctx));
+    }
 
     let (audio_tx, audio_rx) = mpsc::channel::<Value>();
     let (idle_tx, idle_rx) = mpsc::channel::<Value>();
@@ -1012,6 +1017,9 @@ pub(crate) fn handle_command(ctx: &Ctx, routes: &Routes, message: Value) {
         return;
     }
     if notifications::handle(ctx, &message) {
+        return;
+    }
+    if bluetooth::handle(ctx, &message) {
         return;
     }
     if ui_state::handle(ctx, &message) {
