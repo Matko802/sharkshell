@@ -1039,65 +1039,26 @@ pub fn collect_info() -> InfoData {
 }
 
 pub fn collect_audio() -> AudioData {
-    let output = match Command::new("wpctl").arg("status").output() {
-        Ok(output) if output.status.success() => output,
-        _ => return AudioData::default(),
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut data = AudioData::default();
-    let mut section = 0u8;
-    for line in text.lines() {
-        if line.contains("Sinks:") {
-            section = 1;
-            continue;
-        }
-        if line.contains("Sources:") {
-            section = 2;
-            continue;
-        }
-        if line.contains("Filters:") || line.contains("Streams:") || line.contains("Video") {
-            section = 0;
-            continue;
-        }
-        if section == 0 {
-            continue;
-        }
-        let trimmed = line.trim();
-        if !trimmed.contains('.') {
-            continue;
-        }
-        let default = trimmed.contains('*');
-        let cleaned = trimmed
-            .trim_start_matches(|ch: char| {
-                ch.is_whitespace() || matches!(ch, '│' | '├' | '└' | '─' | '*')
-            })
-            .trim();
-        let Some(dot) = cleaned.find('.') else {
-            continue;
-        };
-        let Ok(id) = cleaned[..dot].trim().parse::<i64>() else {
-            continue;
-        };
-        let mut desc = cleaned[dot + 1..].trim().to_string();
-        if let Some(idx) = desc.rfind(" [vol:") {
-            desc.truncate(idx);
-        }
-        let desc = desc.trim().to_string();
-        if desc.is_empty() {
-            continue;
-        }
-        let device = AudioDevice {
-            id,
-            desc,
-            is_default: default,
-        };
-        if section == 1 {
-            data.sinks.push(device);
-        } else {
-            data.sources.push(device);
-        }
-    }
-    data
+    let snapshot = crate::audio_watch::snapshot();
+    let sinks = snapshot
+        .sinks
+        .into_iter()
+        .map(|device| AudioDevice {
+            id: device.id,
+            desc: device.desc,
+            is_default: device.is_default,
+        })
+        .collect();
+    let sources = snapshot
+        .sources
+        .into_iter()
+        .map(|device| AudioDevice {
+            id: device.id,
+            desc: device.desc,
+            is_default: device.is_default,
+        })
+        .collect();
+    AudioData { sinks, sources }
 }
 
 pub fn collect_perf() -> PerfData {

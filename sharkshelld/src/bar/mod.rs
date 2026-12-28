@@ -1808,13 +1808,7 @@ impl App {
         let generation = self.next_audio_gen();
         let tx = self.event_tx.clone();
         thread::spawn(move || {
-            let _ = Command::new("wpctl")
-                .arg("set-default")
-                .arg(id.to_string())
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            crate::audio_watch::set_default(id);
             let data = settings_menu::collect_audio();
             let _ = tx.send(AppEvent::SettingsAudio(data, generation));
         });
@@ -3482,17 +3476,7 @@ impl App {
         let next = (base + if up { 5 } else { -5 }).clamp(0, 100);
         self.audio.vol = next;
         self.redraw_all();
-        thread::spawn(move || {
-            let _ = Command::new("wpctl")
-                .args([
-                    "set-volume",
-                    "@DEFAULT_AUDIO_SINK@",
-                    &format!("{}%", next),
-                ])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        });
+        crate::audio_watch::set_sink_volume(next);
     }
 
     fn handle_click(
@@ -5228,204 +5212,31 @@ fn daemon_thread(tx: channel::Sender<AppEvent>) {
 }
 
 fn audio_thread(tx: channel::Sender<AppEvent>) {
-    let (signal_rx, watcher_alive) = crate::audio_watch::spawn_volume_watch();
+    let signal_rx = crate::audio_watch::spawn_volume_watch();
     let mut last = AudioState::default();
-    let mut last_stream_check: Option<Instant> = None;
-    let mut last_volume_check: Option<Instant> = None;
-    let mut volume_signaled = false;
     loop {
-        let now = Instant::now();
-        let fallback = if watcher_alive.load(Ordering::Relaxed) {
-            Duration::from_secs(2)
-        } else {
-            Duration::from_millis(80)
+        let snapshot = crate::audio_watch::snapshot();
+        let state = AudioState {
+            vol: snapshot.vol,
+            muted: snapshot.muted,
+            has_streams: snapshot.active_output_stream,
         };
-        let stream_due = last_stream_check
-            .map_or(true, |t| now.duration_since(t) >= Duration::from_secs(3));
-        let periodic_volume_due = last_volume_check
-            .map_or(true, |t| now.duration_since(t) >= fallback);
-        let signaled_volume_due = volume_signaled
-            && last_volume_check
-                .map_or(true, |t| now.duration_since(t) >= Duration::from_millis(25));
-        let volume_due = periodic_volume_due || signaled_volume_due;
-        if stream_due || volume_due {
-            let mut state = last.clone();
-            if volume_due {
-                if let Some((vol, muted)) = read_output_volume() {
-                    state.vol = vol;
-                    state.muted = muted;
-                }
-                last_volume_check = Some(Instant::now());
-                volume_signaled = false;
-            }
-            if stream_due {
-                state.has_streams = has_active_output_stream();
-                last_stream_check = Some(Instant::now());
-            }
-            if state != last {
-                last = state.clone();
-                if tx.send(AppEvent::Audio(state)).is_err() {
-                    return;
-                }
+        if state != last {
+            last = state.clone();
+            if tx.send(AppEvent::Audio(state)).is_err() {
+                return;
             }
         }
-        let now = Instant::now();
-        let fallback = if watcher_alive.load(Ordering::Relaxed) {
-            Duration::from_secs(2)
-        } else {
-            Duration::from_millis(80)
-        };
-        let mut wait = Duration::from_secs(60);
-        if let Some(t) = last_stream_check {
-            wait = wait.min((t + Duration::from_secs(3)).saturating_duration_since(now));
-        }
-        if let Some(t) = last_volume_check {
-            wait = wait.min((t + fallback).saturating_duration_since(now));
-        }
-        if volume_signaled {
-            let signal_wait = last_volume_check
-                .map(|t| {
-                    (t + Duration::from_millis(25)).saturating_duration_since(now)
-                })
-                .unwrap_or(Duration::ZERO);
-            wait = wait.min(signal_wait);
-        }
-        wait = wait.max(Duration::from_millis(1));
-        match signal_rx.recv_timeout(wait) {
+        match signal_rx.recv_timeout(Duration::from_secs(1)) {
             Ok(()) => {
                 while signal_rx.try_recv().is_ok() {}
-                volume_signaled = true;
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                thread::sleep(Duration::from_millis(80));
+                thread::sleep(Duration::from_millis(200));
             }
         }
     }
-}
-
-fn read_output_volume() -> Option<(i32, bool)> {
-    let output = Command::new("wpctl")
-        .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let muted = text.contains("[MUTED]");
-    let pos = text.find("Volume:")?;
-    let rest = text[pos + 7..].trim_start();
-    let token: String = rest
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.')
-        .collect();
-    let v = token.parse::<f64>().ok()?;
-    Some(((v * 100.0).round() as i32, muted))
-}
-
-fn has_active_output_stream() -> bool {
-    if let Ok(output) = Command::new("wpctl")
-        .arg("status")
-        .stderr(Stdio::null())
-        .output()
-    {
-        if output.status.success() {
-            return wpctl_has_active_audio_stream(&String::from_utf8_lossy(&output.stdout));
-        }
-    }
-    if let Ok(output) = Command::new("pw-dump")
-        .stderr(Stdio::null())
-        .output()
-    {
-        if output.status.success() {
-            if let Ok(value) = serde_json::from_slice::<Value>(&output.stdout) {
-                return pw_has_active_output_stream(&value);
-            }
-        }
-    }
-    false
-}
-
-fn wpctl_has_active_audio_stream(text: &str) -> bool {
-    let mut in_audio = false;
-    let mut in_streams = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if !line.starts_with(' ') && !line.starts_with('\t') {
-            in_audio = trimmed == "Audio";
-            in_streams = false;
-            continue;
-        }
-        if !in_audio {
-            continue;
-        }
-        if trimmed == "├─ Streams:" || trimmed == "└─ Streams:" {
-            in_streams = true;
-            continue;
-        }
-        if in_streams {
-            if trimmed.is_empty() {
-                in_streams = false;
-                continue;
-            }
-            if trimmed.ends_with("[active]") {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn pw_has_active_output_stream(value: &Value) -> bool {
-    let Some(items) = value.as_array() else {
-        return false;
-    };
-    let mut nodes = std::collections::HashSet::new();
-    for item in items {
-        if item.get("type").and_then(Value::as_str) != Some("PipeWire:Interface:Node") {
-            continue;
-        }
-        let Some(props) = item
-            .get("info")
-            .and_then(|info| info.get("props"))
-        else {
-            continue;
-        };
-        if props.get("media.class").and_then(Value::as_str) != Some("Stream/Output/Audio") {
-            continue;
-        }
-        if props.get("pulse.corked").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-        if let Some(id) = item.get("id").and_then(Value::as_u64) {
-            nodes.insert(id);
-        }
-    }
-    if nodes.is_empty() {
-        return false;
-    }
-    for item in items {
-        if item.get("type").and_then(Value::as_str) != Some("PipeWire:Interface:Link") {
-            continue;
-        }
-        let Some(info) = item.get("info") else {
-            continue;
-        };
-        if info.get("state").and_then(Value::as_str) != Some("active") {
-            continue;
-        }
-        let Some(props) = info.get("props") else {
-            continue;
-        };
-        if let Some(id) = props.get("link.output.node").and_then(Value::as_u64) {
-            if nodes.contains(&id) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 fn battery_thread(tx: channel::Sender<AppEvent>) {

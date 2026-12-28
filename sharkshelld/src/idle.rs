@@ -98,46 +98,7 @@ fn game_active() -> bool {
 }
 
 fn audio_active() -> bool {
-    let output = match Command::new("pw-dump").output() {
-        Ok(output) => output,
-        Err(_) => return false,
-    };
-    let value: Value = match serde_json::from_slice(&output.stdout) {
-        Ok(value) => value,
-        Err(_) => return false,
-    };
-    let items = match value.as_array() {
-        Some(items) => items,
-        None => return false,
-    };
-    for item in items {
-        let props = match item.get("info").and_then(|info| info.get("props")) {
-            Some(props) => props,
-            None => continue,
-        };
-        if props.get("media.class").and_then(Value::as_str) != Some("Stream/Output/Audio") {
-            continue;
-        }
-        if props.get("state").and_then(Value::as_str) != Some("running") {
-            continue;
-        }
-        if props
-            .get("pulse.corked")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            continue;
-        }
-        let node = props.get("node.name").and_then(Value::as_str).unwrap_or("");
-        if node.starts_with("alsa_playback.") || node.starts_with("alsa_capture.") {
-            continue;
-        }
-        if node.contains("opencode") {
-            continue;
-        }
-        return true;
-    }
-    false
+    crate::audio_watch::snapshot().active_playback
 }
 
 fn task_running() -> bool {
