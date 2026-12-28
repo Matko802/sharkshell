@@ -376,8 +376,9 @@ impl AppsData {
                 out.push(entry.clone());
             }
         }
-        for entry in &self.entries {
-            if !entry.id.is_empty() && seen.insert(entry.id.clone()) {
+        let current = self.current_id(cat);
+        if !current.is_empty() && seen.insert(current.clone()) {
+            if let Some(entry) = self.entries.iter().find(|entry| entry.id == current) {
                 out.push(entry.clone());
             }
         }
@@ -1284,6 +1285,7 @@ pub struct SettingsMenuState {
     pub tab: usize,
     pub sel: usize,
     pub hover: Option<SettingsHit>,
+    pub keyboard_hover: bool,
     pub scroll: f32,
     pub icon_theme_expanded: bool,
     pub expanded_app: Option<usize>,
@@ -1318,6 +1320,7 @@ impl Default for SettingsMenuState {
             tab: 0,
             sel: 0,
             hover: None,
+            keyboard_hover: true,
             scroll: 0.0,
             icon_theme_expanded: false,
             expanded_app: None,
@@ -1357,6 +1360,7 @@ impl SettingsMenuState {
         self.tab = tab.min(TABS.len() - 1);
         self.sel = 0;
         self.hover = None;
+        self.keyboard_hover = true;
         self.scroll = 0.0;
         self.icon_theme_expanded = false;
         self.expanded_app = None;
@@ -1471,6 +1475,7 @@ impl SettingsMenuState {
         self.tab = tab;
         self.sel = 0;
         self.hover = None;
+        self.keyboard_hover = true;
         self.scroll = 0.0;
         self.icon_theme_expanded = false;
         self.expanded_app = None;
@@ -2455,6 +2460,7 @@ impl SettingsHub {
         }
         if keysym == Keysym::Up {
             if !layout.selectable_content.is_empty() {
+                self.state.keyboard_hover = true;
                 self.state.sel = self.state.sel.saturating_sub(1);
                 self.state.ensure_visible(layout);
                 outcome.redraw = true;
@@ -2464,6 +2470,7 @@ impl SettingsHub {
         if keysym == Keysym::Down {
             if !layout.selectable_content.is_empty() {
                 let last = layout.selectable_content.len() - 1;
+                self.state.keyboard_hover = true;
                 self.state.sel = (self.state.sel + 1).min(last);
                 self.state.ensure_visible(layout);
                 outcome.redraw = true;
@@ -3021,7 +3028,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                     } else {
                         items.push(PageItem::Gap(2.0));
                         let current = data.apps.current_id(cat);
-                        for (opt_idx, entry) in options.into_iter().take(12).enumerate() {
+                        for (opt_idx, entry) in options.into_iter().enumerate() {
                             if opt_idx > 0 {
                                 items.push(PageItem::Gap(2.0));
                             }
@@ -3213,33 +3220,6 @@ fn fill_card_row(
     } else {
         painter.fill_rect(x, y, w, r, color);
     }
-}
-
-fn stroke_card_row(
-    painter: &mut Painter<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    radius: f32,
-    top: bool,
-    bottom: bool,
-    width: f32,
-    color: Color,
-    inner: Color,
-) {
-    fill_card_row(painter, x, y, w, h, radius, top, bottom, color);
-    fill_card_row(
-        painter,
-        x + width,
-        y + width,
-        (w - width * 2.0).max(0.0),
-        (h - width * 2.0).max(0.0),
-        (radius - width).max(0.0),
-        top,
-        bottom,
-        inner,
-    );
 }
 
 fn draw_text_right_elided(
@@ -3442,12 +3422,7 @@ fn draw_content_painted(
     let x0 = 20.0;
     let w0 = (width - 40.0).max(10.0);
     let border_w = 1.0 / scale.max(1.0);
-    let focus_w = border_w * 2.0;
     let card_spans = card_spans(items, scale);
-    let active_bg = composite_over(
-        theme.surface_container,
-        blend(Color::rgba(255, 255, 255, 255), 0.18),
-    );
     let hover_bg = composite_over(theme.surface_container, blend(theme.on_surface, 0.08));
     let mut y = 0.0 - scroll;
     for (idx, item) in items.iter().enumerate() {
@@ -3796,13 +3771,13 @@ fn draw_content_painted(
                 action,
                 active,
             } => {
-                let active_row = active.map(|i| i == state.sel).unwrap_or(false);
                 if visible {
-                    let hovered = state.hover == Some(SettingsHit::Row(action.clone()));
+                    let active_row = state.keyboard_hover
+                        && active.map(|i| i == state.sel).unwrap_or(false);
+                    let hovered = !state.keyboard_hover
+                        && state.hover == Some(SettingsHit::Row(action.clone()));
                     let row_key = format!("{:?}", action);
-                    let target_bg = if active_row {
-                        active_bg
-                    } else if hovered {
+                    let target_bg = if active_row || hovered {
                         hover_bg
                     } else {
                         Color::TRANSPARENT
@@ -3889,13 +3864,13 @@ fn draw_content_painted(
                 action,
                 active,
             } => {
-                let active_row = active.map(|i| i == state.sel).unwrap_or(false);
                 if visible {
-                    let hovered = state.hover == Some(SettingsHit::Row(action.clone()));
+                    let active_row = state.keyboard_hover
+                        && active.map(|i| i == state.sel).unwrap_or(false);
+                    let hovered = !state.keyboard_hover
+                        && state.hover == Some(SettingsHit::Row(action.clone()));
                     let row_key = format!("{:?}", action);
-                    let target_bg = if active_row {
-                        active_bg
-                    } else if hovered {
+                    let target_bg = if active_row || hovered {
                         hover_bg
                     } else {
                         Color::TRANSPARENT
@@ -3988,13 +3963,13 @@ fn draw_content_painted(
                 action,
                 active,
             } => {
-                let active_row = active.map(|i| i == state.sel).unwrap_or(false);
                 if visible {
-                    let hovered = state.hover == Some(SettingsHit::Row(action.clone()));
+                    let active_row = state.keyboard_hover
+                        && active.map(|i| i == state.sel).unwrap_or(false);
+                    let hovered = !state.keyboard_hover
+                        && state.hover == Some(SettingsHit::Row(action.clone()));
                     let row_key = format!("{:?}", action);
-                    let target_bg = if active_row {
-                        active_bg
-                    } else if hovered {
+                    let target_bg = if active_row || hovered {
                         hover_bg
                     } else {
                         Color::TRANSPARENT
@@ -4168,13 +4143,13 @@ fn draw_content_painted(
                 action,
                 active,
             } => {
-                let active_row = active.map(|i| i == state.sel).unwrap_or(false);
                 if visible {
-                    let hovered = state.hover == Some(SettingsHit::Row(action.clone()));
+                    let active_row = state.keyboard_hover
+                        && active.map(|i| i == state.sel).unwrap_or(false);
+                    let hovered = !state.keyboard_hover
+                        && state.hover == Some(SettingsHit::Row(action.clone()));
                     let row_key = format!("{:?}", action);
-                    let target_bg = if active_row {
-                        active_bg
-                    } else if hovered {
+                    let target_bg = if active_row || hovered {
                         hover_bg
                     } else {
                         Color::TRANSPARENT
@@ -4232,7 +4207,7 @@ fn draw_content_painted(
                         muted,
                         (bx - 14.0 - (x0 + 62.0)).max(10.0),
                     );
-                    let hot = hovered || *expanded;
+                    let hot = active_row || hovered || *expanded;
                     let change_bg = state.color_anim(
                         &format!("changebtn:{}", row_key),
                         if hot {
@@ -4297,16 +4272,16 @@ fn draw_content_painted(
                 action,
                 active,
             } => {
-                let active_row = active.map(|i| i == state.sel).unwrap_or(false);
                 if visible {
-                    let hovered = state.hover == Some(SettingsHit::Row(action.clone()));
+                    let active_row = state.keyboard_hover
+                        && active.map(|i| i == state.sel).unwrap_or(false);
+                    let hovered = !state.keyboard_hover
+                        && state.hover == Some(SettingsHit::Row(action.clone()));
                     let on = *selected;
                     let row_key = format!("{:?}", action);
                     let target_bg = if on {
                         theme.primary
-                    } else if active_row && !*dimmed {
-                        active_bg
-                    } else if hovered && !*dimmed {
+                    } else if (active_row || hovered) && !*dimmed {
                         hover_bg
                     } else {
                         Color::TRANSPARENT
@@ -4319,21 +4294,7 @@ fn draw_content_painted(
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
                     let bg = composite_over(theme.surface_container, raw_bg);
-                    if on && active_row {
-                        stroke_card_row(
-                            painter,
-                            x0,
-                            y,
-                            w0,
-                            h,
-                            theme.shape_large(),
-                            top,
-                            bottom,
-                            focus_w,
-                            Color::rgba(255, 255, 255, 255),
-                            bg,
-                        );
-                    } else if raw_bg.a > 0 {
+                    if raw_bg.a > 0 {
                         fill_card_row(
                             painter,
                             x0,

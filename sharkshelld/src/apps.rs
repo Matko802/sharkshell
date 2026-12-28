@@ -15,6 +15,8 @@ use crate::{home, settings, Ctx};
 
 const BROWSER_MIMES: &[&str] = &[
     "text/html",
+    "text/xml",
+    "application/xml",
     "x-scheme-handler/http",
     "x-scheme-handler/https",
     "x-scheme-handler/chrome",
@@ -25,6 +27,10 @@ const BROWSER_MIMES: &[&str] = &[
     "application/x-extension-html",
     "application/x-extension-shtml",
     "application/xhtml+xml",
+    "application/xhtml_xml",
+    "application/vnd.mozilla.xul+xml",
+    "application/rdf+xml",
+    "application/rss+xml",
     "application/x-extension-xhtml",
     "application/x-extension-xht",
 ];
@@ -53,6 +59,8 @@ struct Entry {
     exec_string: String,
     terminal: bool,
     no_display: bool,
+    categories: Vec<String>,
+    mime_types: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -139,6 +147,17 @@ fn is_chrome_shortcut(id: &str) -> bool {
         && id.len() > "chrome-.desktop".len()
 }
 
+fn has_list_value(list: &[String], target: &str) -> bool {
+    list.iter().any(|item| item.eq_ignore_ascii_case(target))
+}
+
+fn has_mime(entry: &Entry, mime: &str) -> bool {
+    entry
+        .mime_types
+        .iter()
+        .any(|item| item.eq_ignore_ascii_case(mime))
+}
+
 fn category_matches(entry: &Entry, cat: &str) -> bool {
     let id = entry.id.to_lowercase();
     let name = entry.name.to_lowercase();
@@ -183,7 +202,12 @@ fn category_matches(entry: &Entry, cat: &str) -> bool {
                 ("edge", false),
                 ("opera", false),
             ];
-            matches_any(&id, id_patterns) || matches_any(&name, name_patterns)
+            matches_any(&id, id_patterns)
+                || matches_any(&name, name_patterns)
+                || has_list_value(&entry.categories, "WebBrowser")
+                || has_mime(entry, "text/html")
+                || has_mime(entry, "x-scheme-handler/http")
+                || has_mime(entry, "x-scheme-handler/https")
         }
         "files" => {
             if id.contains("baobab") || id.contains("gnome-disk-utility") {
@@ -210,6 +234,8 @@ fn category_matches(entry: &Entry, cat: &str) -> bool {
             matches_any(&id, id_patterns)
                 || name.contains("file manager")
                 || name.trim() == "files"
+                || has_list_value(&entry.categories, "FileManager")
+                || has_mime(entry, "inode/directory")
         }
         "mail" => {
             let id_patterns: &[(&str, bool)] = &[
@@ -230,6 +256,10 @@ fn category_matches(entry: &Entry, cat: &str) -> bool {
                 || name.contains("mail")
                 || name.contains("e-mail")
                 || name.contains("email")
+                || has_list_value(&entry.categories, "Email")
+                || has_list_value(&entry.categories, "EmailClient")
+                || has_mime(entry, "x-scheme-handler/mailto")
+                || has_mime(entry, "message/rfc822")
         }
         "terminal" => {
             let id_patterns: &[(&str, bool)] = &[
@@ -258,6 +288,7 @@ fn category_matches(entry: &Entry, cat: &str) -> bool {
             matches_any(&id, id_patterns)
                 || name.contains("terminal")
                 || name.contains("console")
+                || has_list_value(&entry.categories, "TerminalEmulator")
         }
         _ => false,
     }
@@ -399,6 +430,8 @@ fn parse_desktop_entry(id: &str, path: &Path) -> Option<Entry> {
         exec_string: String::new(),
         terminal: false,
         no_display: false,
+        categories: Vec::new(),
+        mime_types: Vec::new(),
     };
     let mut type_value = String::new();
     let mut hidden = false;
@@ -458,6 +491,26 @@ fn parse_desktop_entry(id: &str, path: &Path) -> Option<Entry> {
             "Exec" => {
                 if entry.exec_string.is_empty() {
                     entry.exec_string = value.to_string()
+                }
+            }
+            "Categories" => {
+                if entry.categories.is_empty() {
+                    entry.categories = value
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|part| !part.is_empty())
+                        .map(String::from)
+                        .collect();
+                }
+            }
+            "MimeType" => {
+                if entry.mime_types.is_empty() {
+                    entry.mime_types = value
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|part| !part.is_empty())
+                        .map(String::from)
+                        .collect();
                 }
             }
             "NoDisplay" => entry.no_display = value.eq_ignore_ascii_case("true"),
@@ -973,8 +1026,14 @@ fn compute_heal_actions(
         if hits.len() == 1 {
             actions.push(("browser".to_string(), hits[0].clone()));
         }
-    } else if !raw_b.is_empty() && !b.is_empty() && b != raw_b {
-        actions.push(("browser".to_string(), b));
+    } else if !raw_b.is_empty() && !b.is_empty() {
+        let synced = BROWSER_MIMES.iter().all(|mime| {
+            let value = mime_defaults.get(*mime).cloned().unwrap_or_default();
+            full_id(entries, &value) == b
+        });
+        if !synced || b != raw_b {
+            actions.push(("browser".to_string(), b));
+        }
     }
 
     let raw_f = mime_defaults

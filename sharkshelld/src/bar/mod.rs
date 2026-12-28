@@ -3897,7 +3897,9 @@ impl App {
                     return;
                 }
                 let hit = if inside { layout.hit_at(cx, cy) } else { None };
-                let changed = self.settings.state.hover != hit;
+                let mode_changed = self.settings.state.keyboard_hover;
+                self.settings.state.keyboard_hover = false;
+                let changed = mode_changed || self.settings.state.hover != hit;
                 self.settings.state.hover = hit.clone();
                 if let Some(surface) = self.settings_surface.as_mut() {
                     surface.pointer = (x, y);
@@ -3918,13 +3920,15 @@ impl App {
             }
             PointerEventKind::Leave { .. } => {
                 let had_hover = self.settings.state.hover.is_some()
-                    || self.settings.state.pressed.is_some();
+                    || self.settings.state.pressed.is_some()
+                    || self.settings.state.keyboard_hover;
                 let was_drag = self.settings.end_drag();
                 if let Some(surface) = self.settings_surface.as_mut() {
                     surface.hover = None;
                     surface.pointer = (-1.0, -1.0);
                 }
                 self.settings.state.hover = None;
+                self.settings.state.keyboard_hover = false;
                 self.settings.state.pressed = None;
                 self.settings.state.press_pos = None;
                 if was_drag || had_hover {
@@ -3936,6 +3940,7 @@ impl App {
                 if button != 272 || self.settings.state.closing {
                     return;
                 }
+                self.settings.state.keyboard_hover = false;
                 if !inside {
                     self.close_settings_menu(true);
                     return;
@@ -3968,6 +3973,7 @@ impl App {
                 }
             }
             PointerEventKind::Release { .. } => {
+                self.settings.state.keyboard_hover = false;
                 let was_drag = self.settings.end_drag();
                 let pressed = self.settings.state.pressed.take();
                 self.settings.state.press_pos = None;
