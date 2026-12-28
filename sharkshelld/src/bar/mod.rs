@@ -2,7 +2,7 @@ mod clock_menu;
 mod draw;
 mod icons;
 mod model;
-mod settings_menu;
+pub(crate) mod settings_menu;
 mod tray;
 mod volume_osd;
 

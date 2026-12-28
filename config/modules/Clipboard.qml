@@ -187,16 +187,6 @@ Scope {
     }
   }
 
-  IpcHandler {
-    target: "clipboard"
-    function toggle() {
-      root.toggle()
-    }
-    function close() {
-      root.forceClose()
-    }
-  }
-
   readonly property var lcPreviews: root.allEntries.map(l => root.viewText(l).toLowerCase())
 
   readonly property var results: {

@@ -89,19 +89,6 @@ Scope {
     id: pasteProc
   }
 
-  IpcHandler {
-    target: "emoji"
-    function toggle() {
-      root.toggle()
-    }
-    function close() {
-      root.forceClose()
-    }
-    function update() {
-      root.updateData()
-    }
-  }
-
   function updateData() {
     if (!root.dataRequested)
       root.dataRequested = true

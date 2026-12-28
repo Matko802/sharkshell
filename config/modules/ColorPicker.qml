@@ -72,16 +72,6 @@ Scope {
     reader.running = true
   }
 
-  IpcHandler {
-    target: "colorpicker"
-    function toggle() {
-      root.toggle()
-    }
-    function close() {
-      root.cancel()
-    }
-  }
-
   Timer {
     id: settle
     interval: 300

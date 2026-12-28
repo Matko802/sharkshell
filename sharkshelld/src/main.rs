@@ -32,6 +32,7 @@ mod gamescope_clipboard;
 mod gpu;
 mod icons;
 mod idle;
+mod ipc;
 mod look;
 mod media;
 mod mpris;
@@ -79,12 +80,12 @@ impl Ctx {
 
 #[derive(Clone)]
 pub struct Routes {
-    audio: mpsc::Sender<Value>,
-    idle: mpsc::Sender<Value>,
-    look: mpsc::Sender<Value>,
-    net: mpsc::Sender<Value>,
-    media: mpsc::Sender<Value>,
-    apps: mpsc::Sender<Value>,
+    pub(crate) audio: mpsc::Sender<Value>,
+    pub(crate) idle: mpsc::Sender<Value>,
+    pub(crate) look: mpsc::Sender<Value>,
+    pub(crate) net: mpsc::Sender<Value>,
+    pub(crate) media: mpsc::Sender<Value>,
+    pub(crate) apps: mpsc::Sender<Value>,
 }
 
 struct Job {
@@ -107,7 +108,7 @@ struct ShellKey {
     config: ConfigKey,
 }
 
-const CLIENT_COMMANDS: [&str; 5] = ["ipc", "kill", "list", "log", "msg"];
+const CLIENT_COMMANDS: [&str; 3] = ["ipc", "kill", "list"];
 
 fn is_client_command(args: &[String]) -> bool {
     args.iter().any(|arg| {
@@ -341,7 +342,12 @@ fn launch_shell() -> ! {
     let argv0 = env::args().next().unwrap_or_else(|| "sharkshell".to_string());
     let args: Vec<String> = env::args().skip(1).collect();
     if is_client_command(&args) {
-        exec_shell(&argv0, &args);
+        match args.first().map(String::as_str) {
+            Some("ipc") => client_ipc(&args),
+            Some("kill") => client_kill(),
+            Some("list") => client_list(),
+            _ => exec_shell(&argv0, &args),
+        }
     }
     let reload_args = args.clone();
     let mut detached = false;
@@ -403,6 +409,87 @@ fn launch_shell() -> ! {
     }
     let child = spawn_shell(&argv0, &args);
     serve(Some(child))
+}
+
+fn daemon_request(message: Value) -> Result<Value, String> {
+    let mut stream = UnixStream::connect(socket_path())
+        .map_err(|error| format!("failed to connect to sharkshelld: {error}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .map_err(|error| format!("failed to configure ipc read timeout: {error}"))?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .map_err(|error| format!("failed to configure ipc write timeout: {error}"))?;
+    let mut line = serde_json::to_string(&message)
+        .map_err(|error| format!("failed to encode ipc request: {error}"))?;
+    line.push('\n');
+    stream
+        .write_all(line.as_bytes())
+        .map_err(|error| format!("failed to send ipc request: {error}"))?;
+    let mut reader = BufReader::new(stream);
+    let mut response = String::new();
+    loop {
+        response.clear();
+        let read = reader
+            .read_line(&mut response)
+            .map_err(|error| format!("failed to read ipc response: {error}"))?;
+        if read == 0 {
+            return Err("sharkshelld closed the connection before replying".to_string());
+        }
+        let Ok(message) = serde_json::from_str::<Value>(&response) else {
+            continue;
+        };
+        if message.get("type").and_then(Value::as_str) == Some("ipc_reply") {
+            return ipc::IpcReply::from_json(&message);
+        }
+    }
+}
+
+fn print_ipc_value(value: &Value) {
+    match value {
+        Value::Null => {}
+        Value::String(text) => println!("{text}"),
+        other => println!("{other}"),
+    }
+}
+
+fn client_ipc(args: &[String]) -> ! {
+    if args.get(1).map(String::as_str) == Some("list") {
+        print!("{}", ipc::list_text());
+        std::process::exit(0);
+    }
+    let request = match ipc::IpcRequest::from_cli(args) {
+        Ok(request) => request,
+        Err(error) => {
+            eprintln!("sharkshell: {error}");
+            std::process::exit(2);
+        }
+    };
+    match daemon_request(request.to_message()) {
+        Ok(value) => {
+            print_ipc_value(&value);
+            std::process::exit(0);
+        }
+        Err(error) => {
+            eprintln!("sharkshell: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn client_kill() -> ! {
+    match daemon_request(json!({"op": "daemon.kill"})) {
+        Ok(_) => std::process::exit(0),
+        Err(error) => {
+            eprintln!("sharkshell: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn client_list() -> ! {
+    print!("{}", ipc::list_text());
+    std::process::exit(0);
 }
 
 fn prepare_runtime() {
@@ -781,10 +868,12 @@ fn serve(child: Option<Child>) -> ! {
                         write_message(&mut stream, message);
                     }
                 }
+                let reply_stream = stream.try_clone().ok();
                 if let Ok(reader_stream) = stream.try_clone() {
                     let ctx = ctx.clone();
                     let routes = routes.clone();
                     thread::spawn(move || {
+                        let mut writer = reply_stream;
                         let mut reader = BufReader::new(reader_stream);
                         let mut line = String::new();
                         loop {
@@ -793,7 +882,12 @@ fn serve(child: Option<Child>) -> ! {
                                 Ok(0) | Err(_) => break,
                                 Ok(_) => {
                                     if let Ok(message) = serde_json::from_str::<Value>(&line) {
-                                        handle_command(&ctx, &routes, message);
+                                        handle_socket_message(
+                                            &ctx,
+                                            &routes,
+                                            message,
+                                            writer.as_mut(),
+                                        );
                                     }
                                 }
                             }
@@ -840,13 +934,66 @@ fn route(routes: &Routes, op: &str) -> Option<mpsc::Sender<Value>> {
     None
 }
 
-fn handle_command(ctx: &Ctx, routes: &Routes, message: Value) {
+fn handle_socket_message(
+    ctx: &Ctx,
+    routes: &Routes,
+    message: Value,
+    writer: Option<&mut UnixStream>,
+) {
+    match message.get("op").and_then(Value::as_str).unwrap_or("") {
+        "ipc.call" => {
+            let reply = match ipc::IpcRequest::from_message(&message) {
+                Ok(request) => ipc::dispatch(ctx, routes, &request),
+                Err(error) => ipc::IpcReply::error(error),
+            };
+            if let Some(stream) = writer {
+                let _guard = ctx.clients.lock().unwrap();
+                write_message(stream, &reply.to_json());
+            }
+            return;
+        }
+        "daemon.kill" => {
+            if let Some(stream) = writer {
+                let _guard = ctx.clients.lock().unwrap();
+                write_message(stream, &ipc::IpcReply::ok().to_json());
+            }
+            thread::spawn(|| {
+                thread::sleep(Duration::from_millis(100));
+                let _ = fs::remove_file(socket_path());
+                std::process::exit(0);
+            });
+            return;
+        }
+        _ => {}
+    }
+    handle_command(ctx, routes, message);
+}
+
+pub(crate) fn handle_command(ctx: &Ctx, routes: &Routes, message: Value) {
     let op = message
         .get("op")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
     if op.is_empty() {
+        return;
+    }
+    if op == "ipc.command" {
+        let target = message
+            .get("target")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let action = message
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let args = message.get("args").cloned().unwrap_or_else(|| json!([]));
+        ctx.broadcast(&json!({
+            "type": "ipc",
+            "target": target,
+            "action": action,
+            "args": args,
+        }));
         return;
     }
     if settings_state::handle(ctx, &message) {

@@ -31,6 +31,10 @@ fn lock_state() -> MutexGuard<'static, PerfState> {
     state().lock().unwrap_or_else(|error| error.into_inner())
 }
 
+pub(crate) fn current_mode() -> String {
+    lock_state().mode.clone()
+}
+
 pub(crate) fn collect_profile() -> (String, bool, bool) {
     let fallback_mode = || {
         let doc = settings::load();

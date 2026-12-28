@@ -21,7 +21,7 @@ const CORNER_DEF: f64 = 16.0;
 const RADIUS_MAX: f64 = 32.0;
 const AMOUNT_DEF: f64 = 0.15;
 const AMOUNT_MAX: f64 = 0.5;
-const DEFAULT_ICON_THEME: &str = "sharkshell-material";
+pub(crate) const DEFAULT_ICON_THEME: &str = "sharkshell-material";
 const GENERATED_ICON_THEME: &str = "sharkshell-material";
 
 fn sharkshell_cache() -> PathBuf {
@@ -48,7 +48,7 @@ fn write_file(path: &Path, text: &str) -> bool {
     fs::write(path, text).is_ok()
 }
 
-fn icon_theme_name(value: &str) -> String {
+pub(crate) fn icon_theme_name(value: &str) -> String {
     let cleaned = value.trim().replace('\n', "").replace('\r', "");
     if cleaned.is_empty() {
         DEFAULT_ICON_THEME.to_string()

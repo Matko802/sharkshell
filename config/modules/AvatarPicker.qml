@@ -102,22 +102,6 @@ Scope {
     Daemon.clearAvatar()
   }
 
-  IpcHandler {
-    target: "avatar"
-    function toggle() {
-      root.toggle()
-    }
-    function open() {
-      root.open()
-    }
-    function close() {
-      root.forceClose()
-    }
-    function clear() {
-      root.clearAvatar()
-    }
-  }
-
   function isImage(name) {
     return /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(name)
   }

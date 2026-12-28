@@ -254,16 +254,6 @@ Scope {
     return out + esc(name.slice(last))
   }
 
-  IpcHandler {
-    target: "launcher"
-    function toggle() {
-      root.toggle()
-    }
-    function close() {
-      root.forceClose()
-    }
-  }
-
   onQueryChanged: {
     root.cancelHold()
     root.selIdx = 0

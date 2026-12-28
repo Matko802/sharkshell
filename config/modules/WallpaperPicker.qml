@@ -149,28 +149,6 @@ Scope {
       Daemon.setWallpaperPosition(x, y)
   }
 
-  IpcHandler {
-    target: "wallpaper"
-    function toggle() {
-      root.toggle()
-    }
-    function close() {
-      root.forceClose()
-    }
-    function openDesktop() {
-      if (root.opened)
-        root.switchTab(0)
-      else
-        root.openPickerWithTab(0)
-    }
-    function openLock() {
-      if (root.opened)
-        root.switchTab(1)
-      else
-        root.openPickerWithTab(1)
-    }
-  }
-
   FileView {
     id: waypaperIni
     path: ""
