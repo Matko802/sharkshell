@@ -896,6 +896,13 @@ impl ClockHub {
 
     pub fn reset_closed(&mut self) {
         self.state.reset_closed();
+        self.notif_images.clear();
+        self.notif_images.shrink_to_fit();
+        self.art_key = (String::new(), 0);
+        self.art_pixmap = None;
+        self.art_done = false;
+        self.art_pending = false;
+        self.art_generation = self.art_generation.wrapping_add(1);
     }
 
     pub fn reset_vis(&mut self) {
@@ -1932,8 +1939,9 @@ fn load_notif_image(
     } else {
         None
     };
-    if cache.len() >= 200 {
+    if cache.len() >= 64 {
         cache.clear();
+        cache.shrink_to_fit();
     }
     cache.insert(image.to_string(), pix.clone());
     pix

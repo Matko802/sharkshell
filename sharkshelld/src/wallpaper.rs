@@ -174,6 +174,8 @@ enum LoadedMedia {
         pixmap: Pixmap,
         overview_dark: Pixmap,
         overview_light: Pixmap,
+        cache_path: Option<PathBuf>,
+        source_path: String,
     },
     Animated {
         frames: Vec<Pixmap>,
@@ -185,8 +187,19 @@ enum LoadedMedia {
     },
 }
 
+struct StaticSource {
+    source: Option<Rc<Pixmap>>,
+    cache_path: Option<PathBuf>,
+    source_path: String,
+}
+
+struct StaticOverview {
+    dark: Rc<Pixmap>,
+    light: Rc<Pixmap>,
+}
+
 enum MediaKind {
-    Static(Rc<Pixmap>),
+    Static(StaticSource),
     Animated {
         frames: Vec<Rc<Pixmap>>,
         delays: Vec<Duration>,
@@ -200,6 +213,20 @@ enum MediaKind {
 
 struct Media {
     kind: MediaKind,
+    overview: Option<StaticOverview>,
+}
+
+impl Media {
+    fn still(pixmap: Rc<Pixmap>) -> Self {
+        Media {
+            kind: MediaKind::Static(StaticSource {
+                source: Some(pixmap),
+                cache_path: None,
+                source_path: String::new(),
+            }),
+            overview: None,
+        }
+    }
 }
 
 struct Fade {
@@ -490,15 +517,21 @@ impl App {
     }
 
     fn overview_media(&mut self) -> Option<Media> {
+        if let Some(overview) = self.media.as_ref().and_then(|media| media.overview.as_ref()) {
+            let pixmap = if self.dark_mode {
+                overview.dark.clone()
+            } else {
+                overview.light.clone()
+            };
+            return Some(Media::still(pixmap));
+        }
         let source = self.media.as_ref().and_then(current_source).cloned()?;
         let dark = self.dark_mode;
         if let Some(cache) = self.overview_blur.as_ref() {
             if Rc::ptr_eq(&cache.source, &source) {
                 let cached = if dark { cache.dark.clone() } else { cache.light.clone() };
                 if let Some(pixmap) = cached {
-                    return Some(Media {
-                        kind: MediaKind::Static(pixmap),
-                    });
+                    return Some(Media::still(pixmap));
                 }
             }
         }
@@ -508,9 +541,44 @@ impl App {
             dark: if dark { Some(pixmap.clone()) } else { None },
             light: if dark { None } else { Some(pixmap.clone()) },
         });
-        Some(Media {
-            kind: MediaKind::Static(pixmap),
-        })
+        Some(Media::still(pixmap))
+    }
+
+    fn ensure_static_source(&mut self) {
+        let Some(media) = self.media.as_mut() else {
+            return;
+        };
+        let MediaKind::Static(state) = &mut media.kind else {
+            return;
+        };
+        if state.source.is_some() {
+            return;
+        }
+        let loaded = state
+            .cache_path
+            .as_deref()
+            .and_then(read_cached_pixmap)
+            .or_else(|| reload_static_pixmap(&state.source_path));
+        if let Some(pixmap) = loaded {
+            state.source = Some(Rc::new(pixmap));
+        }
+    }
+
+    fn release_static_source(&mut self) {
+        if self.ui.overview || self.fade.is_some() {
+            return;
+        }
+        let Some(media) = self.media.as_mut() else {
+            return;
+        };
+        let MediaKind::Static(state) = &mut media.kind else {
+            return;
+        };
+        state.source = None;
+        gpu::trim();
+        unsafe {
+            libc::malloc_trim(0);
+        }
     }
 
     fn apply_daemon(&mut self, msg: &Value) {
@@ -700,14 +768,35 @@ impl App {
     }
 
     fn redraw_all(&mut self) {
+        let full = !self.ui.overview;
+        if full {
+            self.ensure_static_source();
+        }
+        let mut complete = true;
         for index in 0..self.surfaces.len() {
-            self.redraw_surface(index);
+            if !self.redraw_surface_inner(index) {
+                complete = false;
+            }
+        }
+        if full && complete {
+            self.release_static_source();
         }
     }
 
     fn redraw_surface(&mut self, index: usize) {
+        let full = !self.ui.overview;
+        if full {
+            self.ensure_static_source();
+        }
+        let complete = self.redraw_surface_inner(index);
+        if full && complete {
+            self.release_static_source();
+        }
+    }
+
+    fn redraw_surface_inner(&mut self, index: usize) -> bool {
         if index >= self.surfaces.len() {
-            return;
+            return true;
         }
         let overview = self.ui.overview;
         let overview_media = if overview {
@@ -722,10 +811,10 @@ impl App {
         };
         let swap = format != wl_shm::Format::Abgr8888;
         let Some(surface) = self.surfaces.get_mut(index) else {
-            return;
+            return true;
         };
         if !surface.configured || surface.width == 0 || surface.height == 0 {
-            return;
+            return true;
         }
         let scale = surface.render_scale();
         let full_w = ((surface.width.max(1) as f32) * scale).round().max(1.0) as u32;
@@ -749,7 +838,7 @@ impl App {
                 format,
             ) else {
                 surface.pending = true;
-                return;
+                return false;
             };
             (overview_w, overview_h, index_buf)
         } else {
@@ -758,7 +847,7 @@ impl App {
                 .acquire_with(&mut surface.pool, full_w, full_h, format)
             else {
                 surface.pending = true;
-                return;
+                return false;
             };
             (full_w, full_h, index_buf)
         };
@@ -779,7 +868,7 @@ impl App {
             match overview_buffers.canvas(index_buf, overview_pool) {
                 Some(canvas) => {
                     let Some(mut target) = PixmapMut::from_bytes(canvas, px_w, px_h) else {
-                        return;
+                        return false;
                     };
                     render_into(&mut target, media, None, bg, pos_x, pos_y);
                     if swap {
@@ -829,7 +918,7 @@ impl App {
             match buffers.canvas(index_buf, pool) {
                 Some(canvas) => {
                     let Some(mut target) = PixmapMut::from_bytes(canvas, px_w, px_h) else {
-                        return;
+                        return false;
                     };
                     render_into(&mut target, media, fade, bg, pos_x, pos_y);
                     if swap {
@@ -845,7 +934,7 @@ impl App {
         };
         if !wrote {
             surface.pending = true;
-            return;
+            return false;
         }
         let wl = surface.layer.wl_surface();
         if let Some(viewport) = &surface.viewport {
@@ -862,10 +951,11 @@ impl App {
         };
         if !attached {
             surface.pending = true;
-            return;
+            return false;
         }
         surface.layer.commit();
         surface.pending = false;
+        true
     }
 
     fn handle_event(&mut self, event: AppEvent) {
@@ -895,15 +985,19 @@ impl App {
                         pixmap,
                         overview_dark,
                         overview_light,
+                        cache_path,
+                        source_path,
                     } => {
-                        let source = Rc::new(pixmap);
-                        self.overview_blur = Some(OverviewBlur {
-                            source: source.clone(),
-                            dark: Some(Rc::new(overview_dark)),
-                            light: Some(Rc::new(overview_light)),
-                        });
                         self.media = Some(Media {
-                            kind: MediaKind::Static(source),
+                            kind: MediaKind::Static(StaticSource {
+                                source: Some(Rc::new(pixmap)),
+                                cache_path,
+                                source_path,
+                            }),
+                            overview: Some(StaticOverview {
+                                dark: Rc::new(overview_dark),
+                                light: Rc::new(overview_light),
+                            }),
                         });
                     }
                     LoadedMedia::Animated { frames, delays } => {
@@ -920,6 +1014,7 @@ impl App {
                                 index: 0,
                                 next_at,
                             },
+                            overview: None,
                         });
                     }
                     LoadedMedia::Video { width, height } => {
@@ -927,6 +1022,7 @@ impl App {
                         let path = self.settings.path.clone();
                         self.media = Some(Media {
                             kind: MediaKind::Video { frame: None },
+                            overview: None,
                         });
                         self.start_video(media_generation, &path, decode_w, decode_h);
                         fade_start = None;
@@ -1122,7 +1218,7 @@ fn focused_from_windows(value: Option<&Value>) -> Option<i64> {
 
 fn current_source(media: &Media) -> Option<&Rc<Pixmap>> {
     match &media.kind {
-        MediaKind::Static(pixmap) => Some(pixmap),
+        MediaKind::Static(state) => state.source.as_ref(),
         MediaKind::Animated { frames, index, .. } => frames.get(*index),
         MediaKind::Video { frame, .. } => frame.as_ref(),
     }
@@ -1433,26 +1529,43 @@ fn load_media(path: &str) -> Result<LoadedMedia, String> {
     let cache_path = decoded_cache_path(file_path);
     if let Some(cache) = cache_path.as_ref() {
         if let Some(pixmap) = read_cached_pixmap(cache) {
-            return Ok(loaded_static(pixmap));
+            return Ok(loaded_static(
+                pixmap,
+                path.to_string(),
+                Some(cache.clone()),
+            ));
         }
     }
     let bytes = fs::read(file_path).map_err(|err| err.to_string())?;
     let image = crate::artwork::decode_rgba(&bytes, true).map_err(|err| err.to_string())?;
     let image = maybe_downscale(image);
     let pixmap = rgba_into_pixmap(image).ok_or_else(|| "invalid image".to_string())?;
-    if let Some(cache) = cache_path {
-        write_cached_pixmap(&cache, pixmap.width(), pixmap.height(), pixmap.data());
+    if let Some(cache) = cache_path.as_ref() {
+        write_cached_pixmap(cache, pixmap.width(), pixmap.height(), pixmap.data());
     }
-    Ok(loaded_static(pixmap))
+    Ok(loaded_static(pixmap, path.to_string(), cache_path))
 }
 
-fn loaded_static(pixmap: Pixmap) -> LoadedMedia {
+fn loaded_static(
+    pixmap: Pixmap,
+    source_path: String,
+    cache_path: Option<PathBuf>,
+) -> LoadedMedia {
     let overview_dark = blur_overview(&pixmap, true);
     let overview_light = blur_overview(&pixmap, false);
     LoadedMedia::Static {
         pixmap,
         overview_dark,
         overview_light,
+        cache_path,
+        source_path,
+    }
+}
+
+fn reload_static_pixmap(path: &str) -> Option<Pixmap> {
+    match load_media(path).ok()? {
+        LoadedMedia::Static { pixmap, .. } => Some(pixmap),
+        _ => None,
     }
 }
 
@@ -1563,7 +1676,11 @@ fn load_animation(path: &Path, ext: &str) -> Result<LoadedMedia, String> {
     }
     if pixmaps.len() == 1 {
         let pixmap = pixmaps.pop().unwrap();
-        return Ok(loaded_static(pixmap));
+        return Ok(loaded_static(
+            pixmap,
+            path.to_string_lossy().into_owned(),
+            None,
+        ));
     }
     Ok(LoadedMedia::Animated {
         frames: pixmaps,

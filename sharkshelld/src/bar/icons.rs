@@ -61,8 +61,9 @@ impl Fonts {
             advance: metrics.advance_width,
         });
         let mut cache = self.glyphs.borrow_mut();
-        if cache.len() > 4096 {
+        if cache.len() >= 2048 {
             cache.clear();
+            cache.shrink_to_fit();
         }
         cache.insert(key, glyph.clone());
         Some(glyph)
@@ -302,12 +303,15 @@ impl IconCache {
         if self.theme_name != theme {
             self.theme_name = theme;
             self.by_name.clear();
+            self.by_name.shrink_to_fit();
         }
     }
 
     pub fn clear(&mut self) {
         self.by_name.clear();
+        self.by_name.shrink_to_fit();
         self.by_path.clear();
+        self.by_path.shrink_to_fit();
     }
 
     pub fn themed_pixmap(&mut self, name: &str, px: u32) -> Option<Rc<Pixmap>> {
@@ -320,6 +324,10 @@ impl IconCache {
         }
         let rendered = self.resolve_themed(name, px).map(Rc::new);
         if rendered.is_some() {
+            if self.by_name.len() >= 512 {
+                self.by_name.clear();
+                self.by_name.shrink_to_fit();
+            }
             self.by_name.insert(key, rendered.clone());
         }
         rendered
@@ -332,6 +340,10 @@ impl IconCache {
         }
         let rendered = render_icon_file(path, px).map(Rc::new);
         if rendered.is_some() {
+            if self.by_path.len() >= 512 {
+                self.by_path.clear();
+                self.by_path.shrink_to_fit();
+            }
             self.by_path.insert(key, rendered.clone());
         }
         rendered

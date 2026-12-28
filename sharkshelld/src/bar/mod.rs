@@ -1128,6 +1128,10 @@ impl App {
         self.settings.state.search_focus = false;
         self.settings.state.hover = None;
         self.settings.state.end_tab_repeat();
+        self.settings.data.avatar_pixmap = None;
+        unsafe {
+            libc::malloc_trim(0);
+        }
     }
 
     fn close_settings_menu(&mut self, notify: bool) {
@@ -1569,6 +1573,9 @@ impl App {
         self.clock.reset_vis();
         self.clock.set_screen(None);
         self.update_vis_wanted();
+        unsafe {
+            libc::malloc_trim(0);
+        }
     }
 
     fn close_clock_menu(&mut self, notify: bool) {

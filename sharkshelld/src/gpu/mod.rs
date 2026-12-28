@@ -3,7 +3,6 @@ mod prepare;
 mod scene;
 mod vk;
 
-use std::cell::RefCell;
 use std::env;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -49,14 +48,12 @@ struct ThreadState {
     epoch: u64,
 }
 
-thread_local! {
-    static STATE: RefCell<ThreadState> = RefCell::new(ThreadState {
-        initialized: false,
-        active: None,
-        selected: Backend::Software,
-        epoch: 0,
-    });
-}
+static STATE: Mutex<ThreadState> = Mutex::new(ThreadState {
+    initialized: false,
+    active: None,
+    selected: Backend::Software,
+    epoch: 0,
+});
 
 static LOGGED: AtomicBool = AtomicBool::new(false);
 static EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -194,11 +191,9 @@ fn ensure_init(state: &mut ThreadState) {
 }
 
 pub fn active() -> bool {
-    STATE.with(|cell| {
-        let mut state = cell.borrow_mut();
-        ensure_init(&mut state);
-        state.active.is_some()
-    })
+    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    ensure_init(&mut state);
+    state.active.is_some()
 }
 
 pub fn new_scene() -> Option<Scene> {
@@ -214,24 +209,22 @@ pub fn render_scene(scene: &Scene, pixmap: &mut Pixmap) -> bool {
         pixmap.fill(SkColor::TRANSPARENT);
         return true;
     }
-    STATE.with(|cell| {
-        let mut state = cell.borrow_mut();
-        ensure_init(&mut state);
-        let result = match state.active.as_mut() {
-            Some(ActiveRenderer::Vulkan(renderer)) => renderer.render(scene, pixmap),
-            Some(ActiveRenderer::OpenGl(renderer)) => renderer.render(scene, pixmap),
-            None => return false,
-        };
-        match result {
-            Ok(()) => true,
-            Err(err) => {
-                if !LOGGED.swap(true, Ordering::Relaxed) {
-                    eprintln!("sharkshelld: renderer: draw failed: {}", err);
-                }
-                false
+    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    ensure_init(&mut state);
+    let result = match state.active.as_mut() {
+        Some(ActiveRenderer::Vulkan(renderer)) => renderer.render(scene, pixmap),
+        Some(ActiveRenderer::OpenGl(renderer)) => renderer.render(scene, pixmap),
+        None => return false,
+    };
+    match result {
+        Ok(()) => true,
+        Err(err) => {
+            if !LOGGED.swap(true, Ordering::Relaxed) {
+                eprintln!("sharkshelld: renderer: draw failed: {}", err);
             }
+            false
         }
-    })
+    }
 }
 
 pub fn draw_scene(scene: &Scene, pixmap: &mut Pixmap) {
@@ -240,10 +233,20 @@ pub fn draw_scene(scene: &Scene, pixmap: &mut Pixmap) {
     }
 }
 
+pub fn trim() {
+    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    if !state.initialized {
+        return;
+    }
+    match state.active.as_mut() {
+        Some(ActiveRenderer::Vulkan(renderer)) => renderer.trim(),
+        Some(ActiveRenderer::OpenGl(renderer)) => renderer.trim(),
+        None => {}
+    }
+}
+
 pub fn probe_backend() -> Backend {
-    STATE.with(|cell| {
-        let mut state = cell.borrow_mut();
-        ensure_init(&mut state);
-        state.selected
-    })
+    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    ensure_init(&mut state);
+    state.selected
 }

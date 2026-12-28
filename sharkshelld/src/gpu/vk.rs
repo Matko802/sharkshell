@@ -86,6 +86,8 @@ pub struct Renderer {
     prepared: PreparedScene,
 }
 
+unsafe impl Send for Renderer {}
+
 impl Context {
     fn find_memory_type(
         &self,
@@ -700,6 +702,10 @@ impl Renderer {
 
     pub fn device_name(&self) -> &str {
         &self.ctx.device_name
+    }
+
+    pub fn trim(&mut self) {
+        self.prepared.trim();
     }
 
     pub fn render(&mut self, scene: &Scene, pixmap: &mut Pixmap) -> Result<(), String> {

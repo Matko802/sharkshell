@@ -61,6 +61,17 @@ impl Default for PreparedScene {
 }
 
 impl PreparedScene {
+    pub fn trim(&mut self) {
+        self.vertices = Vec::new();
+        self.atlas_w = 1;
+        self.atlas_h = 1;
+        self.atlas_data = Vec::new();
+        self.entries = Vec::new();
+        self.command_entries = Vec::new();
+        self.placements = Vec::new();
+        self.order = Vec::new();
+    }
+
     pub fn prepare(
         &mut self,
         scene: &Scene,
@@ -373,11 +384,10 @@ impl PreparedScene {
             self.placements.clear();
             return Ok(());
         }
-        let mut max_w = 256u32;
+        let mut width = 256u32;
         for entry in &self.entries {
-            max_w = max_w.max(entry.w.saturating_add(2));
+            width = width.max(entry.w.saturating_add(2));
         }
-        let width = next_pow2(max_w);
         if width > max_tex {
             return Err(format!("atlas width {} exceeds {}", width, max_tex));
         }
@@ -412,8 +422,7 @@ impl PreparedScene {
             x += entry.w + 2;
             row_h = row_h.max(entry.h);
         }
-        let used_h = y.saturating_add(row_h).saturating_add(2);
-        let height = next_pow2(used_h);
+        let height = y.saturating_add(row_h).saturating_add(2);
         if height > max_tex {
             return Err(format!("atlas height {} exceeds {}", height, max_tex));
         }
@@ -422,6 +431,9 @@ impl PreparedScene {
             return Err("atlas too large".to_string());
         }
         let atlas_len = atlas_pixels as usize * 4;
+        if self.atlas_data.capacity() > atlas_len.saturating_mul(2).saturating_add(65_536) {
+            self.atlas_data = Vec::new();
+        }
         self.atlas_data.clear();
         self.atlas_data.resize(atlas_len, 0);
         for idx in 0..self.entries.len() {
@@ -464,20 +476,6 @@ struct Entry {
     w: u32,
     h: u32,
     kind: EntryKind,
-}
-
-fn next_pow2(mut value: u32) -> u32 {
-    if value <= 1 {
-        return 1;
-    }
-    value -= 1;
-    let mut result = 1u32;
-    let mut v = value;
-    while v > 0 {
-        result = result.saturating_mul(2);
-        v >>= 1;
-    }
-    result.max(1)
 }
 
 fn set_rgba(atlas: &mut [u8], aw: u32, x: u32, y: u32, px: &[u8]) {

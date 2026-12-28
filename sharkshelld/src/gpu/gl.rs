@@ -169,6 +169,7 @@ impl Renderer {
             );
             gl.color_mask(true, true, true, true);
         }
+        let _ = egl.make_current(display, None, None, None);
         Ok(Renderer {
             egl,
             display,
@@ -194,7 +195,25 @@ impl Renderer {
         &self.device_name
     }
 
+    pub fn trim(&mut self) {
+        self.prepared.trim();
+    }
+
     pub fn render(&mut self, scene: &Scene, pixmap: &mut Pixmap) -> Result<(), String> {
+        self.egl
+            .make_current(
+                self.display,
+                Some(self.surface),
+                Some(self.surface),
+                Some(self.context),
+            )
+            .map_err(|err| format!("egl make current: {}", err))?;
+        let result = self.render_current(scene, pixmap);
+        let _ = self.egl.make_current(self.display, None, None, None);
+        result
+    }
+
+    fn render_current(&mut self, scene: &Scene, pixmap: &mut Pixmap) -> Result<(), String> {
         let width = pixmap.width();
         let height = pixmap.height();
         if width == 0 || height == 0 {
@@ -316,6 +335,12 @@ impl Renderer {
 impl Drop for Renderer {
     fn drop(&mut self) {
         unsafe {
+            let _ = self.egl.make_current(
+                self.display,
+                Some(self.surface),
+                Some(self.surface),
+                Some(self.context),
+            );
             if let Some(target) = self.target.take() {
                 self.gl.delete_texture(target);
             }
@@ -331,6 +356,8 @@ impl Drop for Renderer {
         }
     }
 }
+
+unsafe impl Send for Renderer {}
 
 unsafe fn compile_shader(gl: &glow::Context, kind: u32, source: &str) -> Result<glow::Shader, String> {
     let shader = unsafe { gl.create_shader(kind).map_err(|err| format!("shader: {}", err))? };
