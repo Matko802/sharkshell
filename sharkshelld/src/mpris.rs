@@ -110,8 +110,9 @@ fn variant_string(value: Option<&Value>) -> String {
 
 fn variant_i64(value: Option<&Value>) -> Option<i64> {
     let entry = value?;
-    let data = entry.get("data")?;
+    let data = entry.get("data").unwrap_or(entry);
     data.as_i64()
+        .or_else(|| data.as_u64().and_then(|v| i64::try_from(v).ok()))
         .or_else(|| data.as_f64().map(|v| v as i64))
         .or_else(|| data.as_str().and_then(|s| s.parse().ok()))
 }

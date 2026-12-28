@@ -35,9 +35,9 @@ use smithay_client_toolkit::shell::wlr_layer::{
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shm::slot::SlotPool;
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
-use tiny_skia::{BlendMode, Color as SkColor, FilterQuality, IntSize, Pixmap, PixmapPaint, Transform};
+use tiny_skia::{BlendMode, Color as SkColor, FilterQuality, IntSize, Pixmap, PixmapMut, PixmapPaint, Transform};
 use wayland_client::globals::registry_queue_init;
-use wayland_client::protocol::{wl_output, wl_surface};
+use wayland_client::protocol::{wl_output, wl_shm, wl_surface};
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::{self, WpFractionalScaleV1};
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
@@ -634,6 +634,12 @@ impl App {
     }
 
     fn redraw_surface(&mut self, index: usize) {
+        let format = if self.shm.formats().contains(&wl_shm::Format::Abgr8888) {
+            wl_shm::Format::Abgr8888
+        } else {
+            wl_shm::Format::Argb8888
+        };
+        let swap = format != wl_shm::Format::Abgr8888;
         let Some(surface) = self.surfaces.get_mut(index) else {
             return;
         };
@@ -643,29 +649,61 @@ impl App {
         let scale = surface.render_scale();
         let px_w = ((surface.width.max(1) as f32) * scale).round().max(1.0) as u32;
         let px_h = ((surface.height.max(1) as f32) * scale).round().max(1.0) as u32;
-        let Some(index_buf) = surface.buffers.acquire(&mut surface.pool, px_w, px_h) else {
+        let Some(index_buf) = surface
+            .buffers
+            .acquire_with(&mut surface.pool, px_w, px_h, format)
+        else {
             surface.pending = true;
             return;
         };
-        let pixmap = render_pixmap(
-            self.media.as_ref(),
-            self.fade.as_ref(),
-            self.bg,
-            self.settings.pos_x,
-            self.settings.pos_y,
-            surface,
-        );
-        let src = pixmap.data();
-        let wrote = {
+        let wrote = if gpu::active() {
+            let pixmap = render_pixmap(
+                self.media.as_ref(),
+                self.fade.as_ref(),
+                self.bg,
+                self.settings.pos_x,
+                self.settings.pos_y,
+                surface,
+            );
+            let src = pixmap.data();
             let WallpaperSurface { buffers, pool, .. } = surface;
             match buffers.canvas(index_buf, pool) {
                 Some(canvas) => {
-                    for (dst, px) in canvas.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                        dst[0] = px[2];
-                        dst[1] = px[1];
-                        dst[2] = px[0];
-                        dst[3] = px[3];
+                    if swap {
+                        for (dst, px) in canvas.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                            dst[0] = px[2];
+                            dst[1] = px[1];
+                            dst[2] = px[0];
+                            dst[3] = px[3];
+                        }
+                    } else {
+                        let len = src.len().min(canvas.len());
+                        canvas[..len].copy_from_slice(&src[..len]);
                     }
+                    release_canvas(canvas);
+                    true
+                }
+                None => false,
+            }
+        } else {
+            let media = self.media.as_ref();
+            let fade = self.fade.as_ref();
+            let bg = self.bg;
+            let pos_x = self.settings.pos_x;
+            let pos_y = self.settings.pos_y;
+            let WallpaperSurface { buffers, pool, .. } = surface;
+            match buffers.canvas(index_buf, pool) {
+                Some(canvas) => {
+                    let Some(mut target) = PixmapMut::from_bytes(canvas, px_w, px_h) else {
+                        return;
+                    };
+                    render_into(&mut target, media, fade, bg, pos_x, pos_y);
+                    if swap {
+                        for px in target.data_mut().chunks_exact_mut(4) {
+                            px.swap(0, 2);
+                        }
+                    }
+                    release_canvas(target.data_mut());
                     true
                 }
                 None => false,
@@ -945,7 +983,7 @@ fn fade_alpha(fade: &Fade) -> Option<f32> {
 }
 
 fn draw_media(
-    pixmap: &mut Pixmap,
+    pixmap: &mut PixmapMut,
     media: &Media,
     pos_x: f32,
     pos_y: f32,
@@ -973,9 +1011,49 @@ fn draw_media(
         blend_mode: BlendMode::SourceOver,
     };
     let transform = Transform::from_row(cover, 0.0, 0.0, cover, dx, dy);
-    pixmap
-        .as_mut()
-        .draw_pixmap(0, 0, source.as_ref(), &paint, transform, None);
+    pixmap.draw_pixmap(0, 0, source.as_ref(), &paint, transform, None);
+}
+
+fn render_into(
+    pixmap: &mut PixmapMut,
+    media: Option<&Media>,
+    fade: Option<&Fade>,
+    bg: BgColor,
+    pos_x: f32,
+    pos_y: f32,
+) {
+    pixmap.fill(bg.skia());
+    if let Some(fade) = fade {
+        draw_media(pixmap, &fade.outgoing, fade.old_pos_x, fade.old_pos_y, 1.0);
+        if let Some(alpha) = fade_alpha(fade) {
+            if let Some(media) = media {
+                if current_source(media).is_some() {
+                    draw_media(pixmap, media, pos_x, pos_y, alpha);
+                }
+            }
+        }
+        return;
+    }
+    if let Some(media) = media {
+        draw_media(pixmap, media, pos_x, pos_y, 1.0);
+    }
+}
+
+fn release_canvas(canvas: &mut [u8]) {
+    if canvas.is_empty() {
+        return;
+    }
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+    if page == 0 {
+        return;
+    }
+    let start = canvas.as_mut_ptr() as usize & !(page - 1);
+    let end = (canvas.as_mut_ptr() as usize + canvas.len() + page - 1) & !(page - 1);
+    if end > start {
+        unsafe {
+            libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_DONTNEED);
+        }
+    }
 }
 
 fn push_media_scene(
@@ -1058,21 +1136,7 @@ fn render_pixmap(
         gpu::draw_scene(&scene, &mut pixmap);
         return pixmap;
     }
-    pixmap.fill(bg.skia());
-    if let Some(fade) = fade {
-        draw_media(&mut pixmap, &fade.outgoing, fade.old_pos_x, fade.old_pos_y, 1.0);
-        if let Some(alpha) = fade_alpha(fade) {
-            if let Some(media) = media {
-                if current_source(media).is_some() {
-                    draw_media(&mut pixmap, media, pos_x, pos_y, alpha);
-                }
-            }
-        }
-        return pixmap;
-    }
-    if let Some(media) = media {
-        draw_media(&mut pixmap, media, pos_x, pos_y, 1.0);
-    }
+    render_into(&mut pixmap.as_mut(), media, fade, bg, pos_x, pos_y);
     pixmap
 }
 
@@ -1146,10 +1210,7 @@ fn load_media(path: &str) -> Result<LoadedMedia, String> {
     let image = maybe_downscale(image);
     let pixmap = rgba_into_pixmap(image).ok_or_else(|| "invalid image".to_string())?;
     if let Some(cache) = cache_path {
-        let width = pixmap.width();
-        let height = pixmap.height();
-        let data = pixmap.data().to_vec();
-        thread::spawn(move || write_cached_pixmap(&cache, width, height, &data));
+        write_cached_pixmap(&cache, pixmap.width(), pixmap.height(), pixmap.data());
     }
     Ok(LoadedMedia::Static(pixmap))
 }
@@ -1179,20 +1240,24 @@ fn decoded_cache_path(file_path: &Path) -> Option<PathBuf> {
 }
 
 fn read_cached_pixmap(path: &Path) -> Option<Pixmap> {
-    let data = fs::read(path).ok()?;
-    if data.len() < 16 || &data[..8] != CACHE_MAGIC {
+    let mut file = File::open(path).ok()?;
+    let mut header = [0u8; 16];
+    file.read_exact(&mut header).ok()?;
+    if &header[..8] != CACHE_MAGIC {
         return None;
     }
-    let width = u32::from_le_bytes(data[8..12].try_into().ok()?);
-    let height = u32::from_le_bytes(data[12..16].try_into().ok()?);
+    let width = u32::from_le_bytes(header[8..12].try_into().ok()?);
+    let height = u32::from_le_bytes(header[12..16].try_into().ok()?);
     if width == 0 || height == 0 {
         return None;
     }
     let pixels_len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
-    if data.len() != pixels_len.checked_add(16)? {
+    let expected = pixels_len.checked_add(16)?;
+    if file.metadata().ok()?.len() as usize != expected {
         return None;
     }
-    let raw = data[16..].to_vec();
+    let mut raw = vec![0u8; pixels_len];
+    file.read_exact(&mut raw).ok()?;
     let size = IntSize::from_wh(width, height)?;
     Pixmap::from_vec(raw, size)
 }

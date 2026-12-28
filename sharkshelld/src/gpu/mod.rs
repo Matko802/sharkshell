@@ -73,7 +73,7 @@ fn init_state(state: &mut ThreadState) {
         Some(Backend::Vulkan) => vec![Backend::Vulkan, Backend::OpenGL, Backend::Software],
         Some(Backend::OpenGL) => vec![Backend::OpenGL, Backend::Software],
         Some(Backend::Software) => vec![Backend::Software],
-        None => vec![Backend::Vulkan, Backend::OpenGL, Backend::Software],
+        None => vec![Backend::Software],
     };
     let allow_software = matches!(forced, Some(Backend::Vulkan) | Some(Backend::OpenGL));
     let mut errors = Vec::new();

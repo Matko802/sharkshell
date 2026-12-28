@@ -507,6 +507,16 @@ impl SurfaceBuffers {
     }
 
     pub(crate) fn acquire(&mut self, pool: &mut SlotPool, width: u32, height: u32) -> Option<usize> {
+        self.acquire_with(pool, width, height, wl_shm::Format::Argb8888)
+    }
+
+    pub(crate) fn acquire_with(
+        &mut self,
+        pool: &mut SlotPool,
+        width: u32,
+        height: u32,
+        format: wl_shm::Format,
+    ) -> Option<usize> {
         if width == 0 || height == 0 {
             return None;
         }
@@ -528,7 +538,7 @@ impl SurfaceBuffers {
                     width as i32,
                     height as i32,
                     stride,
-                    wl_shm::Format::Argb8888,
+                    format,
                 ) {
                     Ok((buffer, _)) => self.slots[idx] = Some(buffer),
                     Err(_) => {

@@ -6,6 +6,7 @@ let
     cp ${./sharkshelld/Cargo.toml} $out/Cargo.toml
     cp ${./sharkshelld/Cargo.lock} $out/Cargo.lock
     cp ${./sharkshelld/build.rs} $out/build.rs
+    cp -r ${./sharkshelld/vendor} $out/vendor
     cp ${./sharkshelld/src/gpu/shader.wgsl} $out/src/gpu/shader.wgsl
     printf 'fn main() {}\n' > $out/src/main.rs
     printf 'fn main() {}\n' > $out/src/ctl.rs
@@ -17,6 +18,7 @@ let
     cp ${./sharkshelld/Cargo.toml} $out/Cargo.toml
     cp ${./sharkshelld/Cargo.lock} $out/Cargo.lock
     cp ${./sharkshelld/build.rs} $out/build.rs
+    cp -r ${./sharkshelld/vendor} $out/vendor
     cp -r ${./sharkshelld/src} $out/src
     cp ${./config/fonts/material-icons.ttf} $out/fonts/material-icons.ttf
     cp ${./config/fonts/material-icons-outlined.otf} $out/fonts/material-icons-outlined.otf
