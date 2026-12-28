@@ -30,7 +30,7 @@ let
     src = depsSrc;
     cargoLock.lockFile = ./sharkshelld/Cargo.lock;
     nativeBuildInputs = [ pkgs.cmake pkgs.nasm pkgs.pkg-config ];
-    buildInputs = [ pkgs.libxkbcommon ];
+    buildInputs = [ pkgs.libxkbcommon pkgs.pipewire ];
     doCheck = false;
     dontFixup = true;
     installPhase = ''
@@ -46,7 +46,7 @@ pkgs.rustPlatform.buildRustPackage {
   src = appSrc;
   cargoLock.lockFile = ./sharkshelld/Cargo.lock;
   nativeBuildInputs = [ pkgs.cmake pkgs.nasm pkgs.pkg-config ];
-  buildInputs = [ pkgs.libxkbcommon ];
+  buildInputs = [ pkgs.libxkbcommon pkgs.pipewire ];
   preBuild = ''
     rm -rf target
     cp -r ${deps} target

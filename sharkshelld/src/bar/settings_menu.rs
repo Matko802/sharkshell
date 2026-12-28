@@ -1101,32 +1101,7 @@ pub fn collect_audio() -> AudioData {
 }
 
 pub fn collect_perf() -> PerfData {
-    let mode = Command::new("powerprofilesctl")
-        .arg("get")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| {
-            let doc = settings::load();
-            settings::get_str(&doc, "power", "profile")
-                .unwrap_or("balanced")
-                .to_string()
-        });
-    let list = Command::new("powerprofilesctl")
-        .arg("list")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-        .unwrap_or_default();
-    let has_performance = list.contains("performance:");
-    let degraded = list
-        .lines()
-        .find(|line| line.trim_start().starts_with("Degraded:"))
-        .map(|line| line.to_lowercase().contains("yes"))
-        .unwrap_or(false);
+    let (mode, has_performance, degraded) = crate::perf::collect_profile();
     PerfData {
         mode,
         has_performance,

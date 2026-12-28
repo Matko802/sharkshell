@@ -1833,13 +1833,8 @@ impl App {
         let generation = self.next_perf_gen();
         let tx = self.event_tx.clone();
         thread::spawn(move || {
-            let _ = Command::new("powerprofilesctl")
-                .arg("set")
-                .arg(mode)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            let (_, has_performance, _) = crate::perf::collect_profile();
+            crate::perf::apply_mode(&mode, has_performance);
             let data = settings_menu::collect_perf();
             let _ = tx.send(AppEvent::SettingsPerf(data, generation));
         });

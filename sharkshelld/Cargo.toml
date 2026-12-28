@@ -59,6 +59,7 @@ zbus = { version = "6.8.0", default-features = false, features = [ "default-rt",
 
 [build-dependencies]
 naga = { version = "25.0.1", features = [ "wgsl-in", "spv-out", "glsl-out" ] }
+pkg-config = "0.3"
 
 [profile.release]
 opt-level = "s"

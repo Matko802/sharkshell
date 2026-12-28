@@ -1,4 +1,4 @@
-use std::process::{Command, Stdio};
+use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -31,37 +31,42 @@ fn lock_state() -> MutexGuard<'static, PerfState> {
     state().lock().unwrap_or_else(|error| error.into_inner())
 }
 
-fn collect() -> (String, bool, bool) {
-    let mode = Command::new("powerprofilesctl")
-        .arg("get")
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| {
-            let doc = settings::load();
-            settings::get_str(&doc, "power", "profile")
-                .unwrap_or("balanced")
-                .to_string()
+pub(crate) fn collect_profile() -> (String, bool, bool) {
+    let fallback_mode = || {
+        let doc = settings::load();
+        settings::get_str(&doc, "power", "profile")
+            .unwrap_or("balanced")
+            .to_string()
+    };
+    let result = zbus::block_on(async {
+        let connection = zbus::Connection::system().await.ok()?;
+        let proxy = zbus::proxy::Builder::<zbus::Proxy>::new(&connection)
+            .destination("org.freedesktop.UPower.PowerProfiles")
+            .path("/org/freedesktop/UPower/PowerProfiles")
+            .interface("org.freedesktop.UPower.PowerProfiles")
+            .build()
+            .await
+            .ok()?;
+        let mode: String = proxy.get_property("ActiveProfile").await.ok()?;
+        let degraded: String = proxy
+            .get_property("PerformanceDegraded")
+            .await
+            .unwrap_or_default();
+        let profiles: zbus::zvariant::OwnedVariant =
+            proxy.get_property("Profiles").await.ok()?;
+        let profiles: Vec<HashMap<String, String>> = profiles.try_into().ok()?;
+        let has_performance = profiles.iter().any(|profile| {
+            profile
+                .get("Profile")
+                .map(|name| name == "performance")
+                .unwrap_or(false)
         });
-    let list = Command::new("powerprofilesctl")
-        .arg("list")
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).to_string())
-        .unwrap_or_default();
-    let has_performance = list.contains("performance:");
-    let degraded = list
-        .lines()
-        .find(|line| line.trim_start().starts_with("Degraded:"))
-        .map(|line| line.to_lowercase().contains("yes"))
-        .unwrap_or(false);
-    (mode, has_performance, degraded)
+        Some((mode, has_performance, !degraded.is_empty()))
+    });
+    result.unwrap_or_else(|| (fallback_mode(), false, false))
 }
 
-fn apply_mode(mode: &str, has_performance: bool) -> String {
+pub(crate) fn apply_mode(mode: &str, has_performance: bool) -> String {
     let mut next = mode.trim().to_lowercase();
     if next == "powersaver" || next == "power_saver" {
         next = "power-saver".to_string();
@@ -72,13 +77,18 @@ fn apply_mode(mode: &str, has_performance: bool) -> String {
     if next == "performance" && !has_performance {
         next = "balanced".to_string();
     }
-    let _ = Command::new("powerprofilesctl")
-        .arg("set")
-        .arg(&next)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let target = next.clone();
+    let _ = zbus::block_on(async move {
+        let connection = zbus::Connection::system().await.ok()?;
+        let proxy = zbus::proxy::Builder::<zbus::Proxy>::new(&connection)
+            .destination("org.freedesktop.UPower.PowerProfiles")
+            .path("/org/freedesktop/UPower/PowerProfiles")
+            .interface("org.freedesktop.UPower.PowerProfiles")
+            .build()
+            .await
+            .ok()?;
+        proxy.set_property("ActiveProfile", target).await.ok()
+    });
     settings::set_str("power", "profile", &next);
     next
 }
@@ -103,7 +113,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
         return false;
     }
     let mut state = lock_state();
-    let (mode, has_performance, degraded) = collect();
+    let (mode, has_performance, degraded) = collect_profile();
     state.mode = mode;
     state.has_performance = has_performance;
     state.degraded = degraded;
@@ -142,7 +152,7 @@ pub fn run(ctx: Ctx) {
     loop {
         {
             let mut state = lock_state();
-            let (mode, has_performance, degraded) = collect();
+            let (mode, has_performance, degraded) = collect_profile();
             state.mode = mode;
             state.has_performance = has_performance;
             state.degraded = degraded;
@@ -151,3 +161,4 @@ pub fn run(ctx: Ctx) {
         thread::sleep(Duration::from_millis(1000));
     }
 }
+

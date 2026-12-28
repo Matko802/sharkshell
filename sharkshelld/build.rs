@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use naga::back::{glsl, spv};
 
 fn main() {
+    pkg_config::probe_library("libpipewire-0.3").expect("libpipewire-0.3 not found");
     println!("cargo:rerun-if-changed=src/gpu/shader.wgsl");
     let source = include_str!("src/gpu/shader.wgsl");
     let module = naga::front::wgsl::parse_str(source).expect("invalid WGSL");

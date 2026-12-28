@@ -1062,6 +1062,7 @@ dependencies = [
  "libc",
  "material-colors",
  "naga",
+ "pkg-config",
  "resvg",
  "serde_json",
  "sha2",
