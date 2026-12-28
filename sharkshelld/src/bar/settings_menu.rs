@@ -847,13 +847,32 @@ fn rgba_to_pixmap(image: image::RgbaImage) -> Option<Pixmap> {
     Pixmap::from_vec(raw, size)
 }
 
-pub(crate) fn decode_pixmap_file(path: &Path) -> Option<Pixmap> {
+fn load_pixmap_image(path: &Path) -> Option<image::RgbaImage> {
     let bytes = fs::read(path).ok()?;
-    let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    image::load_from_memory(&bytes).ok().map(|image| image.to_rgba8())
+}
+
+pub(crate) fn decode_pixmap_file(path: &Path) -> Option<Pixmap> {
+    let image = load_pixmap_image(path)?;
     let (w, h) = image.dimensions();
     let max_dim = w.max(h);
     let image = if max_dim > 128 {
         let k = 128.0 / max_dim as f32;
+        let tw = ((w as f32 * k).round() as u32).max(1);
+        let th = ((h as f32 * k).round() as u32).max(1);
+        image::imageops::resize(&image, tw, th, image::imageops::FilterType::Lanczos3)
+    } else {
+        image
+    };
+    rgba_to_pixmap(image)
+}
+
+pub(crate) fn decode_pixmap_file_cover(path: &Path, target_px: u32) -> Option<Pixmap> {
+    let image = load_pixmap_image(path)?;
+    let (w, h) = image.dimensions();
+    let min_dim = w.min(h).max(1);
+    let image = if target_px > 0 && min_dim > target_px {
+        let k = target_px as f32 / min_dim as f32;
         let tw = ((w as f32 * k).round() as u32).max(1);
         let th = ((h as f32 * k).round() as u32).max(1);
         image::imageops::resize(&image, tw, th, image::imageops::FilterType::Lanczos3)
@@ -3107,24 +3126,6 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
             }
         }
     }
-    let mut idx = 0;
-    while idx < wrapped.len() {
-        let remove = match &wrapped[idx] {
-            PageItem::Gap(h) => {
-                *h <= 4.0
-                    && idx > 0
-                    && idx + 1 < wrapped.len()
-                    && wrapped[idx - 1].is_card()
-                    && wrapped[idx + 1].is_card()
-            }
-            _ => false,
-        };
-        if remove {
-            wrapped.remove(idx);
-        } else {
-            idx += 1;
-        }
-    }
     let mut selectable = 0usize;
     for item in &mut wrapped {
         if item.is_selectable() {
@@ -3160,66 +3161,6 @@ fn composite_over(base: Color, top: Color) -> Color {
         channel(base.b, top.b),
         (out_a * 255.0).round().clamp(0.0, 255.0) as u8,
     )
-}
-
-#[derive(Clone, Copy)]
-struct CardSpan {
-    top: bool,
-    bottom: bool,
-    group_h: f32,
-}
-
-fn card_spans(items: &[PageItem], scale: f32) -> Vec<Option<CardSpan>> {
-    let mut spans = vec![None; items.len()];
-    let mut i = 0;
-    while i < items.len() {
-        if items[i].is_card() {
-            let start = i;
-            let mut group_h = 0.0;
-            while i < items.len() && items[i].is_card() {
-                group_h += items[i].height(scale);
-                i += 1;
-            }
-            for j in start..i {
-                spans[j] = Some(CardSpan {
-                    top: j == start,
-                    bottom: j + 1 == i,
-                    group_h,
-                });
-            }
-        } else {
-            i += 1;
-        }
-    }
-    spans
-}
-
-fn fill_card_row(
-    painter: &mut Painter<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    radius: f32,
-    top: bool,
-    bottom: bool,
-    color: Color,
-) {
-    if top && bottom {
-        painter.fill_rrect(x, y, w, h, radius, color);
-        return;
-    }
-    if !top && !bottom {
-        painter.fill_rect(x, y, w, h, color);
-        return;
-    }
-    let r = radius.min(h / 2.0).min(w / 2.0);
-    painter.fill_rrect(x, y, w, h, radius, color);
-    if top {
-        painter.fill_rect(x, y + h - r, w, r, color);
-    } else {
-        painter.fill_rect(x, y, w, r, color);
-    }
 }
 
 fn draw_text_right_elided(
@@ -3422,31 +3363,14 @@ fn draw_content_painted(
     let x0 = 20.0;
     let w0 = (width - 40.0).max(10.0);
     let border_w = 1.0 / scale.max(1.0);
-    let card_spans = card_spans(items, scale);
+    let card_radius = theme.shape_medium();
     let hover_bg = composite_over(theme.surface_container, blend(theme.on_surface, 0.08));
     let mut y = 0.0 - scroll;
-    for (idx, item) in items.iter().enumerate() {
+    for item in items {
         let h = item.height(scale);
         let visible = y + h > 0.0 && y < height;
-        let span = card_spans[idx];
-        let top = span.map(|s| s.top).unwrap_or(true);
-        let bottom = span.map(|s| s.bottom).unwrap_or(true);
-        let row_radius = if top || bottom {
-            theme.shape_large()
-        } else {
-            0.0
-        };
-        if let Some(s) = span {
-            if s.top && y + s.group_h > 0.0 && y < height {
-                painter.fill_rrect(
-                    x0,
-                    y,
-                    w0,
-                    s.group_h,
-                    theme.shape_large(),
-                    theme.surface_container,
-                );
-            }
+        if visible && item.is_card() {
+            painter.fill_rrect(x0, y, w0, h, card_radius, theme.surface_container);
         }
         match item {
             PageItem::Gap(_) => {}
@@ -3790,15 +3714,12 @@ fn draw_content_painted(
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
                     if raw_bg.a > 0 {
-                        fill_card_row(
-                            painter,
+                        painter.fill_rrect(
                             x0,
                             y,
                             w0,
                             h,
-                            theme.shape_large(),
-                            top,
-                            bottom,
+                            card_radius,
                             composite_over(theme.surface_container, raw_bg),
                         );
                     }
@@ -3843,7 +3764,7 @@ fn draw_content_painted(
                         y,
                         w0,
                         h,
-                        row_radius,
+                        card_radius,
                         theme.on_surface,
                         &SettingsHit::Row(action.clone()),
                         now,
@@ -3883,15 +3804,12 @@ fn draw_content_painted(
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
                     if raw_bg.a > 0 {
-                        fill_card_row(
-                            painter,
+                        painter.fill_rrect(
                             x0,
                             y,
                             w0,
                             h,
-                            theme.shape_large(),
-                            top,
-                            bottom,
+                            card_radius,
                             composite_over(theme.surface_container, raw_bg),
                         );
                     }
@@ -3941,7 +3859,7 @@ fn draw_content_painted(
                         y,
                         w0,
                         h,
-                        row_radius,
+                        card_radius,
                         theme.on_surface,
                         &SettingsHit::Row(action.clone()),
                         now,
@@ -3982,15 +3900,12 @@ fn draw_content_painted(
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
                     if raw_bg.a > 0 {
-                        fill_card_row(
-                            painter,
+                        painter.fill_rrect(
                             x0,
                             y,
                             w0,
                             h,
-                            theme.shape_large(),
-                            top,
-                            bottom,
+                            card_radius,
                             composite_over(theme.surface_container, raw_bg),
                         );
                     }
@@ -4121,7 +4036,7 @@ fn draw_content_painted(
                         y,
                         w0,
                         h,
-                        row_radius,
+                        card_radius,
                         theme.on_surface,
                         &SettingsHit::Row(action.clone()),
                         now,
@@ -4162,15 +4077,12 @@ fn draw_content_painted(
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
                     if raw_bg.a > 0 {
-                        fill_card_row(
-                            painter,
+                        painter.fill_rrect(
                             x0,
                             y,
                             w0,
                             h,
-                            theme.shape_large(),
-                            top,
-                            bottom,
+                            card_radius,
                             composite_over(theme.surface_container, raw_bg),
                         );
                     }
@@ -4249,7 +4161,7 @@ fn draw_content_painted(
                         y,
                         w0,
                         h,
-                        row_radius,
+                        card_radius,
                         theme.on_surface,
                         &SettingsHit::Row(action.clone()),
                         now,
@@ -4295,17 +4207,7 @@ fn draw_content_painted(
                     );
                     let bg = composite_over(theme.surface_container, raw_bg);
                     if raw_bg.a > 0 {
-                        fill_card_row(
-                            painter,
-                            x0,
-                            y,
-                            w0,
-                            h,
-                            theme.shape_large(),
-                            top,
-                            bottom,
-                            bg,
-                        );
+                        painter.fill_rrect(x0, y, w0, h, card_radius, bg);
                     }
                     let fg = if *dimmed {
                         blend(theme.on_surface, 0.45)
@@ -4385,7 +4287,7 @@ fn draw_content_painted(
                             y,
                             w0,
                             h,
-                            row_radius,
+                            card_radius,
                             theme.on_surface,
                             &SettingsHit::Row(action.clone()),
                             now,

@@ -9,7 +9,7 @@ use tiny_skia::Pixmap;
 use crate::bar::draw::Painter;
 use crate::bar::icons::{Fonts, IconCache};
 use crate::bar::model::{Color, DaemonState, NotificationItem, Theme, VisMode};
-use crate::bar::settings_menu::{decode_pixmap_file, send_daemon};
+use crate::bar::settings_menu::{decode_pixmap_file, decode_pixmap_file_cover, send_daemon};
 use crate::cover;
 
 pub const CARD_WIDTH: f32 = 700.0;
@@ -841,6 +841,7 @@ pub struct ClockHub {
     notif_images: HashMap<String, Option<Rc<Pixmap>>>,
     art_raw: String,
     art_tried: String,
+    art_px: u32,
     art_fallback: bool,
     art_pixmap: Option<Rc<Pixmap>>,
 }
@@ -863,6 +864,7 @@ impl ClockHub {
             notif_images: HashMap::new(),
             art_raw: String::new(),
             art_tried: String::new(),
+            art_px: 0,
             art_fallback: false,
             art_pixmap: None,
         }
@@ -976,7 +978,7 @@ impl ClockHub {
         changed
     }
 
-    fn ensure_media_art(&mut self, daemon: &DaemonState) {
+    fn ensure_media_art(&mut self, daemon: &DaemonState, target_px: u32) {
         let raw = daemon
             .media_current
             .as_ref()
@@ -985,8 +987,13 @@ impl ClockHub {
         if raw != self.art_raw {
             self.art_raw = raw;
             self.art_tried.clear();
+            self.art_px = target_px;
             self.art_fallback = false;
             self.art_pixmap = None;
+        }
+        if target_px != self.art_px {
+            self.art_px = target_px;
+            self.art_tried.clear();
         }
         if self.art_raw.is_empty() {
             return;
@@ -1000,7 +1007,7 @@ impl ClockHub {
         if candidate == self.art_tried {
             return;
         }
-        let loaded = load_art(&candidate);
+        let loaded = load_art(&candidate, self.art_px);
         if loaded.is_some() {
             self.art_tried = candidate;
             self.art_pixmap = loaded;
@@ -1008,7 +1015,7 @@ impl ClockHub {
         }
         if candidate != self.art_raw {
             self.art_fallback = true;
-            let raw_loaded = load_art(&self.art_raw);
+            let raw_loaded = load_art(&self.art_raw, self.art_px);
             self.art_tried = self.art_raw.clone();
             self.art_pixmap = raw_loaded;
         } else {
@@ -1709,9 +1716,9 @@ fn hi_res_art(raw: &str) -> String {
     url
 }
 
-fn load_art(url: &str) -> Option<Rc<Pixmap>> {
-    let path = cover::resolve_art(url)?;
-    decode_pixmap_file(&path).map(Rc::new)
+fn load_art(url: &str, target_px: u32) -> Option<Rc<Pixmap>> {
+    let path = cover::resolve_media_art(url)?;
+    decode_pixmap_file_cover(&path, target_px).map(Rc::new)
 }
 
 fn file_art(item: &NotificationItem) -> String {
@@ -3541,7 +3548,8 @@ pub fn draw_clock_menu(
     reuse: Option<Pixmap>,
 ) -> (Pixmap, ClockLayout) {
     if hub.state.tab == 2 {
-        hub.ensure_media_art(daemon);
+        let art_px = (((CARD_HEIGHT - CONTENT_Y - 16.0) * scale.max(0.01)).ceil() as u32).max(1);
+        hub.ensure_media_art(daemon, art_px);
     }
     let theme = &daemon.theme;
     let groups = build_notif_groups(daemon);

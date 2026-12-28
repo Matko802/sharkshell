@@ -309,6 +309,14 @@ pub(crate) fn resolve_art(url: &str) -> Option<PathBuf> {
     }
 }
 
+pub(crate) fn resolve_media_art(url: &str) -> Option<PathBuf> {
+    if url.starts_with("http://") || url.starts_with("https://") {
+        remote_art(url)
+    } else {
+        local_art(url)
+    }
+}
+
 fn select_artwork_seed(img: &image::RgbaImage) -> MaterialRgb {
     artwork::select_artwork_seed(img)
 }
