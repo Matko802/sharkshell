@@ -63,6 +63,7 @@ pub struct Theme {
     pub outline_variant_role: Color,
     pub primary: Color,
     pub on_primary: Color,
+    pub secondary: Color,
     pub secondary_container: Color,
     pub on_secondary_container: Color,
     pub error: Color,
@@ -96,6 +97,7 @@ impl Default for Theme {
             outline_variant_role: Color::rgba(0x49, 0x46, 0x4a, 255),
             primary: Color::rgba(0xcb, 0xc4, 0xcb, 255),
             on_primary: Color::rgba(0x32, 0x2f, 0x34, 255),
+            secondary: Color::rgba(0xca, 0xc5, 0xc8, 255),
             secondary_container: Color::rgba(0x4d, 0x4b, 0x4d, 255),
             on_secondary_container: Color::rgba(0xec, 0xe6, 0xe9, 255),
             error: Color::rgba(0xff, 0x55, 0x55, 255),
@@ -280,6 +282,29 @@ pub struct NotificationItem {
     pub time: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PopupAction {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PopupNotification {
+    pub notif_id: i64,
+    pub app: String,
+    pub desktop_entry: String,
+    pub app_name: String,
+    pub app_icon: String,
+    pub summary: String,
+    pub body: String,
+    pub urgency: i64,
+    pub expire_timeout: i64,
+    pub image: String,
+    pub time: String,
+    pub actions: Vec<PopupAction>,
+    pub leaving: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct MediaPlayer {
     pub identity: String,
@@ -310,6 +335,7 @@ pub struct DaemonState {
     pub overview_open: bool,
     pub niri_available: bool,
     pub notifications: Vec<NotificationItem>,
+    pub notif_popups: Vec<PopupNotification>,
     pub notif_dnd: bool,
     pub notif_revision: i64,
     pub media_players: usize,
@@ -346,6 +372,7 @@ impl Default for DaemonState {
             overview_open: false,
             niri_available: false,
             notifications: Vec::new(),
+            notif_popups: Vec::new(),
             notif_dnd: false,
             notif_revision: 0,
             media_players: 0,
@@ -597,6 +624,74 @@ impl DaemonState {
                             .collect()
                     })
                     .unwrap_or_default();
+                self.notif_popups = msg
+                    .get("popups")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .map(|item| {
+                                let text = |key: &str| {
+                                    item.get(key)
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string()
+                                };
+                                PopupNotification {
+                                    notif_id: item
+                                        .get("notifId")
+                                        .and_then(Value::as_i64)
+                                        .unwrap_or(0),
+                                    app: text("app"),
+                                    desktop_entry: text("desktopEntry"),
+                                    app_name: text("appName"),
+                                    app_icon: text("appIcon"),
+                                    summary: text("summary"),
+                                    body: text("body"),
+                                    urgency: item
+                                        .get("urgency")
+                                        .and_then(Value::as_i64)
+                                        .unwrap_or(0),
+                                    expire_timeout: item
+                                        .get("expireTimeout")
+                                        .and_then(Value::as_i64)
+                                        .unwrap_or(0),
+                                    image: text("image"),
+                                    time: text("time"),
+                                    actions: item
+                                        .get("actions")
+                                        .and_then(Value::as_array)
+                                        .map(|actions| {
+                                            actions
+                                                .iter()
+                                                .filter_map(|action| {
+                                                    let id = action
+                                                        .get("id")
+                                                        .and_then(Value::as_str)
+                                                        .unwrap_or("");
+                                                    if id.is_empty() {
+                                                        return None;
+                                                    }
+                                                    Some(PopupAction {
+                                                        id: id.to_string(),
+                                                        text: action
+                                                            .get("text")
+                                                            .and_then(Value::as_str)
+                                                            .unwrap_or("")
+                                                            .to_string(),
+                                                    })
+                                                })
+                                                .collect()
+                                        })
+                                        .unwrap_or_default(),
+                                    leaving: item
+                                        .get("leaving")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false),
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 true
             }
             "media" => {
@@ -750,6 +845,7 @@ impl DaemonState {
             Color::from_hex(&role("outline_variant", "#49464a"), 1.0);
         self.theme.primary = Color::from_hex(&role("primary", "#cbc4cb"), 1.0);
         self.theme.on_primary = Color::from_hex(&role("on_primary", "#322f34"), 1.0);
+        self.theme.secondary = Color::from_hex(&role("secondary", "#cac5c8"), 1.0);
         self.theme.secondary_container =
             Color::from_hex(&role("secondary_container", "#4d4b4d"), 1.0);
         self.theme.on_secondary_container =

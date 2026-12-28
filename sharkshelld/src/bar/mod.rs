@@ -3,6 +3,7 @@ mod draw;
 mod icons;
 mod model;
 pub(crate) mod settings_menu;
+mod toast;
 mod tray;
 mod volume_osd;
 
@@ -402,6 +403,24 @@ struct VolumeSurface {
     applied_input: Option<(bool, i32, i32, i32, i32, u32, u32)>,
 }
 
+struct ToastSurface {
+    output: wl_output::WlOutput,
+    layer: LayerSurface,
+    background: Option<ExtBackgroundEffectSurfaceV1>,
+    blur_applied: bool,
+    blur_shape: Option<BlurShape>,
+    pool: SlotPool,
+    buffers: SurfaceBuffers,
+    scratch: Option<Pixmap>,
+    width: u32,
+    height: u32,
+    scale: ScaleState,
+    configured: bool,
+    pending: bool,
+    applied_input: Option<(bool, i32, i32, i32, i32)>,
+    notif_id: i64,
+}
+
 struct ClockSurface {
     output: wl_output::WlOutput,
     layer: LayerSurface,
@@ -775,6 +794,8 @@ struct App {
     clock_backdrop: Option<TrayMenuBackdrop>,
     volume_osd: VolumeOsd,
     volume_surfaces: Vec<VolumeSurface>,
+    toasts: toast::ToastManager,
+    toast_surfaces: Vec<ToastSurface>,
     settings_info_gen: u64,
     settings_audio_gen: u64,
     settings_perf_gen: u64,
@@ -838,6 +859,8 @@ impl App {
             clock_backdrop: None,
             volume_osd: VolumeOsd::new(Instant::now()),
             volume_surfaces: Vec::new(),
+            toasts: toast::ToastManager::new(),
+            toast_surfaces: Vec::new(),
             settings_info_gen: 0,
             settings_audio_gen: 0,
             settings_perf_gen: 0,
@@ -940,6 +963,9 @@ impl App {
         if !self.volume_surfaces.is_empty() {
             self.redraw_volume_surfaces();
         }
+        if !self.toast_surfaces.is_empty() {
+            self.redraw_toast_surfaces();
+        }
     }
 
     fn sync_tray_scale(&mut self) -> bool {
@@ -1008,6 +1034,12 @@ impl App {
         let Some(output) = self.pick_settings_output(screen) else {
             return;
         };
+        if !self.toasts.cards().is_empty()
+            || !self.toast_surfaces.is_empty()
+            || !self.state.notif_popups.is_empty()
+        {
+            self.hide_toasts(true);
+        }
         self.finish_close_clock_menu();
         let now = Instant::now();
         if let Some(surface) = self.settings_surface.as_ref() {
@@ -1421,6 +1453,326 @@ impl App {
         surface.pending = false;
         self.volume_osd.mark_ready();
         true
+    }
+
+    fn toast_menu_open(&self) -> bool {
+        self.state.ui.control_open
+            || self.state.ui.clock_open
+            || self.state.ui.settings_open
+    }
+
+    fn hide_toasts(&mut self, notify: bool) {
+        self.toasts.hide();
+        self.toast_surfaces.clear();
+        self.state.notif_popups.clear();
+        if notify {
+            send_daemon(serde_json::json!({"op": "notif.hidePopups"}));
+        }
+    }
+
+    fn sync_toasts(&mut self, qh: &QueueHandle<App>) {
+        if self.toast_menu_open() {
+            return;
+        }
+        let now = Instant::now();
+        let changed = self.toasts.sync(&self.state.notif_popups, now);
+        self.ensure_toast_surfaces(qh);
+        if changed {
+            self.redraw_toast_surfaces();
+        }
+    }
+
+    fn ensure_toast_surfaces(&mut self, qh: &QueueHandle<App>) {
+        let Some(output) = self.pick_settings_output(None) else {
+            return;
+        };
+        let ids: Vec<i64> = self
+            .toasts
+            .cards()
+            .iter()
+            .map(|card| card.notif_id())
+            .collect();
+        self.toast_surfaces
+            .retain(|s| s.output == output && ids.contains(&s.notif_id));
+        let info = self.output_state.info(&output);
+        let output_scale = info
+            .as_ref()
+            .map(|i| i.scale_factor)
+            .unwrap_or(1)
+            .max(1);
+        for id in ids {
+            if self.toast_surfaces.iter().any(|s| s.notif_id == id) {
+                continue;
+            }
+            let surface = self.compositor_state.create_surface(qh);
+            let scale = self.create_scale_state(&surface, qh, output_scale);
+            let background = self.background_effect.get_background_effect(&surface, qh).ok();
+            let layer = self.layer_shell.create_layer_surface(
+                qh,
+                surface,
+                Layer::Overlay,
+                Some("quickshell-modal"),
+                Some(&output),
+            );
+            layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::RIGHT);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            layer.set_exclusive_zone(-1);
+            layer.set_margin(0, toast::SURFACE_RIGHT_MARGIN, 0, 0);
+            layer.set_size(toast::CARD_WIDTH.round() as u32, 0);
+            layer.commit();
+            let Ok(pool) = SlotPool::new(256, &self.shm) else {
+                continue;
+            };
+            self.toast_surfaces.push(ToastSurface {
+                output: output.clone(),
+                layer,
+                background,
+                blur_applied: false,
+                blur_shape: None,
+                pool,
+                buffers: SurfaceBuffers::new(),
+                scratch: None,
+                width: 0,
+                height: 0,
+                scale,
+                configured: false,
+                pending: false,
+                applied_input: None,
+                notif_id: id,
+            });
+        }
+    }
+
+    fn update_toast_blur(&mut self, index: usize, shape: Option<BlurShape>) {
+        let supported = self
+            .background_effect
+            .capabilities()
+            .map(|caps| caps.contains(BackgroundEffectCapability::Blur))
+            .unwrap_or(false);
+        let Some(surface) = self.toast_surfaces.get(index) else {
+            return;
+        };
+        let shape = if supported { shape } else { None };
+        let want = shape.is_some();
+        if surface.blur_applied == want && surface.blur_shape == shape {
+            return;
+        }
+        let Some(background) = surface.background.clone() else {
+            return;
+        };
+        if want {
+            set_blur_shape(&self.compositor_state, &background, shape);
+        } else {
+            background.set_blur_region(None);
+        }
+        if let Some(surface) = self.toast_surfaces.get_mut(index) {
+            surface.blur_applied = want;
+            surface.blur_shape = if want { shape } else { None };
+        }
+    }
+
+    fn redraw_toast_surfaces(&mut self) {
+        for i in 0..self.toast_surfaces.len() {
+            self.redraw_toast_surface(i);
+        }
+    }
+
+    fn redraw_toast_surface(&mut self, index: usize) -> bool {
+        let now = Instant::now();
+        let Some((logical_w, logical_h, scale, px_w, px_h, notif_id)) =
+            self.toast_surfaces.get(index).and_then(|s| {
+                if !s.configured || s.width == 0 || s.height == 0 {
+                    None
+                } else {
+                    let scale = s.scale.render_scale();
+                    let logical_w = s.width.max(1);
+                    let logical_h = s.height.max(1);
+                    let px_w = (logical_w as f32 * scale).round().max(1.0) as u32;
+                    let px_h = (logical_h as f32 * scale).round().max(1.0) as u32;
+                    Some((logical_w, logical_h, scale, px_w, px_h, s.notif_id))
+                }
+            })
+        else {
+            return false;
+        };
+        let buffer_index = {
+            let Some(surface) = self.toast_surfaces.get_mut(index) else {
+                return false;
+            };
+            match surface.buffers.acquire(&mut surface.pool, px_w, px_h) {
+                Some(index) => index,
+                None => {
+                    surface.pending = true;
+                    return false;
+                }
+            }
+        };
+        let reuse = self
+            .toast_surfaces
+            .get_mut(index)
+            .and_then(|s| s.scratch.take());
+        let Some(card) = self.toasts.card_mut(notif_id) else {
+            if let Some(surface) = self.toast_surfaces.get_mut(index) {
+                surface.pending = true;
+            }
+            return false;
+        };
+        let (pixmap, frame) = toast::draw_toast_surface(
+            card,
+            &self.fonts,
+            &mut self.icons,
+            &self.state.theme,
+            logical_w as f32,
+            logical_h as f32,
+            scale,
+            now,
+            reuse,
+        );
+        let wrote = {
+            let Some(surface) = self.toast_surfaces.get_mut(index) else {
+                return false;
+            };
+            match surface.buffers.canvas(buffer_index, &mut surface.pool) {
+                Some(canvas) => {
+                    for (dst, px) in canvas.chunks_exact_mut(4).zip(pixmap.data().chunks_exact(4)) {
+                        dst[0] = px[2];
+                        dst[1] = px[1];
+                        dst[2] = px[0];
+                        dst[3] = px[3];
+                    }
+                    true
+                }
+                None => false,
+            }
+        };
+        if let Some(surface) = self.toast_surfaces.get_mut(index) {
+            surface.scratch = Some(pixmap);
+        }
+        if !wrote {
+            if let Some(surface) = self.toast_surfaces.get_mut(index) {
+                surface.pending = true;
+            }
+            return false;
+        }
+        let width = logical_w as f32;
+        let height = logical_h as f32;
+        let x0 = frame.card_x.round().clamp(0.0, width) as i32;
+        let y0 = frame.card_y.round().clamp(0.0, height) as i32;
+        let x1 = (frame.card_x + toast::CARD_WIDTH)
+            .round()
+            .clamp(0.0, width) as i32;
+        let y1 = (frame.card_y + frame.card_h)
+            .round()
+            .clamp(0.0, height) as i32;
+        let rect = if x1 > x0 && y1 > y0 {
+            Some((x0, y0, x1 - x0, y1 - y0))
+        } else {
+            None
+        };
+        let input_key = match rect {
+            Some((x, y, w, h)) => (true, x, y, w, h),
+            None => (false, 0, 0, 0, 0),
+        };
+        let blur_shape = if self.state.theme.transparent && frame.entered && rect.is_some() {
+            BlurShape::rounded(
+                frame.card_x,
+                frame.card_y,
+                toast::CARD_WIDTH,
+                frame.card_h,
+                self.state.theme.shape_large(),
+            )
+        } else {
+            None
+        };
+        self.update_toast_blur(index, blur_shape);
+        let Some(surface) = self.toast_surfaces.get_mut(index) else {
+            return false;
+        };
+        let wl = surface.layer.wl_surface();
+        if let Some(viewport) = &surface.scale.viewport {
+            viewport.set_destination(logical_w as i32, logical_h as i32);
+            wl.set_buffer_scale(1);
+        } else {
+            wl.set_buffer_scale(surface.scale.scale_factor.max(1));
+        }
+        if surface.applied_input != Some(input_key) {
+            if let Ok(region) = Region::new(&self.compositor_state) {
+                if let Some((x, y, w, h)) = rect {
+                    region.add(x, y, w, h);
+                }
+                wl.set_input_region(Some(region.wl_region()));
+                surface.applied_input = Some(input_key);
+            }
+        }
+        wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
+        if !surface.buffers.attach(buffer_index, &wl) {
+            surface.pending = true;
+            return false;
+        }
+        surface.layer.commit();
+        surface.pending = false;
+        true
+    }
+
+    fn handle_toast_pointer(
+        &mut self,
+        conn: &Connection,
+        _qh: &QueueHandle<App>,
+        event: &PointerEvent,
+    ) {
+        let Some(index) = self
+            .toast_surfaces
+            .iter()
+            .position(|s| s.layer.wl_surface() == &event.surface)
+        else {
+            return;
+        };
+        let notif_id = self.toast_surfaces[index].notif_id;
+        let now = Instant::now();
+        let kind = match event.kind {
+            PointerEventKind::Enter { .. } => toast::ToastPointerKind::Enter,
+            PointerEventKind::Motion { .. } => toast::ToastPointerKind::Motion,
+            PointerEventKind::Leave { .. } => toast::ToastPointerKind::Leave,
+            PointerEventKind::Press { button, .. } => toast::ToastPointerKind::Press(button),
+            PointerEventKind::Release { button, .. } => toast::ToastPointerKind::Release(button),
+            PointerEventKind::Axis { .. } => return,
+        };
+        let x = event.position.0 as f32;
+        let y = event.position.1 as f32;
+        let outcome = {
+            let Some(card) = self.toasts.card_mut(notif_id) else {
+                return;
+            };
+            card.handle_pointer(&self.fonts, now, kind, x, y)
+        };
+        for message in outcome.messages {
+            send_daemon(message);
+        }
+        if outcome.redraw {
+            self.redraw_toast_surface(index);
+        }
+        match event.kind {
+            PointerEventKind::Leave { .. } => {
+                self.set_cursor_icon(conn, CursorIcon::Default, true);
+            }
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                let force = matches!(event.kind, PointerEventKind::Enter { .. });
+                let icon = if outcome.cursor_pointer {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                };
+                self.set_cursor_icon(conn, icon, force);
+            }
+            _ => {
+                let icon = if outcome.cursor_pointer {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                };
+                self.set_cursor_icon(conn, icon, false);
+            }
+        }
     }
 
     fn clock_tab_visible(&self, tab: usize) -> bool {
@@ -2734,8 +3086,15 @@ impl App {
                 let is_theme = kind == "theme";
                 let old_theme = self.state.theme.icon_theme.clone();
                 let old_lock = self.state.locked;
+                let old_menu_open = self.toast_menu_open();
                 let settings_changed = self.settings.apply_message(value);
                 let state_changed = self.state.apply_message(value);
+                let menu_open = self.toast_menu_open();
+                if menu_open && !old_menu_open {
+                    self.hide_toasts(true);
+                } else if !menu_open && old_menu_open {
+                    self.sync_toasts(qh);
+                }
                 if state_changed {
                     if is_theme || self.state.theme.icon_theme != old_theme {
                         self.icons.clear();
@@ -2759,6 +3118,12 @@ impl App {
                 }
                 if !self.volume_surfaces.is_empty() && (state_changed || is_theme) {
                     self.redraw_volume_surfaces();
+                }
+                if kind == "notifications" && !menu_open {
+                    self.sync_toasts(qh);
+                }
+                if !self.toast_surfaces.is_empty() && (state_changed || is_theme) {
+                    self.redraw_toast_surfaces();
                 }
                 let mut clock_needs_redraw = state_changed || is_theme;
                 if kind == "bar_ui" {
@@ -2879,6 +3244,15 @@ impl App {
             outcome.redraw = true;
         }
         self.apply_volume_outcome(qh, outcome);
+        let toast_out = self.toasts.tick(&self.fonts, now);
+        for message in toast_out.messages {
+            send_daemon(message);
+        }
+        if toast_out.redraw {
+            self.redraw_toast_surfaces();
+        }
+        let toast_animating = toast_out.animating;
+        let toast_deadline = toast_out.next_deadline;
         let mut settings_delay: Option<Duration> = None;
         let mut settings_animating = false;
         let mut clock_animating = false;
@@ -3174,6 +3548,20 @@ impl App {
                 self.redraw_volume_surface(i);
             }
         }
+        for i in 0..self.toast_surfaces.len() {
+            if self.toast_surfaces[i].pending {
+                self.redraw_toast_surface(i);
+            }
+        }
+        let toast_active =
+            toast_animating || self.toast_surfaces.iter().any(|s| s.pending);
+        if let Some(deadline) = toast_deadline {
+            delay = delay.min(
+                deadline
+                    .saturating_duration_since(now)
+                    .max(Duration::from_millis(1)),
+            );
+        }
         let volume_active = self.volume_osd.animating(now)
             || self.volume_surfaces.iter().any(|s| s.pending);
         let volume_deadline = if !self.volume_surfaces.is_empty()
@@ -3194,6 +3582,9 @@ impl App {
             delay = delay.min(frame_delay());
         }
         if volume_active {
+            delay = delay.min(frame_delay());
+        }
+        if toast_active {
             delay = delay.min(frame_delay());
         }
         if pending_redraw {
@@ -4480,6 +4871,26 @@ impl OutputHandler for App {
                     changed = true;
                 }
             }
+            for s in &mut self.toast_surfaces {
+                if s.output == output {
+                    if s.scale.set_output_scale(info.scale_factor) {
+                        changed = true;
+                    }
+                    if s.configured {
+                        let logical_w = toast::CARD_WIDTH.round().max(1.0) as u32;
+                        let logical_h = info
+                            .logical_size
+                            .map(|(_, h)| h as u32)
+                            .unwrap_or(720)
+                            .max(1);
+                        if s.width != logical_w || s.height != logical_h {
+                            s.width = logical_w;
+                            s.height = logical_h;
+                            changed = true;
+                        }
+                    }
+                }
+            }
             if self.menu_surface.as_ref().map_or(false, |s| s.output == output) {
                 if let Some(menu_surface) = self.menu_surface.as_mut() {
                     if menu_surface.scale.set_output_scale(info.scale_factor) {
@@ -4581,6 +4992,9 @@ impl OutputHandler for App {
                 if !self.volume_surfaces.is_empty() {
                     self.redraw_volume_surfaces();
                 }
+                if !self.toast_surfaces.is_empty() {
+                    self.redraw_toast_surfaces();
+                }
             }
         }
     }
@@ -4625,6 +5039,7 @@ impl OutputHandler for App {
             self.close_tray_menu();
         }
         self.surfaces.retain(|s| s.output != output);
+        self.toast_surfaces.retain(|s| s.output != output);
         let volume_before = self.volume_surfaces.len();
         self.volume_surfaces.retain(|s| s.output != output);
         let volume_removed = self.volume_surfaces.len() != volume_before;
@@ -4691,6 +5106,14 @@ impl LayerShellHandler for App {
             }
             return;
         }
+        if let Some(index) = self
+            .toast_surfaces
+            .iter()
+            .position(|s| s.layer.wl_surface() == layer.wl_surface())
+        {
+            self.toast_surfaces.remove(index);
+            return;
+        }
         self.surfaces
             .retain(|s| s.layer.wl_surface() != layer.wl_surface());
         if self.surfaces.is_empty() {
@@ -4706,6 +5129,41 @@ impl LayerShellHandler for App {
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
+        if let Some(index) = self
+            .toast_surfaces
+            .iter()
+            .position(|s| s.layer.wl_surface() == layer.wl_surface())
+        {
+            let info = self
+                .toast_surfaces
+                .get(index)
+                .and_then(|s| self.output_state.info(&s.output));
+            let output_scale = info
+                .as_ref()
+                .map(|i| i.scale_factor)
+                .unwrap_or(1)
+                .max(1);
+            let logical = info.as_ref().and_then(|i| i.logical_size);
+            let default_h = logical.map(|(_, h)| h as u32).unwrap_or(720);
+            let new_w = if configure.new_size.0 > 0 {
+                configure.new_size.0
+            } else {
+                toast::CARD_WIDTH.round() as u32
+            };
+            let new_h = if configure.new_size.1 > 0 {
+                configure.new_size.1
+            } else {
+                default_h
+            };
+            if let Some(surface) = self.toast_surfaces.get_mut(index) {
+                surface.scale.set_output_scale(output_scale);
+                surface.width = new_w.max(1);
+                surface.height = new_h.max(1);
+                surface.configured = true;
+            }
+            self.redraw_toast_surface(index);
+            return;
+        }
         if self
             .clock_backdrop
             .as_ref()
@@ -5096,6 +5554,14 @@ impl PointerHandler for App {
                 self.handle_volume_pointer(conn, qh, event);
                 continue;
             }
+            if self
+                .toast_surfaces
+                .iter()
+                .any(|s| s.layer.wl_surface() == &event.surface)
+            {
+                self.handle_toast_pointer(conn, qh, event);
+                continue;
+            }
             let Some(index) = self
                 .surfaces
                 .iter()
@@ -5279,6 +5745,9 @@ impl BackgroundEffectHandler for App {
         }
         if !self.volume_surfaces.is_empty() {
             self.redraw_volume_surfaces();
+        }
+        if !self.toast_surfaces.is_empty() {
+            self.redraw_toast_surfaces();
         }
     }
 }

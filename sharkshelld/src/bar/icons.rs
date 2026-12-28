@@ -260,6 +260,7 @@ pub fn material_codepoint(name: &str) -> Option<u32> {
         "clear_all" => 0xE0B8,
         "expand_more" => 0xE5CF,
         "expand_less" => 0xE5CE,
+        "content-copy" => 0xE14D,
         "brand-speedtest" => 0xE9E4,
         "database" => 0xE1DB,
         "player-skip-back" => 0xE045,

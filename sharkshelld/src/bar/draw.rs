@@ -662,6 +662,46 @@ impl<'a> Painter<'a> {
         }
     }
 
+    pub(crate) fn draw_material_icon_rotated(
+        &mut self,
+        name: &str,
+        cx: f32,
+        cy: f32,
+        size: f32,
+        color: Color,
+        degrees: f32,
+    ) {
+        if degrees.abs() < 0.01 {
+            self.draw_material_icon(name, cx, cy, size, color);
+            return;
+        }
+        let px = (size * self.scale).round().max(1.0) as u32;
+        let Some(mut base) = Pixmap::new(px, px) else {
+            return;
+        };
+        {
+            let mut sub = Painter::new_on_existing(
+                base,
+                self.scale,
+                self.fonts,
+                &mut *self.icons,
+            );
+            sub.draw_material_icon(name, size / 2.0, size / 2.0, size, color);
+            base = sub.into_pixmap();
+        }
+        let Some(mut rotated) = Pixmap::new(px, px) else {
+            return;
+        };
+        let transform = Transform::from_rotate_at(degrees, px as f32 / 2.0, px as f32 / 2.0);
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bicubic,
+            ..Default::default()
+        };
+        rotated.as_mut().draw_pixmap(0, 0, base.as_ref(), &paint, transform, None);
+        let rc = Rc::new(rotated);
+        self.draw_pixmap_centered(&rc, cx, cy, size, size);
+    }
+
     pub(crate) fn draw_pixmap_centered(&mut self, pix: &Rc<Pixmap>, cx: f32, cy: f32, w: f32, h: f32) {
         let s = self.scale;
         let dw = (w * s).round().max(1.0) as i32;

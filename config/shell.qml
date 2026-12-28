@@ -167,7 +167,6 @@ ShellRoot {
     }
   }
 
-  ToastStack {}
   Variants {
     model: Quickshell.screens
     delegate: Component {
