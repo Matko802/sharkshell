@@ -3188,6 +3188,7 @@ fn draw_notifications_group(
     let scroll_h = (iy + ih - scroll_y).max(0.0);
     let scroll_rect = (scroll_x, scroll_y, scroll_w, scroll_h);
     layout.notif_rect = Some(scroll_rect);
+    layout.notif_row_width = 294.0;
     if groups.is_empty() {
         if let Some(clip) = rect_intersect(page_clip, scroll_rect) {
             apply_clip(painter, scale, clip, theme.shape_extra_large());
@@ -3298,7 +3299,7 @@ fn draw_notifications_group(
             let pill_w = count_w + 29.0;
             let pill_h = 22.0;
             let col_x = hx + 34.0 + 8.0;
-            let col_w = (278.0 - 34.0 - 24.0 - time_w - pill_w).max(0.0);
+            let col_w = (294.0 - 34.0 - 24.0 - time_w - pill_w).max(0.0);
             let summary_text = group
                 .notifs
                 .first()
@@ -3340,7 +3341,7 @@ fn draw_notifications_group(
                     col_w,
                 );
             }
-            let pill_x = hx + 278.0 - pill_w;
+            let pill_x = hx + 294.0 - pill_w;
             let pill_y = hy;
             if !time_text.is_empty() {
                 painter.draw_text_left(
@@ -3546,11 +3547,11 @@ fn draw_notifications_group(
                                             fade(overlay(theme.on_surface, 0.12), alpha),
                                         );
                                     }
-                                    painter.draw_text_centered(
-                                        "✕",
+                                    painter.draw_material_icon(
+                                        "close",
                                         close_x + 8.0,
                                         close_y + 8.0,
-                                        8.0,
+                                        12.0,
                                         fade(theme.on_surface_variant, alpha),
                                     );
                                     apply_clip(painter, scale, scroll_clip, theme.shape_extra_large());
