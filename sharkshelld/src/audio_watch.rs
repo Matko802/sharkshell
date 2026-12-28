@@ -989,12 +989,6 @@ fn route_for_node<'a>(watcher: &'a Watcher, node: &NodeState) -> Option<&'a Rout
         .min_by_key(|route| route.index)
 }
 
-fn props_for_node<'a>(watcher: &'a Watcher, node: &'a NodeState) -> &'a PropsState {
-    route_for_node(watcher, node)
-        .map(|route| &route.props)
-        .unwrap_or(&node.props)
-}
-
 fn resolve_default_node<'a>(
     watcher: &'a Watcher,
     media_class: &str,
@@ -1056,8 +1050,12 @@ fn volume_and_mute(watcher: &Watcher, id: Option<u32>) -> (i32, bool) {
     let Some(node) = watcher.nodes.get(&id) else {
         return (-1, false);
     };
-    let props = props_for_node(watcher, node);
-    let volume = match props.level() {
+    let route = route_for_node(watcher, node).map(|route| &route.props);
+    let level = node
+        .props
+        .level()
+        .or_else(|| route.and_then(|props| props.level()));
+    let volume = match level {
         Some(level) if level.is_finite() => {
             if level > 0.0 {
                 (level.cbrt() * 100.0).round() as i32
@@ -1067,7 +1065,12 @@ fn volume_and_mute(watcher: &Watcher, id: Option<u32>) -> (i32, bool) {
         }
         _ => -1,
     };
-    (volume, props.muted.unwrap_or(false))
+    let muted = node
+        .props
+        .muted
+        .or_else(|| route.and_then(|props| props.muted))
+        .unwrap_or(false);
+    (volume, muted)
 }
 
 fn build_snapshot(watcher: &Watcher) -> AudioSnapshot {
@@ -1088,7 +1091,7 @@ fn build_snapshot(watcher: &Watcher) -> AudioSnapshot {
         if node.media_class != "Stream/Output/Audio" {
             continue;
         }
-        let props = props_for_node(watcher, node);
+        let props = &node.props;
         if !node.corked
             && !node.name.starts_with("alsa_playback.")
             && !node.name.starts_with("alsa_capture.")
@@ -1237,6 +1240,9 @@ unsafe fn write_node_property(
                 if let Some(route) = device.routes.get_mut(&index) {
                     apply_prop_write(&mut route.props, &write);
                 }
+            }
+            if let Some(node) = watcher.nodes.get_mut(&node_id) {
+                apply_prop_write(&mut node.props, &write);
             }
             return true;
         }

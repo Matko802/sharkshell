@@ -3471,10 +3471,21 @@ impl App {
         }
     }
 
-    fn adjust_volume(&mut self, up: bool) {
+    fn adjust_volume(&mut self, qh: &QueueHandle<App>, up: bool) {
         let base = if self.audio.vol < 0 { 50 } else { self.audio.vol };
         let next = (base + if up { 5 } else { -5 }).clamp(0, 100);
+        let prev = self.audio.clone();
         self.audio.vol = next;
+        let now = Instant::now();
+        let outcome = self.volume_osd.on_audio(
+            now,
+            &prev,
+            &self.audio,
+            self.state.locked,
+            self.state.ui.control_open,
+            self.state.control_slider_drags,
+        );
+        self.apply_volume_outcome(qh, outcome);
         self.redraw_all();
         crate::audio_watch::set_sink_volume(next);
     }
@@ -4218,9 +4229,9 @@ impl App {
         }
     }
 
-    fn handle_wheel(&mut self, kind: HitKind, up: bool) {
+    fn handle_wheel(&mut self, qh: &QueueHandle<App>, kind: HitKind, up: bool) {
         match kind {
-            HitKind::Quick => self.adjust_volume(up),
+            HitKind::Quick => self.adjust_volume(qh, up),
             HitKind::Visualizer => {
                 self.vis.settings.cycle_mode();
                 self.restart_vis();
@@ -5061,7 +5072,7 @@ impl PointerHandler for App {
                     let up = v < 0;
                     let hit = self.surfaces[index].layout.hit_at(x, y);
                     if let Some(kind) = hit {
-                        self.handle_wheel(kind, up);
+                        self.handle_wheel(qh, kind, up);
                     }
                 }
             }
