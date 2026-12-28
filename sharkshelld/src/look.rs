@@ -739,10 +739,12 @@ fn foot_text(colors: &ThemeColors, alpha: &str) -> String {
 fn niri_borders_text(state: &LookState) -> String {
     let active = theme_role(&state.roles, "primary", "#ffffff");
     let inactive = theme_role(&state.roles, "surface_container_highest", "#444444");
+    let backdrop = theme_role(&state.roles, "background", "#000000");
     format!(
-        "layout {{\n  border {{\n    active-color \"{}ff\"\n    inactive-color \"{}ff\"\n  }}\n}}\n",
+        "layout {{\n  border {{\n    active-color \"{}ff\"\n    inactive-color \"{}ff\"\n  }}\n}}\noverview {{\n  backdrop-color \"{}\"\n}}\n",
         active.trim_start_matches('#'),
-        inactive.trim_start_matches('#')
+        inactive.trim_start_matches('#'),
+        backdrop
     )
 }
 
