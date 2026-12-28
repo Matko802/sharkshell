@@ -282,7 +282,6 @@ pub struct NotificationItem {
 
 #[derive(Clone, Debug, Default)]
 pub struct MediaPlayer {
-    pub key: String,
     pub identity: String,
     pub track_title: String,
     pub track_artist: String,
@@ -621,7 +620,6 @@ impl DaemonState {
                                 .to_string()
                         };
                         MediaPlayer {
-                            key: text("key"),
                             identity: text("identity"),
                             track_title: text("trackTitle"),
                             track_artist: text("trackArtist"),

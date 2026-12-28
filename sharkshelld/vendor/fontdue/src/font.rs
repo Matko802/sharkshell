@@ -7,7 +7,6 @@ use crate::unicode;
 use crate::FontResult;
 use crate::HashMap;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::*;
 use core::cell::RefCell;
 use core::hash::{Hash, Hasher};

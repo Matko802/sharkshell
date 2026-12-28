@@ -63,6 +63,6 @@ pkg-config = "0.3"
 
 [profile.release]
 opt-level = "s"
-lto = "thin"
+lto = false
 strip = true
 panic = "abort"

@@ -51,7 +51,11 @@ pkgs.rustPlatform.buildRustPackage {
     rm -rf target
     cp -r ${deps} target
     chmod -R u+w target
-    find target -path '*/.fingerprint/sharkshelld-*' -exec rm -rf {} +
+    for dir in $(find target -path '*/.fingerprint/sharkshelld-*' -type d); do
+      if [ ! -e "$dir/build-script-build-script-build" ] && [ ! -e "$dir/run-build-script-build-script-build" ]; then
+        rm -rf "$dir"
+      fi
+    done
     find target -path '*/release/deps/sharkshelld-*' -exec rm -rf {} +
     find target -path '*/release/deps/sharkshellctl-*' -exec rm -rf {} +
     find target -path '*/release/deps/shark_colors-*' -exec rm -rf {} +

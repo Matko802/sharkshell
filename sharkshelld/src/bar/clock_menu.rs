@@ -7,14 +7,13 @@ use smithay_client_toolkit::seat::keyboard::{Keysym, Modifiers};
 use tiny_skia::Pixmap;
 
 use crate::bar::draw::Painter;
-use crate::bar::icons::{material_codepoint, Fonts, IconCache};
+use crate::bar::icons::{Fonts, IconCache};
 use crate::bar::model::{Color, DaemonState, NotificationItem, Theme, VisMode};
 use crate::bar::settings_menu::{decode_pixmap_file, send_daemon};
 use crate::cover;
 
 pub const CARD_WIDTH: f32 = 700.0;
 pub const CARD_HEIGHT: f32 = 424.0;
-pub const CARD_SURFACE_HEIGHT: f32 = CARD_HEIGHT + 22.0;
 
 const CURVE_FAST_SPATIAL: [f32; 6] = [0.42, 1.67, 0.21, 0.9, 1.0, 1.0];
 const CURVE_DEFAULT_SPATIAL: [f32; 6] = [0.38, 1.21, 0.22, 1.0, 1.0, 1.0];
@@ -24,7 +23,6 @@ const CURVE_STANDARD: [f32; 6] = [0.2, 0.0, 0.0, 1.0, 1.0, 1.0];
 const CONTENT_Y: f32 = 46.0;
 const DURATION_FAST_SPATIAL: Duration = Duration::from_millis(350);
 const DURATION_SLOW_EFFECTS: Duration = Duration::from_millis(300);
-const DURATION_DEFAULT_SPATIAL: Duration = Duration::from_millis(500);
 const DURATION_DEFAULT_EFFECTS: Duration = Duration::from_millis(200);
 const DURATION_FAST_EFFECTS: Duration = Duration::from_millis(150);
 const DURATION_SWIPE: Duration = Duration::from_millis(260);
@@ -2841,7 +2839,6 @@ fn draw_calendar_group(
 
 #[derive(Clone, Debug)]
 struct RowGeom {
-    base_h: f32,
     height: f32,
     leaving: Option<f32>,
     summary_lines: usize,
@@ -2932,7 +2929,6 @@ fn measure_notifications(
                 base_h
             };
             rows.push(RowGeom {
-                base_h,
                 height,
                 leaving,
                 summary_lines,

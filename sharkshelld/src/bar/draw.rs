@@ -876,20 +876,6 @@ impl<'a> Painter<'a> {
         self.draw_pixmap_transformed(pix, x, y, w, h, radius, 0.0, cover);
     }
 
-    pub(crate) fn draw_pixmap_rotated(
-        &mut self,
-        pix: &Pixmap,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        radius: f32,
-        rotation_deg: f32,
-        cover: bool,
-    ) {
-        self.draw_pixmap_transformed(pix, x, y, w, h, radius, rotation_deg, cover);
-    }
-
     fn draw_pixmap_transformed(
         &mut self,
         pix: &Pixmap,

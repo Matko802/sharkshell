@@ -43,6 +43,11 @@
             quickshell
             rustc
             cargo
+            pkg-config
+            pipewire
+            libxkbcommon
+            cmake
+            nasm
           ];
         };
       });
