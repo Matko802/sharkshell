@@ -213,6 +213,12 @@ struct VideoControl {
     kill: Arc<AtomicBool>,
 }
 
+struct BackdropCache {
+    source: Rc<Pixmap>,
+    dark: bool,
+    pixmap: Rc<Pixmap>,
+}
+
 struct WallpaperSurface {
     output: wl_output::WlOutput,
     layer: LayerSurface,
@@ -226,6 +232,8 @@ struct WallpaperSurface {
     fractional: Option<WpFractionalScaleV1>,
     preferred: Option<Arc<AtomicU32>>,
     configured: bool,
+    backdrop: bool,
+    has_buffer: bool,
 }
 
 impl WallpaperSurface {
@@ -283,9 +291,11 @@ struct App {
     settings: WallpaperSettings,
     ui: UiState,
     bg: BgColor,
+    dark_mode: bool,
     cover_path: String,
     media: Option<Media>,
     fade: Option<Fade>,
+    backdrop_cache: Option<BackdropCache>,
     video: Option<VideoControl>,
     load_generation: u64,
     media_generation: u64,
@@ -318,9 +328,11 @@ impl App {
             settings,
             ui: UiState::default(),
             bg: BgColor::default(),
+            dark_mode: true,
             cover_path: String::new(),
             media: None,
             fade: None,
+            backdrop_cache: None,
             video: None,
             load_generation: 0,
             media_generation: 0,
@@ -397,6 +409,7 @@ impl App {
         self.stop_video();
         self.media = None;
         self.fade = None;
+        self.backdrop_cache = None;
         self.redraw_all();
     }
 
@@ -440,6 +453,7 @@ impl App {
     }
 
     fn apply_theme(&mut self, msg: &Value) {
+        let mut dirty = false;
         if let Some(roles) = msg.get("roles") {
             let value = roles
                 .get("surface")
@@ -449,8 +463,14 @@ impl App {
                 let next = BgColor::from_hex(value);
                 if next != self.bg {
                     self.bg = next;
-                    self.redraw_all();
+                    dirty = true;
                 }
+            }
+        }
+        if let Some(dark) = msg.get("darkMode").and_then(Value::as_bool) {
+            if dark != self.dark_mode {
+                self.dark_mode = dark;
+                dirty = true;
             }
         }
         if let Some(path) = msg.get("coverPath").and_then(Value::as_str) {
@@ -460,6 +480,30 @@ impl App {
                 self.update_video_pause();
             }
         }
+        if dirty {
+            self.redraw_all();
+        }
+    }
+
+    fn backdrop_media(&mut self) -> Option<Media> {
+        let source = self.media.as_ref().and_then(current_source).cloned()?;
+        let dark = self.dark_mode;
+        if let Some(cache) = self.backdrop_cache.as_ref() {
+            if cache.dark == dark && Rc::ptr_eq(&cache.source, &source) {
+                return Some(Media {
+                    kind: MediaKind::Static(cache.pixmap.clone()),
+                });
+            }
+        }
+        let pixmap = Rc::new(blur_backdrop(&source, dark));
+        self.backdrop_cache = Some(BackdropCache {
+            source,
+            dark,
+            pixmap: pixmap.clone(),
+        });
+        Some(Media {
+            kind: MediaKind::Static(pixmap),
+        })
     }
 
     fn apply_daemon(&mut self, msg: &Value) {
@@ -488,9 +532,13 @@ impl App {
                 }
             }
             "bar_ui" => {
+                let before = self.ui.overview;
                 if let Some(overview) = msg.get("overview").and_then(Value::as_bool) {
                     self.ui.overview = overview;
                     self.update_video_pause();
+                }
+                if self.ui.overview != before {
+                    self.redraw_all();
                 }
             }
             "idle" => {
@@ -511,6 +559,7 @@ impl App {
                 self.update_video_pause();
             }
             "snapshot" => {
+                let before = self.ui.overview;
                 if let Some(overview) = msg.get("overview") {
                     self.ui.overview = overview
                         .get("is_open")
@@ -519,6 +568,9 @@ impl App {
                 }
                 self.ui.focused_id = focused_from_windows(msg.get("windows"));
                 self.update_video_pause();
+                if self.ui.overview != before {
+                    self.redraw_all();
+                }
             }
             "niri_status" => {
                 let connected = msg
@@ -526,16 +578,24 @@ impl App {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 if !connected {
+                    let before = self.ui.overview;
                     self.ui.focused_id = None;
                     self.ui.overview = false;
                     self.update_video_pause();
+                    if self.ui.overview != before {
+                        self.redraw_all();
+                    }
                 }
             }
             "niri" => {
                 if let Some(event) = msg.get("event") {
+                    let before = self.ui.overview;
                     let changed = apply_niri_event(&mut self.ui, event);
                     if changed {
                         self.update_video_pause();
+                        if self.ui.overview != before {
+                            self.redraw_all();
+                        }
                     }
                 }
             }
@@ -544,79 +604,92 @@ impl App {
     }
 
     fn ensure_surface(&mut self, qh: &QueueHandle<App>, output: &wl_output::WlOutput) {
-        if self.surfaces.iter().any(|s| &s.output == output) {
-            if let Some(info) = self.output_state.info(output) {
-                let scale = info.scale_factor.max(1);
-                let mut changed = false;
-                for s in &mut self.surfaces {
-                    if &s.output == output && s.scale != scale {
-                        s.scale = scale;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    self.redraw_all();
+        if let Some(info) = self.output_state.info(output) {
+            let scale = info.scale_factor.max(1);
+            let mut changed = false;
+            for s in &mut self.surfaces {
+                if &s.output == output && s.scale != scale {
+                    s.scale = scale;
+                    changed = true;
                 }
             }
-            return;
+            if changed {
+                self.redraw_all();
+            }
         }
         let info = self.output_state.info(output);
         let scale = info.as_ref().map(|i| i.scale_factor).unwrap_or(1).max(1);
-        let surface = self.compositor_state.create_surface(qh);
-        let viewport = self
-            .viewporter
-            .as_ref()
-            .map(|viewporter| viewporter.get_viewport(&surface, qh, ()));
-        let mut preferred = None;
-        let fractional = if viewport.is_some() {
-            self.fractional_scale_manager.as_ref().map(|manager| {
-                let value = Arc::new(AtomicU32::new((scale.max(1) as u32) * 120));
-                let proxy = manager.get_fractional_scale(
-                    &surface,
-                    qh,
-                    PreferredScale {
-                        preferred: value.clone(),
-                    },
-                );
-                preferred = Some(value);
-                proxy
-            })
-        } else {
-            None
-        };
-        surface.set_buffer_scale(if viewport.is_some() { 1 } else { scale });
-        if let Ok(region) = Region::new(&self.compositor_state) {
-            surface.set_input_region(Some(region.wl_region()));
+        for backdrop in [false, true] {
+            if self
+                .surfaces
+                .iter()
+                .any(|s| &s.output == output && s.backdrop == backdrop)
+            {
+                continue;
+            }
+            let surface = self.compositor_state.create_surface(qh);
+            let viewport = self
+                .viewporter
+                .as_ref()
+                .map(|viewporter| viewporter.get_viewport(&surface, qh, ()));
+            let mut preferred = None;
+            let fractional = if viewport.is_some() {
+                self.fractional_scale_manager.as_ref().map(|manager| {
+                    let value = Arc::new(AtomicU32::new((scale.max(1) as u32) * 120));
+                    let proxy = manager.get_fractional_scale(
+                        &surface,
+                        qh,
+                        PreferredScale {
+                            preferred: value.clone(),
+                        },
+                    );
+                    preferred = Some(value);
+                    proxy
+                })
+            } else {
+                None
+            };
+            surface.set_buffer_scale(if viewport.is_some() { 1 } else { scale });
+            if let Ok(region) = Region::new(&self.compositor_state) {
+                surface.set_input_region(Some(region.wl_region()));
+            }
+            let namespace = if backdrop {
+                "sharkshell-wallpaper-backdrop"
+            } else {
+                "sharkshell-wallpaper"
+            };
+            let layer = self.layer_shell.create_layer_surface(
+                qh,
+                surface,
+                Layer::Background,
+                Some(namespace),
+                Some(output),
+            );
+            layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            layer.set_exclusive_zone(-1);
+            layer.set_size(0, 0);
+            layer.commit();
+            let Ok(pool) = SlotPool::new(256, &self.shm) else {
+                return;
+            };
+            self.surfaces.push(WallpaperSurface {
+                output: output.clone(),
+                layer,
+                pool,
+                buffers: SurfaceBuffers::new(),
+                pending: false,
+                width: 0,
+                height: 0,
+                scale,
+                viewport,
+                fractional,
+                preferred,
+                configured: false,
+                backdrop,
+                has_buffer: false,
+            });
         }
-        let layer = self.layer_shell.create_layer_surface(
-            qh,
-            surface,
-            Layer::Background,
-            Some("sharkshell-wallpaper"),
-            Some(output),
-        );
-        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
-        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-        layer.set_exclusive_zone(-1);
-        layer.set_size(0, 0);
-        layer.commit();
-        let Ok(pool) = SlotPool::new(256, &self.shm) else {
-            return;
-        };
-        self.surfaces.push(WallpaperSurface {
-            output: output.clone(),
-            layer,
-            pool,
-            buffers: SurfaceBuffers::new(),
-            pending: false,
-            width: 0,
-            height: 0,
-            scale,
-            viewport,
-            fractional,
-            preferred,
-            configured: false,
-        });
     }
 
     fn sync_outputs(&mut self, qh: &QueueHandle<App>) {
@@ -634,6 +707,23 @@ impl App {
     }
 
     fn redraw_surface(&mut self, index: usize) {
+        let Some(info) = self.surfaces.get(index) else {
+            return;
+        };
+        let backdrop = info.backdrop;
+        let has_buffer = info.has_buffer;
+        if backdrop && !self.ui.overview && has_buffer {
+            self.backdrop_cache = None;
+            if let Some(surface) = self.surfaces.get_mut(index) {
+                surface.pending = false;
+            }
+            return;
+        }
+        let backdrop_media = if backdrop && self.ui.overview {
+            self.backdrop_media()
+        } else {
+            None
+        };
         let format = if self.shm.formats().contains(&wl_shm::Format::Abgr8888) {
             wl_shm::Format::Abgr8888
         } else {
@@ -656,10 +746,15 @@ impl App {
             surface.pending = true;
             return;
         };
+        let (media, fade) = if backdrop {
+            (backdrop_media.as_ref(), None)
+        } else {
+            (self.media.as_ref(), self.fade.as_ref())
+        };
         let wrote = if gpu::active() {
             let pixmap = render_pixmap(
-                self.media.as_ref(),
-                self.fade.as_ref(),
+                media,
+                fade,
                 self.bg,
                 self.settings.pos_x,
                 self.settings.pos_y,
@@ -686,8 +781,6 @@ impl App {
                 None => false,
             }
         } else {
-            let media = self.media.as_ref();
-            let fade = self.fade.as_ref();
             let bg = self.bg;
             let pos_x = self.settings.pos_x;
             let pos_y = self.settings.pos_y;
@@ -727,6 +820,7 @@ impl App {
         }
         surface.layer.commit();
         surface.pending = false;
+        surface.has_buffer = true;
     }
 
     fn handle_event(&mut self, event: AppEvent) {
@@ -789,6 +883,7 @@ impl App {
                     start: fade_start,
                     duration: FADE_DURATION,
                 });
+                self.backdrop_cache = None;
                 self.update_video_pause();
                 self.redraw_all();
             }
@@ -1037,6 +1132,49 @@ fn render_into(
     if let Some(media) = media {
         draw_media(pixmap, media, pos_x, pos_y, 1.0);
     }
+}
+
+fn blur_backdrop(source: &Pixmap, dark: bool) -> Pixmap {
+    let width = source.width();
+    let height = source.height();
+    if width == 0 || height == 0 {
+        return Pixmap::new(1, 1).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+    }
+    let Some(mut image) = RgbaImage::from_raw(width, height, source.data().to_vec()) else {
+        return Pixmap::new(1, 1).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+    };
+    let max_dim = width.max(height);
+    let (target_w, target_h) = if max_dim > 360 {
+        let scale = 360.0 / max_dim as f64;
+        (
+            ((width as f64 * scale).round() as u32).max(1),
+            ((height as f64 * scale).round() as u32).max(1),
+        )
+    } else {
+        (width, height)
+    };
+    if target_w != width || target_h != height {
+        image = image::imageops::resize(&image, target_w, target_h, FilterType::Triangle);
+    }
+    let sigma = (target_w.max(target_h) as f32 / 90.0).max(2.0);
+    let blurred = image::imageops::blur(&image, sigma);
+    let mut raw = blurred.into_raw();
+    for px in raw.chunks_exact_mut(4) {
+        if dark {
+            px[0] = (px[0] as f32 * 0.80) as u8;
+            px[1] = (px[1] as f32 * 0.80) as u8;
+            px[2] = (px[2] as f32 * 0.80) as u8;
+        } else {
+            let wash = |value: u8| (value as f32 + (255.0 - value as f32) * 0.16) as u8;
+            px[0] = wash(px[0]);
+            px[1] = wash(px[1]);
+            px[2] = wash(px[2]);
+        }
+    }
+    let Some(size) = IntSize::from_wh(target_w, target_h) else {
+        return Pixmap::new(1, 1).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+    };
+    Pixmap::from_vec(raw, size).unwrap_or_else(|| Pixmap::new(1, 1).unwrap())
 }
 
 fn release_canvas(canvas: &mut [u8]) {
