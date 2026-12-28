@@ -1,4 +1,5 @@
 mod clock_menu;
+mod control_center;
 mod draw;
 mod icons;
 mod model;
@@ -5801,6 +5802,7 @@ fn audio_thread(tx: channel::Sender<AppEvent>) {
             vol: snapshot.vol,
             muted: snapshot.muted,
             has_streams: snapshot.active_output_stream,
+            ..Default::default()
         };
         if state != last {
             last = state.clone();

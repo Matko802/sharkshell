@@ -1,0 +1,3460 @@
+use std::collections::HashSet;
+
+use serde_json::{json, Value};
+
+use crate::bar::model::{wifi_icon, DaemonState, WifiNetwork};
+
+pub const CARD_WIDTH: f32 = 356.0;
+pub const TILE_COLUMNS: usize = 4;
+pub const TILE_GAP: f32 = 10.0;
+pub const DRAG_THRESHOLD_SQ: f32 = 36.0;
+const LABEL_HEIGHTS: f32 = 14.0;
+
+fn snap(value: f32, scale: f32) -> f32 {
+    let d = if scale > 0.0 { scale } else { 1.0 };
+    (value * d).round() / d
+}
+
+fn js_round(value: f32) -> f32 {
+    (value + 0.5).floor()
+}
+
+fn parse_int(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(number) => number
+            .as_i64()
+            .or_else(|| number.as_f64().map(|item| item.trunc() as i64)),
+        Value::String(text) => text.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+fn clamped_span(span: u8) -> u8 {
+    if span == 2 { 2 } else { 1 }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TileId {
+    Wifi,
+    Bluetooth,
+    Performance,
+    Dnd,
+    DarkMode,
+    StaticRgb,
+    Transparency,
+    PauseWallpaper,
+    Visualizer,
+    StayAwake,
+}
+
+impl TileId {
+    pub const OPTIONAL: [TileId; 9] = [
+        TileId::Bluetooth,
+        TileId::Performance,
+        TileId::Dnd,
+        TileId::DarkMode,
+        TileId::StaticRgb,
+        TileId::Transparency,
+        TileId::PauseWallpaper,
+        TileId::Visualizer,
+        TileId::StayAwake,
+    ];
+
+    pub const ALL: [TileId; 10] = [
+        TileId::Wifi,
+        TileId::Bluetooth,
+        TileId::Performance,
+        TileId::Dnd,
+        TileId::DarkMode,
+        TileId::StaticRgb,
+        TileId::Transparency,
+        TileId::PauseWallpaper,
+        TileId::Visualizer,
+        TileId::StayAwake,
+    ];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TileId::Wifi => "wifi",
+            TileId::Bluetooth => "bluetooth",
+            TileId::Performance => "performance",
+            TileId::Dnd => "dnd",
+            TileId::DarkMode => "darkMode",
+            TileId::StaticRgb => "staticRgb",
+            TileId::Transparency => "transparency",
+            TileId::PauseWallpaper => "pauseWallpaper",
+            TileId::Visualizer => "visualizer",
+            TileId::StayAwake => "stayAwake",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "wifi" => Some(TileId::Wifi),
+            "bluetooth" => Some(TileId::Bluetooth),
+            "performance" => Some(TileId::Performance),
+            "dnd" => Some(TileId::Dnd),
+            "darkMode" => Some(TileId::DarkMode),
+            "staticRgb" => Some(TileId::StaticRgb),
+            "transparency" => Some(TileId::Transparency),
+            "pauseWallpaper" => Some(TileId::PauseWallpaper),
+            "visualizer" => Some(TileId::Visualizer),
+            "stayAwake" => Some(TileId::StayAwake),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tile {
+    pub id: TileId,
+    pub span: u8,
+    pub slot: i64,
+}
+
+impl Tile {
+    fn new(id: TileId, span: u8, slot: i64) -> Self {
+        Tile {
+            id,
+            span: clamped_span(span),
+            slot,
+        }
+    }
+}
+
+fn default_tiles() -> Vec<Tile> {
+    vec![
+        Tile::new(TileId::Wifi, 2, 0),
+        Tile::new(TileId::Bluetooth, 1, 2),
+    ]
+}
+
+pub fn slot_col(slot: i64) -> usize {
+    if slot < 0 {
+        return 0;
+    }
+    (slot as usize) % TILE_COLUMNS
+}
+
+pub fn slot_row(slot: i64) -> usize {
+    if slot < 0 {
+        return 0;
+    }
+    (slot as usize) / TILE_COLUMNS
+}
+
+pub fn tile_slots(tile: &Tile) -> Vec<usize> {
+    let span = clamped_span(tile.span);
+    if tile.slot < 0 {
+        return Vec::new();
+    }
+    if span == 2 && slot_col(tile.slot) > TILE_COLUMNS - 2 {
+        return Vec::new();
+    }
+    let slot = tile.slot as usize;
+    if span == 2 {
+        vec![slot, slot + 1]
+    } else {
+        vec![slot]
+    }
+}
+
+pub fn tile_taken(tiles: &[Tile], exclude: Option<TileId>) -> HashSet<usize> {
+    let mut taken = HashSet::new();
+    for tile in tiles {
+        if Some(tile.id) == exclude {
+            continue;
+        }
+        for slot in tile_slots(tile) {
+            taken.insert(slot);
+        }
+    }
+    taken
+}
+
+pub fn tile_fits_at(tile: &Tile, slot: i64, taken: &HashSet<usize>) -> bool {
+    if slot < 0 {
+        return false;
+    }
+    let span = clamped_span(tile.span);
+    let col = slot_col(slot);
+    if span == 2 && col > TILE_COLUMNS - 2 {
+        return false;
+    }
+    let slot_usize = slot as usize;
+    if taken.contains(&slot_usize) {
+        return false;
+    }
+    if span == 2 && taken.contains(&(slot_usize + 1)) {
+        return false;
+    }
+    true
+}
+
+pub fn find_free_slot(tile: &Tile, taken: &HashSet<usize>, start: i64) -> i64 {
+    let span = clamped_span(tile.span);
+    let mut slot = start.max(0);
+    loop {
+        let col = slot_col(slot);
+        if !(span == 2 && col > TILE_COLUMNS - 2) && tile_fits_at(tile, slot, taken) {
+            return slot;
+        }
+        slot += 1;
+    }
+}
+
+pub fn tile_from_value(value: &Value) -> Option<Tile> {
+    if !value.is_object() {
+        return None;
+    }
+    let id = value.get("id").and_then(Value::as_str)?;
+    let id = TileId::parse(id)?;
+    let span = match value.get("span").and_then(parse_int) {
+        Some(2) => 2,
+        _ => 1,
+    };
+    let slot = value.get("slot").and_then(parse_int).unwrap_or(-1);
+    Some(Tile { id, span, slot })
+}
+
+pub fn sanitize_tiles(value: &Value) -> Vec<Tile> {
+    let Some(list) = value.as_array() else {
+        return Vec::new();
+    };
+    let mut unique = Vec::new();
+    let mut seen = HashSet::new();
+    for item in list {
+        let Some(tile) = tile_from_value(item) else {
+            continue;
+        };
+        if !seen.insert(tile.id) {
+            continue;
+        }
+        unique.push(tile);
+    }
+    let mut placed = Vec::new();
+    let mut taken = HashSet::new();
+    for mut tile in unique {
+        if tile.slot < 0 || !tile_fits_at(&tile, tile.slot, &taken) {
+            tile.slot = find_free_slot(&tile, &taken, 0);
+        }
+        for slot in tile_slots(&tile) {
+            taken.insert(slot);
+        }
+        placed.push(tile);
+    }
+    placed
+}
+
+pub fn tile_index(tiles: &[Tile], id: TileId) -> Option<usize> {
+    tiles.iter().position(|tile| tile.id == id)
+}
+
+pub fn tile_span(tiles: &[Tile], id: TileId) -> u8 {
+    tile_index(tiles, id)
+        .map(|index| clamped_span(tiles[index].span))
+        .unwrap_or(1)
+}
+
+pub fn unused_tile_ids(tiles: &[Tile]) -> Vec<TileId> {
+    TileId::ALL
+        .iter()
+        .copied()
+        .filter(|id| tile_index(tiles, *id).is_none())
+        .collect()
+}
+
+pub fn add_tile(tiles: &mut Vec<Tile>, id: TileId) -> bool {
+    if tile_index(tiles, id).is_some() {
+        return false;
+    }
+    let taken = tile_taken(tiles, None);
+    let mut start = 0;
+    for slot in &taken {
+        let slot = *slot as i64;
+        if slot >= start {
+            start = slot + 1;
+        }
+    }
+    let mut tile = Tile::new(id, 1, 0);
+    tile.slot = find_free_slot(&tile, &taken, start);
+    tiles.push(tile);
+    true
+}
+
+pub fn remove_tile(tiles: &mut Vec<Tile>, id: TileId) -> bool {
+    let Some(index) = tile_index(tiles, id) else {
+        return false;
+    };
+    tiles.remove(index);
+    true
+}
+
+pub fn set_tile_span(tiles: &mut [Tile], id: TileId, span: u8) -> bool {
+    let Some(index) = tile_index(tiles, id) else {
+        return false;
+    };
+    let value = if span == 2 { 2 } else { 1 };
+    let current = tiles[index].clone();
+    if clamped_span(current.span) == value {
+        return false;
+    }
+    let taken = tile_taken(tiles, Some(id));
+    let mut next = Tile::new(id, value, current.slot);
+    let mut slot = current.slot;
+    if !tile_fits_at(&next, slot, &taken) {
+        if value == 2 && slot >= 0 && slot_col(slot) > 0 {
+            slot -= 1;
+        }
+        if !tile_fits_at(&next, slot, &taken) {
+            slot = find_free_slot(&next, &taken, 0);
+        }
+    }
+    next.slot = slot;
+    tiles[index] = next;
+    true
+}
+
+pub fn move_tile_to(tiles: &mut [Tile], id: TileId, target_slot: i64) -> bool {
+    let Some(index) = tile_index(tiles, id) else {
+        return false;
+    };
+    if target_slot < 0 {
+        return false;
+    }
+    let tile = tiles[index].clone();
+    if tile.slot == target_slot {
+        return false;
+    }
+    let taken = tile_taken(tiles, Some(id));
+    if tile_fits_at(&tile, target_slot, &taken) {
+        tiles[index].slot = target_slot;
+        return true;
+    }
+    let target = target_slot as usize;
+    let Some(other_index) = tiles
+        .iter()
+        .enumerate()
+        .find(|(other, item)| *other != index && tile_slots(item).contains(&target))
+        .map(|(other, _)| other)
+    else {
+        return false;
+    };
+    let other = tiles[other_index].clone();
+    let other_taken: HashSet<usize> = tiles
+        .iter()
+        .filter(|item| item.id != id && item.id != other.id)
+        .flat_map(tile_slots)
+        .collect();
+    let moved = Tile {
+        id: tile.id,
+        span: clamped_span(tile.span),
+        slot: other.slot,
+    };
+    let swapped = Tile {
+        id: other.id,
+        span: clamped_span(other.span),
+        slot: tile.slot,
+    };
+    if !tile_fits_at(&moved, other.slot, &other_taken)
+        || !tile_fits_at(&swapped, tile.slot, &other_taken)
+    {
+        return false;
+    }
+    tiles[index] = moved;
+    tiles[other_index] = swapped;
+    true
+}
+
+pub fn drag_passed_threshold(dx: f32, dy: f32) -> bool {
+    dx * dx + dy * dy >= DRAG_THRESHOLD_SQ
+}
+
+pub fn tile_drag_target_slot(tile: &Tile, dx: f32, dy: f32, slot_size: f32, gap: f32) -> i64 {
+    let span = clamped_span(tile.span);
+    let step = slot_size + gap;
+    if !(step > 0.0) || tile.slot < 0 {
+        return if tile.slot >= 0 { tile.slot } else { -1 };
+    }
+    let origin_col = slot_col(tile.slot) as f32;
+    let origin_row = slot_row(tile.slot) as f32;
+    let max_col = (TILE_COLUMNS as i64 - span as i64) as f32;
+    let col = js_round((origin_col * step + dx) / step).clamp(0.0, max_col);
+    let row = js_round((origin_row * step + dy) / step).max(0.0);
+    (row * TILE_COLUMNS as f32 + col) as i64
+}
+
+pub fn tiles_to_json(tiles: &[Tile]) -> Value {
+    Value::Array(
+        tiles
+            .iter()
+            .map(|tile| {
+                json!({
+                    "id": tile.id.as_str(),
+                    "span": clamped_span(tile.span),
+                    "slot": tile.slot,
+                })
+            })
+            .collect(),
+    )
+}
+
+pub fn tiles_persist_message(tiles: &[Tile]) -> Value {
+    json!({
+        "op": "settings.store.set",
+        "section": "quickSettings",
+        "key": "tiles",
+        "value": tiles_to_json(tiles),
+    })
+}
+
+pub fn bluetooth_on(daemon: &DaemonState) -> bool {
+    daemon.bluetooth.available && daemon.bluetooth.enabled
+}
+
+pub fn wifi_toggle_checked(daemon: &DaemonState) -> bool {
+    if !daemon.net_wifi_pending.is_empty() {
+        daemon.net_wifi_pending == "on"
+    } else {
+        daemon.net_radio == "enabled"
+    }
+}
+
+pub fn eth_connected(state: &str) -> bool {
+    state.starts_with("connected")
+}
+
+pub fn eth_usable(state: &str) -> bool {
+    state != "unavailable" && state != "unmanaged"
+}
+
+pub fn eth_checked(daemon: &DaemonState, name: &str) -> bool {
+    if let Some(value) = daemon.net_eth_pending.get(name) {
+        return *value;
+    }
+    daemon
+        .net_eth
+        .iter()
+        .find(|device| device.name == name)
+        .is_some_and(|device| eth_connected(&device.state))
+}
+
+pub fn any_ethernet_connected(daemon: &DaemonState) -> bool {
+    daemon
+        .net_eth
+        .iter()
+        .any(|device| eth_checked(daemon, &device.name))
+}
+
+pub fn network_icon(daemon: &DaemonState) -> &'static str {
+    if !daemon.net_wifi_present {
+        return "network-wired";
+    }
+    if daemon.net_kind == "eth" {
+        return "network-wired";
+    }
+    if wifi_toggle_checked(daemon) {
+        wifi_icon(daemon.net_sig)
+    } else {
+        "wifi-off"
+    }
+}
+
+pub fn network_checked(daemon: &DaemonState) -> bool {
+    if daemon.net_wifi_present {
+        wifi_toggle_checked(daemon)
+    } else {
+        any_ethernet_connected(daemon)
+    }
+}
+
+pub fn perf_mode_name(daemon: &DaemonState) -> &'static str {
+    if daemon.perf_mode == "performance" {
+        "Performance"
+    } else if daemon.perf_mode == "power-saver" {
+        "Power Saver"
+    } else {
+        "Balanced"
+    }
+}
+
+pub fn audio_mic_icon(daemon: &DaemonState) -> &'static str {
+    if daemon.audio.mic_muted {
+        "mic-muted"
+    } else {
+        "mic"
+    }
+}
+
+pub fn stream_icon(level: f64, muted: bool) -> &'static str {
+    if muted {
+        "audio-volume-muted"
+    } else if level <= 0.3 {
+        "audio-volume-low"
+    } else if level < 0.65 {
+        "audio-volume-medium"
+    } else {
+        "audio-volume-high"
+    }
+}
+
+pub fn brightness_icon(brightness: f32) -> &'static str {
+    if brightness < 0.25 {
+        "brightness-low"
+    } else {
+        "brightness-high"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TilePresentation {
+    pub label: &'static str,
+    pub icon: &'static str,
+    pub checked: bool,
+    pub interactive: bool,
+}
+
+pub fn tile_presentation(id: TileId, daemon: &DaemonState) -> TilePresentation {
+    match id {
+        TileId::Wifi => TilePresentation {
+            label: if daemon.net_wifi_present {
+                "Wi-Fi"
+            } else {
+                "Ethernet"
+            },
+            icon: network_icon(daemon),
+            checked: network_checked(daemon),
+            interactive: true,
+        },
+        TileId::Bluetooth => TilePresentation {
+            label: "Bluetooth",
+            icon: if bluetooth_on(daemon) {
+                "bluetooth"
+            } else {
+                "bluetooth-off"
+            },
+            checked: bluetooth_on(daemon),
+            interactive: daemon.bluetooth.available,
+        },
+        TileId::Performance => TilePresentation {
+            label: perf_mode_name(daemon),
+            icon: if daemon.perf_mode == "performance" {
+                "cpu"
+            } else if daemon.perf_mode == "power-saver" {
+                "hibernate"
+            } else {
+                "tune"
+            },
+            checked: true,
+            interactive: true,
+        },
+        TileId::Dnd => TilePresentation {
+            label: "Do Not Disturb",
+            icon: "do-not-disturb-on",
+            checked: daemon.notif_dnd,
+            interactive: true,
+        },
+        TileId::DarkMode => TilePresentation {
+            label: "Dark Mode",
+            icon: if daemon.theme.dark {
+                "dark-mode"
+            } else {
+                "light-mode"
+            },
+            checked: daemon.theme.dark,
+            interactive: true,
+        },
+        TileId::StaticRgb => TilePresentation {
+            label: "Static Colors",
+            icon: "brightness",
+            checked: daemon.rgb_enabled,
+            interactive: daemon.rgb_available,
+        },
+        TileId::Transparency => TilePresentation {
+            label: "Transparency",
+            icon: "opacity",
+            checked: daemon.theme.transparent,
+            interactive: true,
+        },
+        TileId::PauseWallpaper => TilePresentation {
+            label: "Pause Wallpaper",
+            icon: if daemon.wallpaper_pause_mode == "off" {
+                "player-play"
+            } else {
+                "player-pause"
+            },
+            checked: daemon.wallpaper_pause_mode != "off",
+            interactive: true,
+        },
+        TileId::Visualizer => TilePresentation {
+            label: "Visualizer",
+            icon: "equalizer",
+            checked: daemon.vis_topbar,
+            interactive: daemon.vis_available,
+        },
+        TileId::StayAwake => TilePresentation {
+            label: "Stay Awake",
+            icon: if daemon.idle_stay_awake {
+                "coffee"
+            } else {
+                "coffee-off"
+            },
+            checked: daemon.idle_stay_awake,
+            interactive: true,
+        },
+    }
+}
+
+pub fn tile_label(id: TileId, daemon: &DaemonState) -> &'static str {
+    tile_presentation(id, daemon).label
+}
+
+pub fn tile_icon(id: TileId, daemon: &DaemonState) -> &'static str {
+    tile_presentation(id, daemon).icon
+}
+
+pub fn tile_checked(id: TileId, daemon: &DaemonState) -> bool {
+    tile_presentation(id, daemon).checked
+}
+
+pub fn tile_interactive(id: TileId, daemon: &DaemonState) -> bool {
+    tile_presentation(id, daemon).interactive
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlSlider {
+    Volume,
+    Mic,
+    Brightness,
+    Stream(i64),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CardAction {
+    HeaderSettings,
+    HeaderPower,
+    Slider {
+        id: ControlSlider,
+        value: f32,
+    },
+    SliderDrag {
+        delta: i64,
+    },
+    ToggleTile(TileId),
+    VolumeMute,
+    MicMute,
+    StreamMute {
+        id: i64,
+    },
+    NetworkScan,
+    NetworkConnect {
+        ssid: String,
+        password: String,
+    },
+    NetworkForget {
+        ssid: String,
+    },
+    EthernetToggle {
+        device: String,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ActionOutcome {
+    pub messages: Vec<Value>,
+    pub spawn_power: bool,
+}
+
+impl ActionOutcome {
+    fn message(message: Value) -> Self {
+        ActionOutcome {
+            messages: vec![message],
+            spawn_power: false,
+        }
+    }
+}
+
+pub fn slider_message(id: ControlSlider, value: f32) -> Value {
+    let value = if value.is_finite() { value } else { 0.0 };
+    match id {
+        ControlSlider::Volume => {
+            let pct = (value.clamp(0.0, 1.0) * 100.0).round() as i64;
+            json!({"op": "audio.setVol", "value": pct})
+        }
+        ControlSlider::Mic => {
+            let pct = (value.clamp(0.0, 1.0) * 100.0).round() as i64;
+            json!({"op": "audio.setMicVol", "value": pct})
+        }
+        ControlSlider::Brightness => {
+            let clamped = value.clamp(0.0, 1.0);
+            json!({"op": "brightness.set", "value": clamped})
+        }
+        ControlSlider::Stream(id) => {
+            let pct = (value.clamp(0.0, 1.0) * 100.0).round() as i64;
+            json!({"op": "audio.setStreamVol", "id": id, "value": pct})
+        }
+    }
+}
+
+pub fn tile_toggle_message(id: TileId, daemon: &DaemonState) -> Option<Value> {
+    if !tile_interactive(id, daemon) {
+        return None;
+    }
+    match id {
+        TileId::Wifi => None,
+        TileId::Bluetooth => Some(json!({
+            "op": "bluetooth.setEnabled",
+            "enabled": !bluetooth_on(daemon),
+        })),
+        TileId::Performance => Some(json!({"op": "perf.cycle"})),
+        TileId::Dnd => Some(json!({
+            "op": "notif.dnd",
+            "value": !daemon.notif_dnd,
+        })),
+        TileId::DarkMode => Some(json!({
+            "op": "theme.setDark",
+            "dark": !daemon.theme.dark,
+        })),
+        TileId::StaticRgb => Some(json!({
+            "op": "rgb.setEnabled",
+            "enabled": !daemon.rgb_enabled,
+        })),
+        TileId::Transparency => Some(json!({"op": "transparency.toggle"})),
+        TileId::PauseWallpaper => Some(json!({
+            "op": "wallpaper.setPauseMode",
+            "mode": if daemon.wallpaper_pause_mode == "off" {
+                "fullscreen"
+            } else {
+                "off"
+            },
+        })),
+        TileId::Visualizer => Some(json!({
+            "op": "visualizer.setTopbar",
+            "value": !daemon.vis_topbar,
+        })),
+        TileId::StayAwake => Some(json!({
+            "op": "idle.setStayAwake",
+            "value": !daemon.idle_stay_awake,
+        })),
+    }
+}
+
+pub fn wifi_toggle_message(daemon: &DaemonState) -> Value {
+    let on = !wifi_toggle_checked(daemon);
+    json!({"op": "net.toggleWifi", "on": on})
+}
+
+pub fn scan_message(daemon: &DaemonState) -> Option<Value> {
+    if !daemon.net_wifi_present || !wifi_toggle_checked(daemon) {
+        return None;
+    }
+    Some(json!({"op": "net.scan"}))
+}
+
+pub fn network_row_is_active(daemon: &DaemonState, network: &WifiNetwork) -> bool {
+    network.active || network.ssid == daemon.net_active_ssid
+}
+
+pub fn network_row_needs_password(daemon: &DaemonState, network: &WifiNetwork) -> bool {
+    network.secure
+        && (!daemon.net_known_ssids.contains(&network.ssid)
+            || network.ssid == daemon.net_failed_ssid)
+}
+
+pub fn connect_message(daemon: &DaemonState, ssid: &str, password: &str) -> Option<Value> {
+    if ssid.is_empty() || !daemon.net_connecting.is_empty() {
+        return None;
+    }
+    if ssid == daemon.net_active_ssid {
+        return None;
+    }
+    if daemon
+        .net_networks
+        .iter()
+        .any(|network| network.ssid == ssid && network.active)
+    {
+        return None;
+    }
+    Some(json!({
+        "op": "net.connect",
+        "ssid": ssid,
+        "password": password,
+    }))
+}
+
+pub fn forget_message(daemon: &DaemonState, ssid: &str) -> Option<Value> {
+    if !daemon.net_known_ssids.iter().any(|item| item == ssid) {
+        return None;
+    }
+    Some(json!({"op": "net.forget", "ssid": ssid}))
+}
+
+pub fn ethernet_toggle_message(daemon: &DaemonState, device: &str) -> Option<Value> {
+    let entry = daemon.net_eth.iter().find(|item| item.name == device)?;
+    if !eth_usable(&entry.state) {
+        return None;
+    }
+    Some(json!({
+        "op": "net.setEthernet",
+        "device": device,
+        "on": !eth_checked(daemon, device),
+    }))
+}
+
+pub fn map_action(action: CardAction, daemon: &DaemonState, screen: Option<&str>) -> ActionOutcome {
+    match action {
+        CardAction::HeaderSettings => ActionOutcome::message(json!({
+            "op": "ui.settings.openTab",
+            "tab": 0,
+            "screen": screen.unwrap_or(""),
+        })),
+        CardAction::HeaderPower => ActionOutcome {
+            messages: vec![json!({"op": "ui.control.close"})],
+            spawn_power: true,
+        },
+        CardAction::Slider { id, value } => {
+            ActionOutcome::message(slider_message(id, value))
+        }
+        CardAction::SliderDrag { delta } => {
+            if delta == 0 {
+                ActionOutcome::default()
+            } else {
+                ActionOutcome::message(json!({
+                    "op": "ui.control.sliderDrags",
+                    "delta": delta,
+                }))
+            }
+        }
+        CardAction::ToggleTile(id) => match tile_toggle_message(id, daemon) {
+            Some(message) => ActionOutcome::message(message),
+            None => ActionOutcome::default(),
+        },
+        CardAction::VolumeMute => {
+            ActionOutcome::message(json!({"op": "audio.toggleMute"}))
+        }
+        CardAction::MicMute => {
+            ActionOutcome::message(json!({"op": "audio.toggleMicMute"}))
+        }
+        CardAction::StreamMute { id } => {
+            ActionOutcome::message(json!({"op": "audio.toggleStreamMute", "id": id}))
+        }
+        CardAction::NetworkScan => match scan_message(daemon) {
+            Some(message) => ActionOutcome::message(message),
+            None => ActionOutcome::default(),
+        },
+        CardAction::NetworkConnect { ssid, password } => {
+            match connect_message(daemon, &ssid, &password) {
+                Some(message) => ActionOutcome::message(message),
+                None => ActionOutcome::default(),
+            }
+        }
+        CardAction::NetworkForget { ssid } => match forget_message(daemon, &ssid) {
+            Some(message) => ActionOutcome::message(message),
+            None => ActionOutcome::default(),
+        },
+        CardAction::EthernetToggle { device } => match ethernet_toggle_message(daemon, &device) {
+            Some(message) => ActionOutcome::message(message),
+            None => ActionOutcome::default(),
+        },
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasswordKey {
+    Char(char),
+    Backspace,
+    Enter,
+    Escape,
+}
+
+#[derive(Clone, Debug)]
+pub struct ControlCenter {
+    pub active: bool,
+    pub editing: bool,
+    pub volume_expanded: bool,
+    pub net_expanded: bool,
+    pub tiles: Vec<Tile>,
+    pub drag_tile: Option<TileId>,
+    pub drag_target_slot: i64,
+    pub drag_start: (f32, f32),
+    pub drag_pointer: (f32, f32),
+    pub password_for: String,
+    pub password_input: String,
+    pub scroll: f32,
+    pub net_scroll: f32,
+}
+
+impl Default for ControlCenter {
+    fn default() -> Self {
+        ControlCenter {
+            active: false,
+            editing: false,
+            volume_expanded: false,
+            net_expanded: false,
+            tiles: default_tiles(),
+            drag_tile: None,
+            drag_target_slot: -1,
+            drag_start: (0.0, 0.0),
+            drag_pointer: (0.0, 0.0),
+            password_for: String::new(),
+            password_input: String::new(),
+            scroll: 0.0,
+            net_scroll: 0.0,
+        }
+    }
+}
+
+impl ControlCenter {
+    pub fn reset_for_open(&mut self) {
+        self.net_expanded = false;
+        self.volume_expanded = false;
+        self.password_for.clear();
+        self.password_input.clear();
+        self.editing = false;
+        self.scroll = 0.0;
+        self.net_scroll = 0.0;
+        self.cancel_tile_drag();
+    }
+
+    pub fn set_active(&mut self, active: bool) {
+        if active && !self.active {
+            self.reset_for_open();
+        }
+        self.active = active;
+    }
+
+    pub fn sync_from_daemon(&mut self, daemon: &DaemonState) {
+        if daemon.audio.streams.is_empty() {
+            self.volume_expanded = false;
+        }
+        if !daemon.net_wifi_present && daemon.net_eth.is_empty() {
+            self.net_expanded = false;
+        }
+    }
+
+    pub fn load_tiles(&mut self, settings_data: &Value) -> bool {
+        let stored = settings_data
+            .get("quickSettings")
+            .and_then(|value| value.get("tiles"));
+        let Some(Value::Array(_)) = stored else {
+            return false;
+        };
+        let next = sanitize_tiles(stored.unwrap_or(&Value::Null));
+        if next == self.tiles {
+            return false;
+        }
+        self.tiles = next;
+        true
+    }
+
+    pub fn persist_tiles_message(&self) -> Value {
+        tiles_persist_message(&self.tiles)
+    }
+
+    pub fn has_audio_streams(&self, daemon: &DaemonState) -> bool {
+        !daemon.audio.streams.is_empty()
+    }
+
+    pub fn tile_span(&self, id: TileId) -> u8 {
+        tile_span(&self.tiles, id)
+    }
+
+    pub fn unused_tiles(&self) -> Vec<TileId> {
+        unused_tile_ids(&self.tiles)
+    }
+
+    pub fn add_tile(&mut self, id: TileId) -> bool {
+        add_tile(&mut self.tiles, id)
+    }
+
+    pub fn remove_tile(&mut self, id: TileId) -> bool {
+        remove_tile(&mut self.tiles, id)
+    }
+
+    pub fn set_tile_span(&mut self, id: TileId, span: u8) -> bool {
+        set_tile_span(&mut self.tiles, id, span)
+    }
+
+    pub fn move_tile_to(&mut self, id: TileId, target_slot: i64) -> bool {
+        move_tile_to(&mut self.tiles, id, target_slot)
+    }
+
+    pub fn toggle_editing(&mut self) {
+        self.editing = !self.editing;
+        if self.editing {
+            self.net_expanded = false;
+        } else {
+            self.cancel_tile_drag();
+        }
+    }
+
+    pub fn close_network_panel(&mut self) {
+        self.net_expanded = false;
+    }
+
+    pub fn begin_tile_drag(&mut self, id: TileId, x: f32, y: f32) {
+        let Some(index) = tile_index(&self.tiles, id) else {
+            return;
+        };
+        let slot = self.tiles[index].slot;
+        self.drag_tile = Some(id);
+        self.drag_target_slot = if slot >= 0 { slot } else { 0 };
+        self.drag_start = (x, y);
+        self.drag_pointer = (x, y);
+    }
+
+    pub fn update_tile_drag(&mut self, x: f32, y: f32, slot_size: f32, gap: f32) {
+        let Some(id) = self.drag_tile else {
+            return;
+        };
+        let Some(index) = tile_index(&self.tiles, id) else {
+            return;
+        };
+        self.drag_pointer = (x, y);
+        let dx = x - self.drag_start.0;
+        let dy = y - self.drag_start.1;
+        self.drag_target_slot = tile_drag_target_slot(&self.tiles[index], dx, dy, slot_size, gap);
+    }
+
+    pub fn cancel_tile_drag(&mut self) {
+        self.drag_tile = None;
+        self.drag_target_slot = -1;
+        self.drag_start = (0.0, 0.0);
+        self.drag_pointer = (0.0, 0.0);
+    }
+
+    pub fn end_tile_drag(&mut self) -> bool {
+        let Some(id) = self.drag_tile else {
+            return false;
+        };
+        let target = self.drag_target_slot;
+        let changed = if target >= 0 {
+            move_tile_to(&mut self.tiles, id, target)
+        } else {
+            false
+        };
+        self.cancel_tile_drag();
+        changed
+    }
+
+    pub fn drag_offset(&self) -> (f32, f32) {
+        if self.drag_tile.is_some() {
+            (
+                self.drag_pointer.0 - self.drag_start.0,
+                self.drag_pointer.1 - self.drag_start.1,
+            )
+        } else {
+            (0.0, 0.0)
+        }
+    }
+
+    pub fn network_circle_click(&mut self, daemon: &DaemonState) -> Option<Value> {
+        if daemon.net_wifi_present {
+            let message = wifi_toggle_message(daemon);
+            if wifi_toggle_checked(daemon) {
+                self.net_expanded = false;
+            }
+            Some(message)
+        } else {
+            self.net_expanded = !self.net_expanded;
+            None
+        }
+    }
+
+    pub fn network_body_click(&mut self, daemon: &DaemonState) -> Option<Value> {
+        let message = if daemon.net_wifi_present && !wifi_toggle_checked(daemon) {
+            Some(wifi_toggle_message(daemon))
+        } else {
+            None
+        };
+        self.net_expanded = !self.net_expanded;
+        message
+    }
+
+    pub fn click_network_row(&mut self, daemon: &DaemonState, ssid: &str) -> Option<Value> {
+        if !daemon.net_connecting.is_empty() {
+            return None;
+        }
+        let network = daemon.net_networks.iter().find(|item| item.ssid == ssid)?;
+        if network_row_is_active(daemon, network) {
+            return None;
+        }
+        if network_row_needs_password(daemon, network) {
+            self.password_for = ssid.to_string();
+            self.password_input.clear();
+            return None;
+        }
+        connect_message(daemon, ssid, "")
+    }
+
+    pub fn forget_network(&mut self, daemon: &DaemonState, ssid: &str) -> Option<Value> {
+        forget_message(daemon, ssid)
+    }
+
+    pub fn password_push(&mut self, ch: char) {
+        if !self.password_for.is_empty() {
+            self.password_input.push(ch);
+        }
+    }
+
+    pub fn password_backspace(&mut self) {
+        if !self.password_for.is_empty() {
+            self.password_input.pop();
+        }
+    }
+
+    pub fn password_cancel(&mut self) {
+        self.password_for.clear();
+        self.password_input.clear();
+    }
+
+    pub fn submit_password(&mut self, daemon: &DaemonState) -> Option<Value> {
+        if self.password_for.is_empty() {
+            return None;
+        }
+        let ssid = std::mem::take(&mut self.password_for);
+        let password = std::mem::take(&mut self.password_input);
+        connect_message(daemon, &ssid, &password)
+    }
+
+    pub fn password_key(&mut self, daemon: &DaemonState, key: PasswordKey) -> Option<Value> {
+        match key {
+            PasswordKey::Char(ch) => {
+                self.password_push(ch);
+                None
+            }
+            PasswordKey::Backspace => {
+                self.password_backspace();
+                None
+            }
+            PasswordKey::Enter => self.submit_password(daemon),
+            PasswordKey::Escape => {
+                self.password_cancel();
+                None
+            }
+        }
+    }
+
+    pub fn layout_params(&self, screen_height: f32, dpr: f32) -> LayoutParams {
+        let (drag_dx, drag_dy) = self.drag_offset();
+        LayoutParams {
+            screen_height,
+            dpr,
+            scroll: self.scroll,
+            editing: self.editing,
+            volume_expanded: self.volume_expanded,
+            net_expanded: self.net_expanded,
+            password_for: self.password_for.clone(),
+            drag_tile: self.drag_tile,
+            drag_target_slot: self.drag_target_slot,
+            drag_dx,
+            drag_dy,
+            net_scroll: self.net_scroll,
+        }
+    }
+
+    pub fn layout(
+        &self,
+        daemon: &DaemonState,
+        screen_height: f32,
+        dpr: f32,
+    ) -> ControlLayout {
+        let params = self.layout_params(screen_height, dpr);
+        ControlLayout::build(daemon, &self.tiles, &params)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct LayoutParams {
+    pub screen_height: f32,
+    pub dpr: f32,
+    pub scroll: f32,
+    pub editing: bool,
+    pub volume_expanded: bool,
+    pub net_expanded: bool,
+    pub password_for: String,
+    pub drag_tile: Option<TileId>,
+    pub drag_target_slot: i64,
+    pub drag_dx: f32,
+    pub drag_dy: f32,
+    pub net_scroll: f32,
+}
+
+impl Default for LayoutParams {
+    fn default() -> Self {
+        LayoutParams {
+            screen_height: 900.0,
+            dpr: 1.0,
+            scroll: 0.0,
+            editing: false,
+            volume_expanded: false,
+            net_expanded: false,
+            password_for: String::new(),
+            drag_tile: None,
+            drag_target_slot: -1,
+            drag_dx: 0.0,
+            drag_dy: 0.0,
+            net_scroll: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Rect { x, y, w, h }
+    }
+
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HeaderButton {
+    Settings,
+    Edit,
+    Power,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ControlHit {
+    Header(HeaderButton),
+    VolumeMute,
+    VolumeExpand,
+    MicMute,
+    Slider(ControlSlider),
+    StreamMute(i64),
+    TileCircle(TileId),
+    TileBody(TileId),
+    TileRemove(TileId),
+    TileResize(TileId),
+    TileDrag(TileId),
+    UnusedTile(TileId),
+    NetworkClose,
+    NetworkRefresh,
+    EthernetToggle(String),
+    NetworkRow(String),
+    NetworkForget(String),
+    PasswordInput,
+    PasswordCancel,
+    PasswordConnect,
+}
+
+#[derive(Clone, Debug)]
+struct SliderBox {
+    rect: Rect,
+    id: ControlSlider,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ControlLayout {
+    hits: Vec<(f32, f32, f32, f32, ControlHit)>,
+    sliders: Vec<SliderBox>,
+    pub card_width: f32,
+    pub card_height: f32,
+    pub margin: f32,
+    pub content_x: f32,
+    pub content_y: f32,
+    pub content_width: f32,
+    pub viewport_height: f32,
+    pub content_height: f32,
+    pub scroll: f32,
+    pub max_scroll: f32,
+    pub tile_slot_size: f32,
+    pub tile_step: f32,
+    pub grid_x: f32,
+    pub grid_y: f32,
+    pub grid_height: f32,
+    pub empty_slots: Vec<usize>,
+    pub drag_target_rect: Option<Rect>,
+    pub app_shown: bool,
+    pub unused_shown: bool,
+    pub net_shown: bool,
+    pub grid_shown: bool,
+    pub net_scroll: f32,
+    pub net_list_rect: Option<Rect>,
+    pub net_list_content_height: f32,
+    pub net_max_scroll: f32,
+}
+
+struct HitCollector {
+    margin: f32,
+    scroll: f32,
+    content_width: f32,
+    view_y0: f32,
+    view_y1: f32,
+    hits: Vec<(f32, f32, f32, f32, ControlHit)>,
+    sliders: Vec<SliderBox>,
+}
+
+impl HitCollector {
+    fn screen_rect(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect::new(self.margin + x, self.margin + y - self.scroll, w, h)
+    }
+
+    fn push_clipped(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        clip_y: Option<(f32, f32)>,
+        hit: ControlHit,
+    ) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let mut y0 = y.max(self.view_y0);
+        let mut y1 = (y + h).min(self.view_y1);
+        if let Some((clip0, clip1)) = clip_y {
+            y0 = y0.max(clip0);
+            y1 = y1.min(clip1);
+        }
+        let x0 = x.max(0.0);
+        let x1 = (x + w).min(self.content_width);
+        if y1 <= y0 || x1 <= x0 {
+            return;
+        }
+        self.hits.push((
+            self.margin + x0,
+            self.margin + y0 - self.scroll,
+            x1 - x0,
+            y1 - y0,
+            hit,
+        ));
+    }
+
+    fn push(&mut self, x: f32, y: f32, w: f32, h: f32, hit: ControlHit) {
+        self.push_clipped(x, y, w, h, None, hit);
+    }
+
+    fn add_slider(&mut self, id: ControlSlider, x: f32, y: f32, w: f32, h: f32) {
+        let rect = self.screen_rect(x, y, w, h);
+        self.sliders.push(SliderBox { rect, id });
+        self.push(x, y, w, h, ControlHit::Slider(id));
+    }
+}
+
+struct NetPlan {
+    card_y: f32,
+    card_h: f32,
+    header_y: f32,
+    eth_row_ys: Vec<f32>,
+    prompt_y: Option<f32>,
+    list_y: Option<f32>,
+    list_h: f32,
+    list_content_height: f32,
+}
+
+fn plan_network(
+    daemon: &DaemonState,
+    password_for: &str,
+    card_y: f32,
+) -> NetPlan {
+    let mut cursor = card_y + 10.0;
+    let header_y = cursor;
+    cursor += 26.0;
+    let mut eth_row_ys = Vec::new();
+    if !daemon.net_eth.is_empty() {
+        cursor += 6.0;
+        cursor += LABEL_HEIGHTS;
+        for _ in &daemon.net_eth {
+            cursor += 6.0;
+            eth_row_ys.push(cursor);
+            cursor += 34.0;
+        }
+    }
+    if daemon.net_wifi_present {
+        cursor += 6.0;
+        cursor += LABEL_HEIGHTS;
+    }
+    let mut prompt_y = None;
+    if !password_for.is_empty() && daemon.net_wifi_present {
+        cursor += 6.0;
+        prompt_y = Some(cursor);
+        cursor += 14.0 + 6.0 + 30.0 + 6.0 + 28.0;
+    }
+    let mut list_y = None;
+    let mut list_h = 0.0;
+    let mut list_content_height = 0.0;
+    if daemon.net_wifi_present {
+        if !daemon.net_networks.is_empty() {
+            cursor += 6.0;
+            list_y = Some(cursor);
+            let count = daemon.net_networks.len() as f32;
+            list_content_height = count * 28.0 + (count - 1.0).max(0.0) * 2.0;
+            list_h = list_content_height.min(150.0);
+            cursor += list_h;
+        } else {
+            cursor += 6.0;
+            cursor += LABEL_HEIGHTS;
+        }
+    }
+    let card_h = (cursor - (card_y + 10.0)) + 20.0;
+    NetPlan {
+        card_y,
+        card_h,
+        header_y,
+        eth_row_ys,
+        prompt_y,
+        list_y,
+        list_h,
+        list_content_height,
+    }
+}
+
+impl ControlLayout {
+    pub fn build(daemon: &DaemonState, tiles: &[Tile], params: &LayoutParams) -> ControlLayout {
+        let dpr = if params.dpr > 0.0 { params.dpr } else { 1.0 };
+        let card_width = snap(CARD_WIDTH, dpr);
+        let margin = snap(16.0, dpr);
+        let content_width = (card_width - 2.0 * margin).max(0.0);
+        let slot_size = ((content_width - (TILE_COLUMNS as f32 - 1.0) * TILE_GAP)
+            / TILE_COLUMNS as f32)
+            .max(0.0);
+        let tile_step = slot_size + TILE_GAP;
+        let has_streams = !daemon.audio.streams.is_empty();
+        let has_eth = !daemon.net_eth.is_empty();
+        let grid_shown = !tiles.is_empty()
+            && (params.editing
+                || tiles
+                    .iter()
+                    .any(|tile| tile.id != TileId::Wifi || daemon.net_wifi_present || has_eth));
+        let mut max_row: i64 = -1;
+        for tile in tiles {
+            for slot in tile_slots(tile) {
+                let row = (slot / TILE_COLUMNS) as i64;
+                if row > max_row {
+                    max_row = row;
+                }
+            }
+        }
+        let mut rows = max_row + 1;
+        if params.editing {
+            rows += 1;
+        }
+        if params.drag_tile.is_some() && params.drag_target_slot >= 0 {
+            let target_row = params.drag_target_slot / TILE_COLUMNS as i64 + 1;
+            if target_row > rows {
+                rows = target_row;
+            }
+        }
+        let grid_rows = rows.max(1) as usize;
+        let grid_height =
+            grid_rows as f32 * slot_size + (grid_rows as f32 - 1.0).max(0.0) * TILE_GAP;
+        let occupied: HashSet<usize> = tiles.iter().flat_map(tile_slots).collect();
+        let empty_rows = grid_rows + if params.editing { 0 } else { 1 };
+        let empty_slots: Vec<usize> = (0..empty_rows * TILE_COLUMNS)
+            .filter(|slot| !occupied.contains(slot))
+            .collect();
+        let unused = unused_tile_ids(tiles);
+        let unused_shown = params.editing && !unused.is_empty();
+        let unused_rows = if unused_shown {
+            (unused.len() + TILE_COLUMNS - 1) / TILE_COLUMNS
+        } else {
+            0
+        };
+        let unused_item_h = slot_size + 18.0;
+        let unused_h = if unused_rows > 0 {
+            unused_rows as f32 * unused_item_h
+                + (unused_rows as f32 - 1.0).max(0.0) * TILE_GAP
+        } else {
+            0.0
+        };
+        let app_shown = params.volume_expanded && has_streams && !params.editing;
+        let app_inner_h = if app_shown {
+            LABEL_HEIGHTS + daemon.audio.streams.len() as f32 * (8.0 + 42.0)
+        } else {
+            0.0
+        };
+        let app_card_h = if app_shown { app_inner_h + 20.0 } else { 0.0 };
+        let net_shown = params.net_expanded
+            && !params.editing
+            && (has_eth || (daemon.net_wifi_present && wifi_toggle_checked(daemon)));
+        let mut cursor = 0.0_f32;
+        let header_y = cursor;
+        cursor += 30.0;
+        let volume_y = cursor + 10.0;
+        cursor = volume_y + 36.0;
+        let app_y = if app_shown {
+            let y = cursor + 10.0;
+            cursor = y + app_card_h;
+            Some(y)
+        } else {
+            None
+        };
+        let mic_y = cursor + 10.0;
+        cursor = mic_y + 36.0;
+        let brightness_y = if daemon.brightness_available {
+            let y = cursor + 10.0;
+            cursor = y + 36.0;
+            Some(y)
+        } else {
+            None
+        };
+        let grid_base_y = if grid_shown {
+            let y = cursor + 10.0;
+            cursor = y + grid_height;
+            Some(y)
+        } else {
+            None
+        };
+        let unused_y = if unused_shown {
+            let y = cursor + 10.0;
+            cursor = y + unused_h;
+            Some(y)
+        } else {
+            None
+        };
+        let net_plan = if net_shown {
+            let y = cursor + 10.0;
+            let plan = plan_network(daemon, &params.password_for, y);
+            cursor = y + plan.card_h;
+            Some(plan)
+        } else {
+            None
+        };
+        let net_list_content_height = net_plan
+            .as_ref()
+            .map(|plan| plan.list_content_height)
+            .unwrap_or(0.0);
+        let (net_scroll, net_max_scroll) = match &net_plan {
+            Some(plan) => {
+                let max = (plan.list_content_height - plan.list_h).max(0.0);
+                (params.net_scroll.clamp(0.0, max), max)
+            }
+            None => (0.0, 0.0),
+        };
+        let content_height = cursor;
+        let screen_height = if params.screen_height > 0.0 {
+            params.screen_height
+        } else {
+            900.0
+        };
+        let max_card_height = 320.0_f32.max(640.0_f32.min(screen_height - 80.0));
+        let card_height = snap((content_height + 32.0).min(max_card_height), dpr);
+        let viewport_height = (card_height - 2.0 * margin).max(0.0);
+        let max_scroll = (content_height - viewport_height).max(0.0);
+        let scroll = params.scroll.clamp(0.0, max_scroll);
+        let mut collector = HitCollector {
+            margin,
+            scroll,
+            content_width,
+            view_y0: scroll,
+            view_y1: scroll + viewport_height,
+            hits: Vec::new(),
+            sliders: Vec::new(),
+        };
+        collector.push(0.0, header_y, 30.0, 30.0, ControlHit::Header(HeaderButton::Settings));
+        collector.push(34.0, header_y, 30.0, 30.0, ControlHit::Header(HeaderButton::Edit));
+        collector.push(
+            (content_width - 30.0).max(0.0),
+            header_y,
+            30.0,
+            30.0,
+            ControlHit::Header(HeaderButton::Power),
+        );
+        let slider_x = 36.0 + 10.0;
+        let text_width = 40.0;
+        let base_slider_width = (content_width - 36.0 - 10.0 - 10.0 - text_width).max(0.0);
+        let trailing = if has_streams { 30.0 } else { 0.0 };
+        let extra_gap = if has_streams { 10.0 } else { 0.0 };
+        let text_x = content_width - trailing - extra_gap - text_width;
+        let slider_width = (text_x - 10.0 - slider_x).max(0.0);
+        collector.push(0.0, volume_y, 36.0, 36.0, ControlHit::VolumeMute);
+        if has_streams {
+            collector.push(
+                (content_width - 30.0).max(0.0),
+                volume_y + 3.0,
+                30.0,
+                30.0,
+                ControlHit::VolumeExpand,
+            );
+        }
+        collector.add_slider(ControlSlider::Volume, slider_x, volume_y, slider_width, 36.0);
+        collector.push(0.0, mic_y, 36.0, 36.0, ControlHit::MicMute);
+        collector.add_slider(ControlSlider::Mic, slider_x, mic_y, slider_width, 36.0);
+        if let Some(y) = brightness_y {
+            collector.add_slider(ControlSlider::Brightness, slider_x, y, base_slider_width, 36.0);
+        }
+        if let Some(y) = app_y {
+            let inner_x = 10.0;
+            let inner_width = (content_width - 20.0).max(0.0);
+            let row_start = y + 10.0 + LABEL_HEIGHTS + 8.0;
+            for (index, stream) in daemon.audio.streams.iter().enumerate() {
+                let row_y = row_start + index as f32 * (42.0 + 8.0);
+                collector.push(
+                    inner_x,
+                    row_y + 4.0,
+                    34.0,
+                    34.0,
+                    ControlHit::StreamMute(stream.id),
+                );
+                let middle_x = inner_x + 34.0 + 10.0;
+                let middle_width = (inner_width - 94.0).max(0.0);
+                collector.add_slider(
+                    ControlSlider::Stream(stream.id),
+                    middle_x,
+                    row_y + 14.0,
+                    middle_width,
+                    28.0,
+                );
+            }
+        }
+        let grid_screen_x = margin;
+        let grid_screen_y = if let Some(y) = grid_base_y {
+            margin + y - scroll
+        } else {
+            0.0
+        };
+        if let Some(grid_top) = grid_base_y {
+            for tile in tiles {
+                let slots = tile_slots(tile);
+                if slots.is_empty() {
+                    continue;
+                }
+                let shown_tile = params.editing
+                    || tile.id != TileId::Wifi
+                    || daemon.net_wifi_present
+                    || has_eth;
+                if !shown_tile {
+                    continue;
+                }
+                let span = clamped_span(tile.span);
+                let mut x = slot_col(tile.slot) as f32 * tile_step;
+                let mut y = grid_top + slot_row(tile.slot) as f32 * tile_step;
+                let width = if span == 2 {
+                    slot_size * 2.0 + TILE_GAP
+                } else {
+                    slot_size
+                };
+                let height = slot_size;
+                let dragging = params.drag_tile == Some(tile.id);
+                if dragging {
+                    x += params.drag_dx;
+                    y += params.drag_dy;
+                }
+                if params.editing {
+                    collector.push(x, y, width, height, ControlHit::TileDrag(tile.id));
+                    if !dragging {
+                        collector.push(x, y, 22.0, 22.0, ControlHit::TileRemove(tile.id));
+                        collector.push(
+                            x + width - 22.0,
+                            y + height - 22.0,
+                            22.0,
+                            22.0,
+                            ControlHit::TileResize(tile.id),
+                        );
+                    }
+                } else if tile_interactive(tile.id, daemon) {
+                    collector.push(x, y, width, height, ControlHit::TileBody(tile.id));
+                    if span == 2 {
+                        let circle_size = 44.0_f32.min(height - 20.0).max(0.0);
+                        if circle_size > 0.0 {
+                            collector.push(
+                                x + 8.0,
+                                y + (height - circle_size) / 2.0,
+                                circle_size,
+                                circle_size,
+                                ControlHit::TileCircle(tile.id),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let mut drag_target_rect = None;
+        if let (Some(id), Some(grid_top)) = (params.drag_tile, grid_base_y) {
+            if params.drag_target_slot >= 0 {
+                let span = tile_span(tiles, id);
+                let col = (params.drag_target_slot as usize) % TILE_COLUMNS;
+                let row = (params.drag_target_slot as usize) / TILE_COLUMNS;
+                if col + span as usize <= TILE_COLUMNS {
+                    let width = if span == 2 {
+                        slot_size * 2.0 + TILE_GAP
+                    } else {
+                        slot_size
+                    };
+                    drag_target_rect = Some(Rect::new(
+                        margin + col as f32 * tile_step,
+                        margin + grid_top + row as f32 * tile_step - scroll,
+                        width,
+                        slot_size,
+                    ));
+                }
+            }
+        }
+        if let Some(unused_top) = unused_y {
+            for (index, id) in unused.iter().enumerate() {
+                let col = index % TILE_COLUMNS;
+                let row = index / TILE_COLUMNS;
+                let x = col as f32 * tile_step;
+                let y = unused_top + row as f32 * (unused_item_h + TILE_GAP);
+                collector.push(x, y, slot_size, slot_size, ControlHit::UnusedTile(*id));
+            }
+        }
+        if let Some(plan) = &net_plan {
+            let inner_x = 10.0;
+            let inner_width = (content_width - 20.0).max(0.0);
+            let close_x = inner_x + inner_width - 26.0;
+            collector.push(
+                close_x,
+                plan.header_y,
+                26.0,
+                26.0,
+                ControlHit::NetworkClose,
+            );
+            if daemon.net_wifi_present {
+                collector.push(
+                    close_x - 6.0 - 26.0,
+                    plan.header_y,
+                    26.0,
+                    26.0,
+                    ControlHit::NetworkRefresh,
+                );
+            }
+            for (index, device) in daemon.net_eth.iter().enumerate() {
+                let Some(row_y) = plan.eth_row_ys.get(index).copied() else {
+                    continue;
+                };
+                if eth_usable(&device.state) {
+                    collector.push(
+                        inner_x + inner_width - 4.0 - 52.0,
+                        row_y + 2.0,
+                        52.0,
+                        30.0,
+                        ControlHit::EthernetToggle(device.name.clone()),
+                    );
+                }
+            }
+            if let Some(y) = plan.prompt_y {
+                let input_y = y + LABEL_HEIGHTS + 6.0;
+                collector.push(
+                    inner_x,
+                    input_y,
+                    inner_width,
+                    30.0,
+                    ControlHit::PasswordInput,
+                );
+                let buttons_y = input_y + 30.0 + 6.0;
+                collector.push(
+                    inner_x + inner_width - 148.0,
+                    buttons_y,
+                    64.0,
+                    28.0,
+                    ControlHit::PasswordCancel,
+                );
+                collector.push(
+                    inner_x + inner_width - 76.0,
+                    buttons_y,
+                    76.0,
+                    28.0,
+                    ControlHit::PasswordConnect,
+                );
+            }
+            if let Some(list_y) = plan.list_y {
+                let clip = Some((list_y, list_y + plan.list_h));
+                for (index, network) in daemon.net_networks.iter().enumerate() {
+                    let row_y = list_y + index as f32 * 30.0 - net_scroll;
+                    collector.push_clipped(
+                        inner_x,
+                        row_y,
+                        inner_width,
+                        28.0,
+                        clip,
+                        ControlHit::NetworkRow(network.ssid.clone()),
+                    );
+                    if daemon
+                        .net_known_ssids
+                        .iter()
+                        .any(|item| item == &network.ssid)
+                    {
+                        collector.push_clipped(
+                            inner_x + inner_width - 6.0 - 22.0,
+                            row_y + 3.0,
+                            22.0,
+                            22.0,
+                            clip,
+                            ControlHit::NetworkForget(network.ssid.clone()),
+                        );
+                    }
+                }
+            }
+        }
+        let net_list_rect = net_plan.as_ref().and_then(|plan| {
+            plan.list_y.map(|list_y| {
+                Rect::new(
+                    margin + 10.0,
+                    margin + list_y - scroll,
+                    (content_width - 20.0).max(0.0),
+                    plan.list_h,
+                )
+            })
+        });
+        ControlLayout {
+            hits: collector.hits,
+            sliders: collector.sliders,
+            card_width,
+            card_height,
+            margin,
+            content_x: margin,
+            content_y: margin - scroll,
+            content_width,
+            viewport_height,
+            content_height,
+            scroll,
+            max_scroll,
+            tile_slot_size: slot_size,
+            tile_step,
+            grid_x: grid_screen_x,
+            grid_y: grid_screen_y,
+            grid_height,
+            empty_slots,
+            drag_target_rect,
+            app_shown,
+            unused_shown,
+            net_shown,
+            grid_shown,
+            net_scroll,
+            net_list_rect,
+            net_list_content_height,
+            net_max_scroll,
+        }
+    }
+
+    pub fn hit_at(&self, x: f32, y: f32) -> Option<ControlHit> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|(hx, hy, hw, hh, _)| x >= *hx && x < hx + hw && y >= *hy && y < hy + hh)
+            .map(|(_, _, _, _, hit)| hit.clone())
+    }
+
+    pub fn hit_rect_at(&self, x: f32, y: f32) -> Option<(ControlHit, Rect)> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|(hx, hy, hw, hh, _)| x >= *hx && x < hx + hw && y >= *hy && y < hy + hh)
+            .map(|(hx, hy, hw, hh, hit)| (hit.clone(), Rect::new(*hx, *hy, *hw, *hh)))
+    }
+
+    pub fn slider_rect(&self, id: ControlSlider) -> Option<Rect> {
+        self.sliders
+            .iter()
+            .find(|slider| slider.id == id)
+            .map(|slider| slider.rect)
+    }
+
+    pub fn slider_fraction(&self, id: ControlSlider, x: f32) -> Option<f32> {
+        let rect = self.slider_rect(id)?;
+        if rect.w <= 0.0 {
+            return Some(0.0);
+        }
+        Some(((x - rect.x) / rect.w).clamp(0.0, 1.0))
+    }
+
+    pub fn tile_rect(&self, tile: &Tile) -> Option<Rect> {
+        if tile_slots(tile).is_empty() {
+            return None;
+        }
+        let span = clamped_span(tile.span);
+        let width = if span == 2 {
+            self.tile_slot_size * 2.0 + TILE_GAP
+        } else {
+            self.tile_slot_size
+        };
+        Some(Rect::new(
+            self.grid_x + slot_col(tile.slot) as f32 * self.tile_step,
+            self.grid_y + slot_row(tile.slot) as f32 * self.tile_step,
+            width,
+            self.tile_slot_size,
+        ))
+    }
+
+    pub fn slot_rect(&self, slot: i64, span: u8) -> Option<Rect> {
+        if slot < 0 {
+            return None;
+        }
+        let span = clamped_span(span);
+        let col = slot_col(slot);
+        if col + span as usize > TILE_COLUMNS {
+            return None;
+        }
+        let width = if span == 2 {
+            self.tile_slot_size * 2.0 + TILE_GAP
+        } else {
+            self.tile_slot_size
+        };
+        Some(Rect::new(
+            self.grid_x + col as f32 * self.tile_step,
+            self.grid_y + slot_row(slot) as f32 * self.tile_step,
+            width,
+            self.tile_slot_size,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bar::model::{AudioStream, EthDevice};
+    use serde_json::json;
+
+    fn daemon() -> DaemonState {
+        DaemonState::default()
+    }
+
+    fn tiles(items: &[(&str, u8, i64)]) -> Vec<Tile> {
+        items
+            .iter()
+            .map(|(id, span, slot)| Tile {
+                id: TileId::parse(id).unwrap(),
+                span: *span,
+                slot: *slot,
+            })
+            .collect()
+    }
+
+    fn wifi(ssid: &str, sig: i32, secure: bool, active: bool) -> WifiNetwork {
+        WifiNetwork {
+            ssid: ssid.to_string(),
+            sig,
+            secure,
+            active,
+        }
+    }
+
+    fn eth(name: &str, state: &str) -> EthDevice {
+        EthDevice {
+            name: name.to_string(),
+            state: state.to_string(),
+        }
+    }
+
+    fn stream(id: i64, name: &str, level: f64, muted: bool) -> AudioStream {
+        AudioStream {
+            id,
+            name: name.to_string(),
+            level,
+            muted,
+        }
+    }
+
+    fn approx(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 0.01,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    fn assert_rect(rect: Rect, x: f32, y: f32, w: f32, h: f32) {
+        approx(rect.x, x);
+        approx(rect.y, y);
+        approx(rect.w, w);
+        approx(rect.h, h);
+    }
+
+    fn only_message(outcome: &ActionOutcome) -> &Value {
+        assert_eq!(outcome.messages.len(), 1);
+        &outcome.messages[0]
+    }
+
+    #[test]
+    fn tile_ids_round_trip() {
+        for id in TileId::ALL {
+            assert_eq!(TileId::parse(id.as_str()), Some(id));
+        }
+        assert_eq!(TileId::OPTIONAL.len(), 9);
+        assert_eq!(TileId::ALL.len(), 10);
+        assert_eq!(TileId::parse("missing"), None);
+    }
+
+    #[test]
+    fn default_tiles_match_initial_layout() {
+        assert_eq!(
+            default_tiles(),
+            tiles(&[("wifi", 2, 0), ("bluetooth", 1, 2)])
+        );
+    }
+
+    #[test]
+    fn tile_slots_and_slot_coordinates() {
+        assert_eq!(slot_col(-1), 0);
+        assert_eq!(slot_row(-1), 0);
+        assert_eq!(slot_col(7), 3);
+        assert_eq!(slot_row(7), 1);
+        assert_eq!(
+            tile_slots(&Tile { id: TileId::Wifi, span: 2, slot: 0 }),
+            vec![0, 1]
+        );
+        assert_eq!(
+            tile_slots(&Tile { id: TileId::Wifi, span: 2, slot: 3 }),
+            Vec::<usize>::new()
+        );
+        assert_eq!(
+            tile_slots(&Tile { id: TileId::Dnd, span: 1, slot: -1 }),
+            Vec::<usize>::new()
+        );
+    }
+
+    #[test]
+    fn sanitize_tiles_filters_clamps_and_places() {
+        let value = json!([
+            null,
+            {"id": "unknown", "span": 2, "slot": 0},
+            {"id": "wifi", "span": 2, "slot": 0},
+            {"id": "wifi", "span": 1, "slot": 4},
+            {"id": "bluetooth", "span": 9, "slot": "2"},
+            {"id": "darkMode", "span": "2", "slot": 3},
+            {"id": "dnd", "slot": 1},
+            {"id": "performance", "span": 1, "slot": -2}
+        ]);
+        let result = sanitize_tiles(&value);
+        assert_eq!(
+            result,
+            tiles(&[
+                ("wifi", 2, 0),
+                ("bluetooth", 1, 2),
+                ("darkMode", 2, 4),
+                ("dnd", 1, 3),
+                ("performance", 1, 6),
+            ])
+        );
+        assert!(sanitize_tiles(&json!({"id": "wifi"})).is_empty());
+    }
+
+    #[test]
+    fn find_free_slot_skips_span_two_column_overflow() {
+        let taken: HashSet<usize> = [0, 1, 2, 3].into_iter().collect();
+        let tile = Tile { id: TileId::Wifi, span: 2, slot: 0 };
+        assert_eq!(find_free_slot(&tile, &taken, 0), 4);
+        let taken: HashSet<usize> = [4, 5].into_iter().collect();
+        assert_eq!(find_free_slot(&tile, &taken, 4), 6);
+        let taken: HashSet<usize> = HashSet::new();
+        assert_eq!(find_free_slot(&tile, &taken, -5), 0);
+    }
+
+    #[test]
+    fn add_tile_appends_after_highest_occupied_slot() {
+        let mut list = tiles(&[("wifi", 2, 0), ("bluetooth", 1, 2)]);
+        assert!(add_tile(&mut list, TileId::Performance));
+        assert_eq!(list[2], Tile { id: TileId::Performance, span: 1, slot: 3 });
+        assert!(!add_tile(&mut list, TileId::Wifi));
+        assert_eq!(list.len(), 3);
+        let mut sparse = tiles(&[("dnd", 1, 5)]);
+        assert!(add_tile(&mut sparse, TileId::DarkMode));
+        assert_eq!(sparse[1].slot, 6);
+    }
+
+    #[test]
+    fn remove_tile_removes_only_present_tile() {
+        let mut list = default_tiles();
+        assert!(remove_tile(&mut list, TileId::Bluetooth));
+        assert_eq!(list, tiles(&[("wifi", 2, 0)]));
+        assert!(!remove_tile(&mut list, TileId::Bluetooth));
+    }
+
+    #[test]
+    fn set_tile_span_expands_shrinks_shifts_and_falls_back() {
+        let mut list = default_tiles();
+        assert!(!set_tile_span(&mut list, TileId::Wifi, 2));
+        assert!(!set_tile_span(&mut list, TileId::Dnd, 2));
+        assert!(set_tile_span(&mut list, TileId::Wifi, 1));
+        assert_eq!(list[0], Tile { id: TileId::Wifi, span: 1, slot: 0 });
+        assert!(set_tile_span(&mut list, TileId::Wifi, 2));
+        assert_eq!(list[0], Tile { id: TileId::Wifi, span: 2, slot: 0 });
+
+        let mut shift = tiles(&[("darkMode", 2, 0), ("dnd", 1, 3)]);
+        assert!(set_tile_span(&mut shift, TileId::Dnd, 2));
+        assert_eq!(shift[1], Tile { id: TileId::Dnd, span: 2, slot: 2 });
+
+        let mut fallback = tiles(&[("darkMode", 2, 1), ("dnd", 1, 3)]);
+        assert!(set_tile_span(&mut fallback, TileId::Dnd, 2));
+        assert_eq!(fallback[1], Tile { id: TileId::Dnd, span: 2, slot: 4 });
+
+        let mut clamp = tiles(&[("dnd", 2, 0)]);
+        assert!(set_tile_span(&mut clamp, TileId::Dnd, 7));
+        assert_eq!(clamp[0], Tile { id: TileId::Dnd, span: 1, slot: 0 });
+    }
+
+    #[test]
+    fn move_tile_to_moves_directly_and_swaps_when_possible() {
+        let mut list = default_tiles();
+        assert!(move_tile_to(&mut list, TileId::Bluetooth, 3));
+        assert_eq!(list[1].slot, 3);
+
+        let mut swap = default_tiles();
+        assert!(move_tile_to(&mut swap, TileId::Bluetooth, 1));
+        assert_eq!(
+            swap,
+            tiles(&[("wifi", 2, 2), ("bluetooth", 1, 0)])
+        );
+
+        let mut blocked = tiles(&[("bluetooth", 1, 3), ("wifi", 2, 1)]);
+        assert!(!move_tile_to(&mut blocked, TileId::Bluetooth, 1));
+        assert_eq!(
+            blocked,
+            tiles(&[("bluetooth", 1, 3), ("wifi", 2, 1)])
+        );
+
+        let mut alone = tiles(&[("wifi", 2, 0)]);
+        assert!(!move_tile_to(&mut alone, TileId::Wifi, 3));
+        assert!(!move_tile_to(&mut alone, TileId::Wifi, -1));
+        assert!(!move_tile_to(&mut alone, TileId::Wifi, 0));
+        assert!(!move_tile_to(&mut alone, TileId::Dnd, 4));
+    }
+
+    #[test]
+    fn drag_threshold_and_target_slot_follow_rounding_rules() {
+        assert!(!drag_passed_threshold(5.0, 3.0));
+        assert!(drag_passed_threshold(6.0, 0.0));
+        assert!(drag_passed_threshold(0.0, -6.0));
+
+        let single = Tile { id: TileId::Dnd, span: 1, slot: 2 };
+        let step = 83.5;
+        assert_eq!(tile_drag_target_slot(&single, 0.0, 0.0, 73.5, 10.0), 2);
+        assert_eq!(tile_drag_target_slot(&single, step * 0.5, 0.0, 73.5, 10.0), 3);
+        assert_eq!(tile_drag_target_slot(&single, 1000.0, 0.0, 73.5, 10.0), 3);
+        assert_eq!(tile_drag_target_slot(&single, -1000.0, 0.0, 73.5, 10.0), 0);
+        assert_eq!(tile_drag_target_slot(&single, 0.0, step * 1.4, 73.5, 10.0), 6);
+        assert_eq!(tile_drag_target_slot(&single, 0.0, -step * 3.0, 73.5, 10.0), 2);
+
+        let wide = Tile { id: TileId::Wifi, span: 2, slot: 0 };
+        assert_eq!(tile_drag_target_slot(&wide, step * 0.5, 0.0, 73.5, 10.0), 1);
+        assert_eq!(tile_drag_target_slot(&wide, step * 10.0, 0.0, 73.5, 10.0), 2);
+        assert_eq!(tile_drag_target_slot(&wide, 0.0, 0.0, 0.0, 0.0), 0);
+        let invalid = Tile { id: TileId::Dnd, span: 1, slot: -3 };
+        assert_eq!(tile_drag_target_slot(&invalid, 0.0, 0.0, 73.5, 10.0), -1);
+    }
+
+    #[test]
+    fn tiles_serialize_and_persist_with_expected_operation() {
+        let list = default_tiles();
+        assert_eq!(
+            tiles_to_json(&list),
+            json!([
+                {"id": "wifi", "span": 2, "slot": 0},
+                {"id": "bluetooth", "span": 1, "slot": 2}
+            ])
+        );
+        assert_eq!(
+            tiles_persist_message(&list),
+            json!({
+                "op": "settings.store.set",
+                "section": "quickSettings",
+                "key": "tiles",
+                "value": [
+                    {"id": "wifi", "span": 2, "slot": 0},
+                    {"id": "bluetooth", "span": 1, "slot": 2}
+                ]
+            })
+        );
+    }
+
+    #[test]
+    fn control_center_tracks_and_ends_tile_drag() {
+        let mut center = ControlCenter::default();
+        center.begin_tile_drag(TileId::Bluetooth, 100.0, 120.0);
+        assert_eq!(center.drag_tile, Some(TileId::Bluetooth));
+        assert_eq!(center.drag_target_slot, 2);
+        let step = 73.5 + 10.0;
+        center.update_tile_drag(100.0 + step, 120.0, 73.5, 10.0);
+        assert_eq!(center.drag_target_slot, 3);
+        assert_eq!(center.drag_offset(), (step, 0.0));
+        assert!(center.end_tile_drag());
+        assert_eq!(center.drag_tile, None);
+        assert_eq!(center.drag_target_slot, -1);
+        assert_eq!(center.drag_offset(), (0.0, 0.0));
+        assert_eq!(tile_index(&center.tiles, TileId::Bluetooth), Some(1));
+        assert_eq!(center.tiles[1].slot, 3);
+
+        center.begin_tile_drag(TileId::Bluetooth, 10.0, 10.0);
+        center.update_tile_drag(30.0, 15.0, 73.5, 10.0);
+        center.cancel_tile_drag();
+        assert_eq!(center.drag_tile, None);
+        assert_eq!(center.drag_offset(), (0.0, 0.0));
+        assert!(!center.end_tile_drag());
+        center.begin_tile_drag(TileId::Wifi, 0.0, 0.0);
+        assert!(!center.end_tile_drag());
+        center.begin_tile_drag(TileId::Performance, 1.0, 2.0);
+        assert_eq!(center.drag_tile, None);
+    }
+
+    #[test]
+    fn control_center_loads_and_persists_tiles() {
+        let mut center = ControlCenter::default();
+        assert!(!center.load_tiles(&json!({})));
+        assert!(!center.load_tiles(&json!({"quickSettings": {"tiles": "bad"}})));
+        assert_eq!(center.tiles, default_tiles());
+        assert!(center.load_tiles(&json!({
+            "quickSettings": {
+                "tiles": [
+                    {"id": "wifi", "span": 1, "slot": 0},
+                    {"id": "dnd", "span": 2, "slot": 3}
+                ]
+            }
+        })));
+        assert_eq!(
+            center.tiles,
+            tiles(&[("wifi", 1, 0), ("dnd", 2, 1)])
+        );
+        let saved = center.tiles.clone();
+        assert!(!center.load_tiles(&json!({
+            "quickSettings": {"tiles": tiles_to_json(&saved)}
+        })));
+        assert_eq!(
+            center.persist_tiles_message(),
+            tiles_persist_message(&center.tiles)
+        );
+        assert_eq!(center.tile_span(TileId::Dnd), 2);
+        assert_eq!(center.tile_span(TileId::Bluetooth), 1);
+        assert!(center.unused_tiles().contains(&TileId::Bluetooth));
+        assert!(!center.unused_tiles().contains(&TileId::Wifi));
+        assert!(center.add_tile(TileId::Bluetooth));
+        assert!(!center.add_tile(TileId::Bluetooth));
+        assert!(center.remove_tile(TileId::Bluetooth));
+        assert!(center.set_tile_span(TileId::Dnd, 1));
+        assert!(center.move_tile_to(TileId::Dnd, 2));
+    }
+
+    #[test]
+    fn control_center_resets_expansions_and_editing() {
+        let mut center = ControlCenter::default();
+        center.volume_expanded = true;
+        center.net_expanded = true;
+        center.password_for = "Home".to_string();
+        center.password_input = "secret".to_string();
+        center.editing = true;
+        center.scroll = 25.0;
+        center.net_scroll = 15.0;
+        center.begin_tile_drag(TileId::Bluetooth, 1.0, 2.0);
+        center.set_active(true);
+        assert!(center.active);
+        assert!(!center.volume_expanded);
+        assert!(!center.net_expanded);
+        assert!(center.password_for.is_empty());
+        assert!(center.password_input.is_empty());
+        assert!(!center.editing);
+        assert_eq!(center.scroll, 0.0);
+        assert_eq!(center.net_scroll, 0.0);
+        assert_eq!(center.drag_tile, None);
+
+        center.net_expanded = true;
+        center.volume_expanded = true;
+        center.editing = true;
+        center.begin_tile_drag(TileId::Bluetooth, 0.0, 0.0);
+        center.toggle_editing();
+        assert!(!center.editing);
+        assert!(center.net_expanded);
+        assert_eq!(center.drag_tile, None);
+        center.toggle_editing();
+        assert!(center.editing);
+        assert!(!center.net_expanded);
+        center.net_expanded = true;
+        center.toggle_editing();
+        assert!(center.net_expanded);
+
+        center.net_expanded = true;
+        center.close_network_panel();
+        assert!(!center.net_expanded);
+
+        center.volume_expanded = true;
+        center.net_expanded = true;
+        let mut state = daemon();
+        state.audio.streams.push(stream(1, "App", 0.5, false));
+        state.net_wifi_present = true;
+        state.net_eth.push(eth("eth0", "connected"));
+        center.sync_from_daemon(&state);
+        assert!(center.volume_expanded);
+        assert!(center.net_expanded);
+        assert!(center.has_audio_streams(&state));
+        center.sync_from_daemon(&daemon());
+        assert!(!center.volume_expanded);
+        assert!(!center.net_expanded);
+        assert!(!center.has_audio_streams(&daemon()));
+        center.set_active(false);
+        assert!(!center.active);
+        center.set_active(true);
+        assert!(center.active);
+    }
+
+    #[test]
+    fn network_circle_and_body_clicks_match_toggle_rules() {
+        let mut center = ControlCenter::default();
+        let mut state = daemon();
+        state.net_wifi_present = true;
+        state.net_radio = "disabled".to_string();
+        center.net_expanded = true;
+        assert_eq!(
+            center.network_circle_click(&state),
+            Some(json!({"op": "net.toggleWifi", "on": true}))
+        );
+        assert!(center.net_expanded);
+
+        state.net_radio = "enabled".to_string();
+        assert_eq!(
+            center.network_circle_click(&state),
+            Some(json!({"op": "net.toggleWifi", "on": false}))
+        );
+        assert!(!center.net_expanded);
+
+        state.net_radio = "disabled".to_string();
+        center.net_expanded = false;
+        assert_eq!(
+            center.network_body_click(&state),
+            Some(json!({"op": "net.toggleWifi", "on": true}))
+        );
+        assert!(center.net_expanded);
+        state.net_radio = "enabled".to_string();
+        assert_eq!(center.network_body_click(&state), None);
+        assert!(!center.net_expanded);
+
+        let mut wired = daemon();
+        center.net_expanded = false;
+        assert_eq!(center.network_circle_click(&wired), None);
+        assert!(center.net_expanded);
+        assert_eq!(center.network_body_click(&wired), None);
+        assert!(!center.net_expanded);
+        wired.net_wifi_present = true;
+        wired.net_wifi_pending = "on".to_string();
+        assert_eq!(
+            center.network_circle_click(&wired),
+            Some(json!({"op": "net.toggleWifi", "on": false}))
+        );
+    }
+
+    #[test]
+    fn presentation_matches_daemon_state() {
+        let mut state = daemon();
+        let wifi = tile_presentation(TileId::Wifi, &state);
+        assert_eq!(wifi.label, "Ethernet");
+        assert_eq!(wifi.icon, "network-wired");
+        assert!(!wifi.checked);
+        assert!(wifi.interactive);
+
+        state.net_eth.push(eth("eth0", "connected"));
+        let wifi = tile_presentation(TileId::Wifi, &state);
+        assert!(wifi.checked);
+
+        state.net_wifi_present = true;
+        state.net_radio = "enabled".to_string();
+        state.net_kind = "wifi".to_string();
+        state.net_sig = 60;
+        let wifi = tile_presentation(TileId::Wifi, &state);
+        assert_eq!(wifi.label, "Wi-Fi");
+        assert_eq!(wifi.icon, "wifi-good");
+        assert!(wifi.checked);
+
+        state.net_radio = "disabled".to_string();
+        let wifi = tile_presentation(TileId::Wifi, &state);
+        assert_eq!(wifi.icon, "wifi-off");
+        assert!(!wifi.checked);
+
+        state.net_wifi_pending = "on".to_string();
+        let wifi = tile_presentation(TileId::Wifi, &state);
+        assert_eq!(wifi.icon, "wifi-good");
+        assert!(wifi.checked);
+
+        state.net_wifi_pending = "off".to_string();
+        state.net_radio = "enabled".to_string();
+        let wifi = tile_presentation(TileId::Wifi, &state);
+        assert_eq!(wifi.icon, "wifi-off");
+        assert!(!wifi.checked);
+
+        state.net_wifi_pending.clear();
+        state.net_kind = "eth".to_string();
+        assert_eq!(tile_presentation(TileId::Wifi, &state).icon, "network-wired");
+
+        let bt = tile_presentation(TileId::Bluetooth, &state);
+        assert_eq!(bt.label, "Bluetooth");
+        assert_eq!(bt.icon, "bluetooth-off");
+        assert!(!bt.checked);
+        assert!(!bt.interactive);
+
+        state.bluetooth.available = true;
+        state.bluetooth.enabled = false;
+        let bt = tile_presentation(TileId::Bluetooth, &state);
+        assert_eq!(bt.icon, "bluetooth-off");
+        assert!(!bt.checked);
+        assert!(bt.interactive);
+
+        state.bluetooth.enabled = true;
+        let bt = tile_presentation(TileId::Bluetooth, &state);
+        assert_eq!(bt.icon, "bluetooth");
+        assert!(bt.checked);
+
+        state.perf_mode = "performance".to_string();
+        let perf = tile_presentation(TileId::Performance, &state);
+        assert_eq!(perf.label, "Performance");
+        assert_eq!(perf.icon, "cpu");
+        assert!(perf.checked);
+        assert!(perf.interactive);
+
+        state.perf_mode = "power-saver".to_string();
+        let perf = tile_presentation(TileId::Performance, &state);
+        assert_eq!(perf.label, "Power Saver");
+        assert_eq!(perf.icon, "hibernate");
+
+        state.perf_mode = "balanced".to_string();
+        let perf = tile_presentation(TileId::Performance, &state);
+        assert_eq!(perf.label, "Balanced");
+        assert_eq!(perf.icon, "tune");
+
+        state.notif_dnd = true;
+        let dnd = tile_presentation(TileId::Dnd, &state);
+        assert_eq!(dnd.label, "Do Not Disturb");
+        assert_eq!(dnd.icon, "do-not-disturb-on");
+        assert!(dnd.checked);
+        assert!(dnd.interactive);
+
+        state.theme.dark = true;
+        let dark = tile_presentation(TileId::DarkMode, &state);
+        assert_eq!(dark.label, "Dark Mode");
+        assert_eq!(dark.icon, "dark-mode");
+        assert!(dark.checked);
+        state.theme.dark = false;
+        let dark = tile_presentation(TileId::DarkMode, &state);
+        assert_eq!(dark.icon, "light-mode");
+        assert!(!dark.checked);
+
+        state.rgb_available = false;
+        state.rgb_enabled = true;
+        let rgb = tile_presentation(TileId::StaticRgb, &state);
+        assert_eq!(rgb.label, "Static Colors");
+        assert_eq!(rgb.icon, "brightness");
+        assert!(rgb.checked);
+        assert!(!rgb.interactive);
+        state.rgb_available = true;
+        assert!(tile_presentation(TileId::StaticRgb, &state).interactive);
+
+        state.theme.transparent = true;
+        let transparency = tile_presentation(TileId::Transparency, &state);
+        assert_eq!(transparency.label, "Transparency");
+        assert_eq!(transparency.icon, "opacity");
+        assert!(transparency.checked);
+        assert!(transparency.interactive);
+
+        state.wallpaper_pause_mode = "off".to_string();
+        let pause = tile_presentation(TileId::PauseWallpaper, &state);
+        assert_eq!(pause.label, "Pause Wallpaper");
+        assert_eq!(pause.icon, "player-play");
+        assert!(!pause.checked);
+        state.wallpaper_pause_mode = "window".to_string();
+        let pause = tile_presentation(TileId::PauseWallpaper, &state);
+        assert_eq!(pause.icon, "player-pause");
+        assert!(pause.checked);
+
+        state.vis_available = false;
+        state.vis_topbar = true;
+        let vis = tile_presentation(TileId::Visualizer, &state);
+        assert_eq!(vis.label, "Visualizer");
+        assert_eq!(vis.icon, "equalizer");
+        assert!(vis.checked);
+        assert!(!vis.interactive);
+        state.vis_available = true;
+        assert!(tile_presentation(TileId::Visualizer, &state).interactive);
+
+        state.idle_stay_awake = true;
+        let awake = tile_presentation(TileId::StayAwake, &state);
+        assert_eq!(awake.label, "Stay Awake");
+        assert_eq!(awake.icon, "coffee");
+        assert!(awake.checked);
+        assert!(awake.interactive);
+        state.idle_stay_awake = false;
+        assert_eq!(tile_presentation(TileId::StayAwake, &state).icon, "coffee-off");
+
+        assert_eq!(tile_label(TileId::Dnd, &state), "Do Not Disturb");
+        assert_eq!(tile_icon(TileId::Visualizer, &state), "equalizer");
+        assert!(tile_checked(TileId::DarkMode, &state) == state.theme.dark);
+        assert!(tile_interactive(TileId::Bluetooth, &state));
+    }
+
+    #[test]
+    fn network_and_audio_helpers_cover_boundaries() {
+        assert_eq!(wifi_icon(0), "wifi-none");
+        assert_eq!(wifi_icon(19), "wifi-none");
+        assert_eq!(wifi_icon(20), "wifi-weak");
+        assert_eq!(wifi_icon(40), "wifi-ok");
+        assert_eq!(wifi_icon(60), "wifi-good");
+        assert_eq!(wifi_icon(80), "wifi-excellent");
+        assert_eq!(wifi_icon(150), "wifi-excellent");
+
+        let mut state = daemon();
+        assert_eq!(perf_mode_name(&state), "Balanced");
+        state.perf_mode = "performance".to_string();
+        assert_eq!(perf_mode_name(&state), "Performance");
+        state.perf_mode = "power-saver".to_string();
+        assert_eq!(perf_mode_name(&state), "Power Saver");
+
+        assert_eq!(audio_mic_icon(&state), "mic");
+        state.audio.mic_muted = true;
+        assert_eq!(audio_mic_icon(&state), "mic-muted");
+
+        assert_eq!(stream_icon(1.0, true), "audio-volume-muted");
+        assert_eq!(stream_icon(0.0, false), "audio-volume-low");
+        assert_eq!(stream_icon(0.3, false), "audio-volume-low");
+        assert_eq!(stream_icon(0.31, false), "audio-volume-medium");
+        assert_eq!(stream_icon(0.64, false), "audio-volume-medium");
+        assert_eq!(stream_icon(0.65, false), "audio-volume-high");
+
+        assert_eq!(brightness_icon(0.0), "brightness-low");
+        assert_eq!(brightness_icon(0.249), "brightness-low");
+        assert_eq!(brightness_icon(0.25), "brightness-high");
+        assert_eq!(brightness_icon(1.0), "brightness-high");
+
+        assert!(eth_connected("connected"));
+        assert!(eth_connected("connected (externally)"));
+        assert!(!eth_connected("disconnected"));
+        assert!(eth_usable("connected"));
+        assert!(!eth_usable("unavailable"));
+        assert!(!eth_usable("unmanaged"));
+
+        state.net_eth = vec![
+            eth("eth0", "connected"),
+            eth("eth1", "disconnected"),
+            eth("eth2", "unavailable"),
+        ];
+        assert!(eth_checked(&state, "eth0"));
+        assert!(!eth_checked(&state, "eth1"));
+        assert!(!eth_checked(&state, "missing"));
+        state.net_eth_pending.insert("eth0".to_string(), false);
+        state.net_eth_pending.insert("eth1".to_string(), true);
+        assert!(!eth_checked(&state, "eth0"));
+        assert!(eth_checked(&state, "eth1"));
+        assert!(any_ethernet_connected(&state));
+        assert!(ethernet_toggle_message(&state, "eth0")
+            == Some(json!({"op": "net.setEthernet", "device": "eth0", "on": true})));
+        assert!(ethernet_toggle_message(&state, "eth1")
+            == Some(json!({"op": "net.setEthernet", "device": "eth1", "on": false})));
+        assert_eq!(ethernet_toggle_message(&state, "eth2"), None);
+        assert_eq!(ethernet_toggle_message(&state, "missing"), None);
+
+        state.net_eth_pending.clear();
+        assert!(network_checked(&state));
+        assert_eq!(network_icon(&state), "network-wired");
+
+        let network = wifi("Cafe", 20, true, false);
+        state.net_active_ssid = "Cafe".to_string();
+        assert!(network_row_is_active(&state, &network));
+        state.net_active_ssid.clear();
+        state.net_failed_ssid = "Cafe".to_string();
+        assert!(!network_row_is_active(&state, &network));
+        assert!(network_row_needs_password(&state, &network));
+        state.net_known_ssids.push("Cafe".to_string());
+        assert!(network_row_needs_password(&state, &network));
+        state.net_failed_ssid.clear();
+        assert!(!network_row_needs_password(&state, &network));
+        let open = wifi("Open", 50, false, false);
+        state.net_failed_ssid = "Open".to_string();
+        assert!(!network_row_needs_password(&state, &open));
+        let active = wifi("Active", 50, true, true);
+        assert!(network_row_is_active(&state, &active));
+
+        assert_eq!(scan_message(&state), None);
+        state.net_wifi_present = true;
+        state.net_radio = "disabled".to_string();
+        assert_eq!(scan_message(&state), None);
+        state.net_wifi_pending = "on".to_string();
+        assert_eq!(scan_message(&state), Some(json!({"op": "net.scan"})));
+        state.net_wifi_pending.clear();
+        state.net_radio = "enabled".to_string();
+        assert_eq!(scan_message(&state), Some(json!({"op": "net.scan"})));
+    }
+
+    #[test]
+    fn connect_forget_and_toggle_messages_are_gated() {
+        let mut state = daemon();
+        assert_eq!(
+            wifi_toggle_message(&state),
+            json!({"op": "net.toggleWifi", "on": true})
+        );
+        state.net_radio = "enabled".to_string();
+        assert_eq!(
+            wifi_toggle_message(&state),
+            json!({"op": "net.toggleWifi", "on": false})
+        );
+
+        assert_eq!(connect_message(&state, "", ""), None);
+        assert_eq!(
+            connect_message(&state, "Home", "pw"),
+            Some(json!({"op": "net.connect", "ssid": "Home", "password": "pw"}))
+        );
+        state.net_connecting = "Other".to_string();
+        assert_eq!(connect_message(&state, "Home", ""), None);
+        state.net_connecting.clear();
+        state.net_active_ssid = "Home".to_string();
+        assert_eq!(connect_message(&state, "Home", ""), None);
+        state.net_active_ssid.clear();
+        state.net_networks = vec![wifi("Home", 50, true, true)];
+        assert_eq!(connect_message(&state, "Home", ""), None);
+
+        state.net_known_ssids = vec!["Home".to_string()];
+        assert_eq!(
+            forget_message(&state, "Home"),
+            Some(json!({"op": "net.forget", "ssid": "Home"}))
+        );
+        assert_eq!(forget_message(&state, "Other"), None);
+
+        state.net_eth = vec![eth("eth0", "connected"), eth("eth1", "unmanaged")];
+        state.net_eth_pending.insert("eth0".to_string(), false);
+        assert_eq!(ethernet_toggle_message(&state, "eth0"), Some(json!({
+            "op": "net.setEthernet",
+            "device": "eth0",
+            "on": true
+        })));
+        assert_eq!(ethernet_toggle_message(&state, "eth1"), None);
+    }
+
+    #[test]
+    fn tile_toggle_messages_map_to_daemon_operations() {
+        let mut state = daemon();
+        assert_eq!(tile_toggle_message(TileId::Wifi, &state), None);
+        assert_eq!(tile_toggle_message(TileId::Bluetooth, &state), None);
+        state.bluetooth.available = true;
+        state.bluetooth.enabled = false;
+        assert_eq!(
+            tile_toggle_message(TileId::Bluetooth, &state),
+            Some(json!({"op": "bluetooth.setEnabled", "enabled": true}))
+        );
+        state.bluetooth.enabled = true;
+        assert_eq!(
+            tile_toggle_message(TileId::Bluetooth, &state),
+            Some(json!({"op": "bluetooth.setEnabled", "enabled": false}))
+        );
+        assert_eq!(
+            tile_toggle_message(TileId::Performance, &state),
+            Some(json!({"op": "perf.cycle"}))
+        );
+        assert_eq!(
+            tile_toggle_message(TileId::Dnd, &state),
+            Some(json!({"op": "notif.dnd", "value": true}))
+        );
+        state.notif_dnd = true;
+        assert_eq!(
+            tile_toggle_message(TileId::Dnd, &state),
+            Some(json!({"op": "notif.dnd", "value": false}))
+        );
+        assert_eq!(
+            tile_toggle_message(TileId::DarkMode, &state),
+            Some(json!({"op": "theme.setDark", "dark": false}))
+        );
+        state.theme.dark = false;
+        assert_eq!(
+            tile_toggle_message(TileId::DarkMode, &state),
+            Some(json!({"op": "theme.setDark", "dark": true}))
+        );
+        assert_eq!(tile_toggle_message(TileId::StaticRgb, &state), None);
+        state.rgb_available = true;
+        state.rgb_enabled = false;
+        assert_eq!(
+            tile_toggle_message(TileId::StaticRgb, &state),
+            Some(json!({"op": "rgb.setEnabled", "enabled": true}))
+        );
+        assert_eq!(
+            tile_toggle_message(TileId::Transparency, &state),
+            Some(json!({"op": "transparency.toggle"}))
+        );
+        state.wallpaper_pause_mode = "off".to_string();
+        assert_eq!(
+            tile_toggle_message(TileId::PauseWallpaper, &state),
+            Some(json!({"op": "wallpaper.setPauseMode", "mode": "fullscreen"}))
+        );
+        state.wallpaper_pause_mode = "fullscreen".to_string();
+        assert_eq!(
+            tile_toggle_message(TileId::PauseWallpaper, &state),
+            Some(json!({"op": "wallpaper.setPauseMode", "mode": "off"}))
+        );
+        assert_eq!(tile_toggle_message(TileId::Visualizer, &state), None);
+        state.vis_available = true;
+        state.vis_topbar = false;
+        assert_eq!(
+            tile_toggle_message(TileId::Visualizer, &state),
+            Some(json!({"op": "visualizer.setTopbar", "value": true}))
+        );
+        assert_eq!(
+            tile_toggle_message(TileId::StayAwake, &state),
+            Some(json!({"op": "idle.setStayAwake", "value": true}))
+        );
+    }
+
+    #[test]
+    fn slider_messages_clamp_and_round() {
+        assert_eq!(
+            slider_message(ControlSlider::Volume, 0.333),
+            json!({"op": "audio.setVol", "value": 33})
+        );
+        assert_eq!(
+            slider_message(ControlSlider::Volume, -5.0),
+            json!({"op": "audio.setVol", "value": 0})
+        );
+        assert_eq!(
+            slider_message(ControlSlider::Volume, 5.0),
+            json!({"op": "audio.setVol", "value": 100})
+        );
+        assert_eq!(
+            slider_message(ControlSlider::Volume, f32::NAN),
+            json!({"op": "audio.setVol", "value": 0})
+        );
+        assert_eq!(
+            slider_message(ControlSlider::Mic, 0.755),
+            json!({"op": "audio.setMicVol", "value": 76})
+        );
+        assert_eq!(
+            slider_message(ControlSlider::Brightness, 0.25),
+            json!({"op": "brightness.set", "value": 0.25})
+        );
+        assert_eq!(
+            slider_message(ControlSlider::Brightness, 2.0),
+            json!({"op": "brightness.set", "value": 1.0})
+        );
+        assert_eq!(
+            slider_message(ControlSlider::Stream(42), 0.75),
+            json!({"op": "audio.setStreamVol", "id": 42, "value": 75})
+        );
+    }
+
+    #[test]
+    fn map_action_covers_controls_and_gates_network() {
+        let mut state = daemon();
+        let outcome = map_action(CardAction::HeaderSettings, &state, Some("DP-1"));
+        assert_eq!(
+            only_message(&outcome),
+            &json!({"op": "ui.settings.openTab", "tab": 0, "screen": "DP-1"})
+        );
+        assert_eq!(
+            only_message(&map_action(CardAction::HeaderSettings, &state, None)),
+            &json!({"op": "ui.settings.openTab", "tab": 0, "screen": ""})
+        );
+        let power = map_action(CardAction::HeaderPower, &state, None);
+        assert!(power.spawn_power);
+        assert_eq!(only_message(&power), &json!({"op": "ui.control.close"}));
+
+        assert_eq!(
+            only_message(&map_action(
+                CardAction::Slider { id: ControlSlider::Volume, value: 0.5 },
+                &state,
+                None
+            )),
+            &json!({"op": "audio.setVol", "value": 50})
+        );
+        assert_eq!(
+            map_action(CardAction::SliderDrag { delta: 0 }, &state, None),
+            ActionOutcome::default()
+        );
+        assert_eq!(
+            only_message(&map_action(CardAction::SliderDrag { delta: -1 }, &state, None)),
+            &json!({"op": "ui.control.sliderDrags", "delta": -1})
+        );
+        assert_eq!(
+            only_message(&map_action(CardAction::VolumeMute, &state, None)),
+            &json!({"op": "audio.toggleMute"})
+        );
+        assert_eq!(
+            only_message(&map_action(CardAction::MicMute, &state, None)),
+            &json!({"op": "audio.toggleMicMute"})
+        );
+        assert_eq!(
+            only_message(&map_action(CardAction::StreamMute { id: 7 }, &state, None)),
+            &json!({"op": "audio.toggleStreamMute", "id": 7})
+        );
+        assert_eq!(
+            map_action(CardAction::ToggleTile(TileId::Bluetooth), &state, None),
+            ActionOutcome::default()
+        );
+        state.bluetooth.available = true;
+        assert_eq!(
+            only_message(&map_action(
+                CardAction::ToggleTile(TileId::Bluetooth),
+                &state,
+                None
+            )),
+            &json!({"op": "bluetooth.setEnabled", "enabled": true})
+        );
+        assert_eq!(
+            map_action(CardAction::NetworkScan, &state, None),
+            ActionOutcome::default()
+        );
+        state.net_wifi_present = true;
+        state.net_radio = "enabled".to_string();
+        assert_eq!(
+            only_message(&map_action(CardAction::NetworkScan, &state, None)),
+            &json!({"op": "net.scan"})
+        );
+        assert_eq!(
+            map_action(
+                CardAction::NetworkConnect { ssid: "Home".to_string(), password: "pw".to_string() },
+                &state,
+                None
+            )
+            .messages[0],
+            json!({"op": "net.connect", "ssid": "Home", "password": "pw"})
+        );
+        assert_eq!(
+            map_action(
+                CardAction::NetworkForget { ssid: "Home".to_string() },
+                &state,
+                None
+            ),
+            ActionOutcome::default()
+        );
+        state.net_known_ssids.push("Home".to_string());
+        assert_eq!(
+            only_message(&map_action(
+                CardAction::NetworkForget { ssid: "Home".to_string() },
+                &state,
+                None
+            )),
+            &json!({"op": "net.forget", "ssid": "Home"})
+        );
+        assert_eq!(
+            map_action(
+                CardAction::EthernetToggle { device: "eth0".to_string() },
+                &state,
+                None
+            ),
+            ActionOutcome::default()
+        );
+        state.net_eth.push(eth("eth0", "connected"));
+        assert_eq!(
+            only_message(&map_action(
+                CardAction::EthernetToggle { device: "eth0".to_string() },
+                &state,
+                None
+            )),
+            &json!({"op": "net.setEthernet", "device": "eth0", "on": false})
+        );
+    }
+
+    #[test]
+    fn password_prompt_editing_submission_and_clearing() {
+        let mut state = daemon();
+        state.net_wifi_present = true;
+        state.net_radio = "enabled".to_string();
+        state.net_networks = vec![
+            wifi("Open", 50, false, false),
+            wifi("Home", 60, true, false),
+            wifi("Known", 70, true, false),
+            wifi("Bad", 40, true, false),
+        ];
+        state.net_known_ssids = vec!["Known".to_string(), "Bad".to_string()];
+        state.net_failed_ssid = "Bad".to_string();
+
+        let mut center = ControlCenter::default();
+        center.password_input = "leftover".to_string();
+        assert_eq!(center.click_network_row(&state, "Home"), None);
+        assert_eq!(center.password_for, "Home");
+        assert!(center.password_input.is_empty());
+        center.password_input = "abc".to_string();
+        assert_eq!(center.click_network_row(&state, "Bad"), None);
+        assert_eq!(center.password_for, "Bad");
+        assert!(center.password_input.is_empty());
+        assert_eq!(
+            center.click_network_row(&state, "Known"),
+            Some(json!({"op": "net.connect", "ssid": "Known", "password": ""}))
+        );
+        assert_eq!(center.password_for, "Bad");
+        center.password_for.clear();
+        center.password_push('x');
+        assert_eq!(center.password_input, "");
+
+        state.net_networks[0].active = true;
+        assert_eq!(center.click_network_row(&state, "Open"), None);
+        state.net_connecting = "Other".to_string();
+        assert_eq!(center.click_network_row(&state, "Home"), None);
+        assert_eq!(center.password_for, "");
+        state.net_connecting.clear();
+
+        center.password_for = "Home".to_string();
+        center.password_input.clear();
+        for ch in "secret".chars() {
+            assert_eq!(center.password_key(&state, PasswordKey::Char(ch)), None);
+        }
+        assert_eq!(center.password_input, "secret");
+        assert_eq!(center.password_key(&state, PasswordKey::Backspace), None);
+        assert_eq!(center.password_input, "secre");
+        assert_eq!(center.password_key(&state, PasswordKey::Escape), None);
+        assert_eq!(center.password_for, "");
+        assert_eq!(center.password_input, "");
+
+        center.password_for = "Home".to_string();
+        center.password_input = "pw".to_string();
+        assert_eq!(
+            center.password_key(&state, PasswordKey::Enter),
+            Some(json!({"op": "net.connect", "ssid": "Home", "password": "pw"}))
+        );
+        assert_eq!(center.password_for, "");
+        assert_eq!(center.password_input, "");
+        assert_eq!(center.submit_password(&state), None);
+
+        center.password_for = "Home".to_string();
+        center.password_input = "pw".to_string();
+        state.net_connecting = "Other".to_string();
+        assert_eq!(center.password_key(&state, PasswordKey::Enter), None);
+        assert_eq!(center.password_for, "");
+        assert_eq!(center.password_input, "");
+        state.net_connecting.clear();
+
+        assert_eq!(center.forget_network(&state, "Known"), Some(json!({"op": "net.forget", "ssid": "Known"})));
+        assert_eq!(center.forget_network(&state, "Open"), None);
+        center.password_for = "Home".to_string();
+        center.password_input = "pw".to_string();
+        center.password_cancel();
+        assert_eq!(center.password_for, "");
+        assert_eq!(center.password_input, "");
+    }
+
+    #[test]
+    fn default_layout_geometry_and_hit_testing() {
+        let state = daemon();
+        let layout = ControlCenter::default().layout(&state, 900.0, 1.0);
+        approx(layout.card_width, 356.0);
+        approx(layout.card_height, 238.0);
+        approx(layout.margin, 16.0);
+        approx(layout.content_width, 324.0);
+        approx(layout.content_height, 205.5);
+        approx(layout.viewport_height, 206.0);
+        approx(layout.max_scroll, 0.0);
+        assert!(layout.grid_shown);
+        assert!(!layout.app_shown);
+        assert!(!layout.unused_shown);
+        assert!(!layout.net_shown);
+        assert_eq!(layout.empty_slots, vec![3, 4, 5, 6, 7]);
+        approx(layout.grid_y, 148.0);
+
+        assert_eq!(
+            layout.hit_at(20.0, 20.0),
+            Some(ControlHit::Header(HeaderButton::Settings))
+        );
+        assert_eq!(
+            layout.hit_at(60.0, 20.0),
+            Some(ControlHit::Header(HeaderButton::Edit))
+        );
+        assert_eq!(
+            layout.hit_at(320.0, 20.0),
+            Some(ControlHit::Header(HeaderButton::Power))
+        );
+        assert_eq!(layout.hit_at(48.0, 20.0), None);
+        assert_eq!(layout.hit_at(20.0, 60.0), Some(ControlHit::VolumeMute));
+        assert_eq!(layout.hit_at(10.0, 60.0), None);
+        assert_eq!(
+            layout.hit_at(62.0, 60.0),
+            Some(ControlHit::Slider(ControlSlider::Volume))
+        );
+        assert_eq!(layout.hit_at(320.0, 70.0), None);
+        assert_eq!(layout.hit_at(20.0, 110.0), Some(ControlHit::MicMute));
+        assert_eq!(
+            layout.hit_at(100.0, 110.0),
+            Some(ControlHit::Slider(ControlSlider::Mic))
+        );
+        let volume = layout.slider_rect(ControlSlider::Volume).unwrap();
+        assert_rect(volume, 62.0, 56.0, 228.0, 36.0);
+        let mic = layout.slider_rect(ControlSlider::Mic).unwrap();
+        assert_rect(mic, 62.0, 102.0, 228.0, 36.0);
+        assert_eq!(layout.slider_rect(ControlSlider::Brightness), None);
+        approx(layout.slider_fraction(ControlSlider::Volume, 62.0).unwrap(), 0.0);
+        approx(layout.slider_fraction(ControlSlider::Volume, 176.0).unwrap(), 0.5);
+        approx(layout.slider_fraction(ControlSlider::Volume, 500.0).unwrap(), 1.0);
+        assert_eq!(layout.slider_fraction(ControlSlider::Brightness, 0.0), None);
+        assert_eq!(layout.hit_at(200.0, 180.0), None);
+
+        let wifi_tile = Tile { id: TileId::Wifi, span: 2, slot: 0 };
+        assert_rect(layout.tile_rect(&wifi_tile).unwrap(), 16.0, 148.0, 157.0, 73.5);
+        let bluetooth_tile = Tile { id: TileId::Bluetooth, span: 1, slot: 2 };
+        assert_rect(
+            layout.tile_rect(&bluetooth_tile).unwrap(),
+            183.0,
+            148.0,
+            73.5,
+            73.5,
+        );
+        assert_rect(layout.slot_rect(0, 2).unwrap(), 16.0, 148.0, 157.0, 73.5);
+        assert_rect(layout.slot_rect(1, 2).unwrap(), 99.5, 148.0, 157.0, 73.5);
+        assert_eq!(layout.slot_rect(3, 2), None);
+        assert_eq!(layout.slot_rect(-1, 1), None);
+    }
+
+    #[test]
+    fn layout_scales_dpr_and_caps_height() {
+        let layout = ControlCenter::default().layout(&daemon(), 900.0, 1.5);
+        approx(layout.card_width, 356.0);
+        approx(layout.card_height, 237.333);
+        approx(layout.margin, 16.0);
+        approx(layout.content_width, 324.0);
+        let layout = ControlCenter::default().layout(&daemon(), 300.0, 1.0);
+        approx(layout.card_height, 238.0);
+        let mut center = ControlCenter::default();
+        center.editing = true;
+        let layout = center.layout(&daemon(), 300.0, 1.0);
+        approx(layout.card_height, 320.0);
+        approx(layout.viewport_height, 288.0);
+        let layout = ControlCenter::default().layout(&daemon(), 500.0, 1.0);
+        assert!(layout.card_height <= 420.0);
+        let mut tall = ControlCenter::default();
+        tall.editing = true;
+        let layout = tall.layout(&daemon(), 500.0, 1.0);
+        approx(layout.card_height, 420.0);
+    }
+
+    #[test]
+    fn tile_hits_follow_presence_and_edit_mode() {
+        let mut state = daemon();
+        state.bluetooth.available = true;
+        let mut center = ControlCenter::default();
+        let layout = center.layout(&state, 900.0, 1.0);
+        assert_eq!(
+            layout.hit_at(200.0, 180.0),
+            Some(ControlHit::TileBody(TileId::Bluetooth))
+        );
+        assert_eq!(layout.hit_at(40.0, 180.0), None);
+        state.bluetooth.available = false;
+        let layout = center.layout(&state, 900.0, 1.0);
+        assert_eq!(layout.hit_at(200.0, 180.0), None);
+
+        state.net_wifi_present = true;
+        state.net_radio = "enabled".to_string();
+        state.net_sig = 60;
+        let layout = center.layout(&state, 900.0, 1.0);
+        assert_eq!(
+            layout.hit_at(100.0, 180.0),
+            Some(ControlHit::TileBody(TileId::Wifi))
+        );
+        assert_eq!(
+            layout.hit_at(30.0, 170.0),
+            Some(ControlHit::TileCircle(TileId::Wifi))
+        );
+        assert_eq!(layout.hit_at(200.0, 180.0), None);
+
+        center.editing = true;
+        let layout = center.layout(&state, 900.0, 1.0);
+        approx(layout.content_height, 492.0);
+        approx(layout.grid_y, 148.0);
+        assert!(layout.unused_shown);
+        assert_eq!(
+            layout.hit_at(20.0, 150.0),
+            Some(ControlHit::TileRemove(TileId::Wifi))
+        );
+        assert_eq!(
+            layout.hit_at(160.0, 205.0),
+            Some(ControlHit::TileResize(TileId::Wifi))
+        );
+        assert_eq!(
+            layout.hit_at(100.0, 180.0),
+            Some(ControlHit::TileDrag(TileId::Wifi))
+        );
+        assert_eq!(
+            layout.hit_at(190.0, 150.0),
+            Some(ControlHit::TileRemove(TileId::Bluetooth))
+        );
+        assert_eq!(
+            layout.hit_at(240.0, 205.0),
+            Some(ControlHit::TileResize(TileId::Bluetooth))
+        );
+        assert_eq!(
+            layout.hit_at(220.0, 180.0),
+            Some(ControlHit::TileDrag(TileId::Bluetooth))
+        );
+        assert_eq!(
+            layout.hit_at(20.0, 320.0),
+            Some(ControlHit::UnusedTile(TileId::Performance))
+        );
+        assert_eq!(
+            layout.hit_at(270.0, 320.0),
+            Some(ControlHit::UnusedTile(TileId::StaticRgb))
+        );
+        assert_eq!(
+            layout.hit_at(20.0, 420.0),
+            Some(ControlHit::UnusedTile(TileId::Transparency))
+        );
+        assert_eq!(layout.hit_at(20.0, 400.0), None);
+
+        let (hit, rect) = layout.hit_rect_at(100.0, 180.0).unwrap();
+        assert_eq!(hit, ControlHit::TileDrag(TileId::Wifi));
+        assert_rect(rect, 16.0, 148.0, 157.0, 73.5);
+    }
+
+    #[test]
+    fn app_volume_rows_and_stream_controls_layout() {
+        let mut state = daemon();
+        state.audio.streams = vec![
+            stream(7, "Firefox", 0.5, false),
+            stream(9, "Music", 0.1, true),
+        ];
+        let mut center = ControlCenter::default();
+        let layout = center.layout(&state, 900.0, 1.0);
+        assert!(!layout.app_shown);
+        let volume = layout.slider_rect(ControlSlider::Volume).unwrap();
+        assert_rect(volume, 62.0, 56.0, 188.0, 36.0);
+        let mic = layout.slider_rect(ControlSlider::Mic).unwrap();
+        assert_rect(mic, 62.0, 102.0, 188.0, 36.0);
+        assert_eq!(layout.hit_at(320.0, 70.0), Some(ControlHit::VolumeExpand));
+        approx(layout.content_height, 205.5);
+
+        center.volume_expanded = true;
+        let layout = center.layout(&state, 900.0, 1.0);
+        assert!(layout.app_shown);
+        approx(layout.content_height, 349.5);
+        approx(layout.card_height, 382.0);
+        assert_eq!(
+            layout.hit_at(30.0, 145.0),
+            Some(ControlHit::StreamMute(7))
+        );
+        assert_eq!(
+            layout.hit_at(30.0, 195.0),
+            Some(ControlHit::StreamMute(9))
+        );
+        assert_eq!(
+            layout.hit_at(100.0, 160.0),
+            Some(ControlHit::Slider(ControlSlider::Stream(7)))
+        );
+        assert_eq!(
+            layout.hit_at(100.0, 210.0),
+            Some(ControlHit::Slider(ControlSlider::Stream(9)))
+        );
+        let first = layout.slider_rect(ControlSlider::Stream(7)).unwrap();
+        assert_rect(first, 70.0, 148.0, 210.0, 28.0);
+        let second = layout.slider_rect(ControlSlider::Stream(9)).unwrap();
+        assert_rect(second, 70.0, 198.0, 210.0, 28.0);
+        approx(layout.slider_fraction(ControlSlider::Stream(7), 70.0).unwrap(), 0.0);
+        approx(layout.slider_fraction(ControlSlider::Stream(7), 175.0).unwrap(), 0.5);
+
+        center.editing = true;
+        let layout = center.layout(&state, 900.0, 1.0);
+        assert!(!layout.app_shown);
+        assert_eq!(layout.slider_rect(ControlSlider::Stream(7)), None);
+        assert_eq!(layout.hit_at(320.0, 70.0), Some(ControlHit::VolumeExpand));
+        center.volume_expanded = false;
+        center.editing = false;
+        state.audio.streams.clear();
+        let layout = center.layout(&state, 900.0, 1.0);
+        assert_eq!(layout.slider_rect(ControlSlider::Stream(7)), None);
+        assert_eq!(layout.hit_at(320.0, 70.0), None);
+        let volume = layout.slider_rect(ControlSlider::Volume).unwrap();
+        approx(volume.w, 228.0);
+    }
+
+    #[test]
+    fn brightness_row_uses_full_slider_width_with_streams() {
+        let mut state = daemon();
+        state.brightness_available = true;
+        state.audio.streams.push(stream(1, "App", 0.5, false));
+        let layout = ControlCenter::default().layout(&state, 900.0, 1.0);
+        let brightness = layout.slider_rect(ControlSlider::Brightness).unwrap();
+        assert_rect(brightness, 62.0, 148.0, 228.0, 36.0);
+        assert_eq!(
+            layout.hit_at(100.0, 160.0),
+            Some(ControlHit::Slider(ControlSlider::Brightness))
+        );
+        assert_eq!(layout.hit_at(20.0, 160.0), None);
+        approx(layout.content_height, 251.5);
+        approx(layout.grid_y, 194.0);
+        assert_eq!(
+            layout.hit_at(100.0, 160.0),
+            Some(ControlHit::Slider(ControlSlider::Brightness))
+        );
+    }
+
+    #[test]
+    fn network_panel_layout_hits_password_and_rows() {
+        let mut state = daemon();
+        state.net_wifi_present = true;
+        state.net_radio = "enabled".to_string();
+        state.net_sig = 60;
+        state.net_networks = vec![
+            wifi("Home", 60, true, false),
+            wifi("Cafe", 20, false, false),
+        ];
+        state.net_known_ssids = vec!["Home".to_string()];
+        let mut center = ControlCenter::default();
+        center.net_expanded = true;
+        center.password_for = "Home".to_string();
+        let layout = center.layout(&state, 900.0, 1.0);
+        assert!(layout.net_shown);
+        approx(layout.content_height, 435.5);
+        approx(layout.card_height, 468.0);
+        assert_eq!(layout.net_scroll, 0.0);
+        assert_eq!(layout.net_max_scroll, 0.0);
+        assert_eq!(layout.net_list_content_height, 58.0);
+        assert_rect(
+            layout.net_list_rect.unwrap(),
+            26.0,
+            383.5,
+            304.0,
+            58.0,
+        );
+        assert_eq!(
+            layout.hit_at(310.0, 250.0),
+            Some(ControlHit::NetworkClose)
+        );
+        assert_eq!(
+            layout.hit_at(280.0, 250.0),
+            Some(ControlHit::NetworkRefresh)
+        );
+        assert_eq!(
+            layout.hit_at(100.0, 320.0),
+            Some(ControlHit::PasswordInput)
+        );
+        assert_eq!(
+            layout.hit_at(190.0, 360.0),
+            Some(ControlHit::PasswordCancel)
+        );
+        assert_eq!(
+            layout.hit_at(260.0, 360.0),
+            Some(ControlHit::PasswordConnect)
+        );
+        assert_eq!(
+            layout.hit_at(100.0, 390.0),
+            Some(ControlHit::NetworkRow("Home".to_string()))
+        );
+        assert_eq!(
+            layout.hit_at(310.0, 395.0),
+            Some(ControlHit::NetworkForget("Home".to_string()))
+        );
+        assert_eq!(
+            layout.hit_at(100.0, 420.0),
+            Some(ControlHit::NetworkRow("Cafe".to_string()))
+        );
+        assert_eq!(
+            layout.hit_at(310.0, 425.0),
+            Some(ControlHit::NetworkRow("Cafe".to_string()))
+        );
+
+        center.password_for.clear();
+        let layout = center.layout(&state, 900.0, 1.0);
+        approx(layout.content_height, 345.5);
+        assert_eq!(
+            layout.hit_at(100.0, 320.0),
+            Some(ControlHit::NetworkRow("Home".to_string()))
+        );
+        assert_eq!(
+            layout.hit_at(310.0, 300.0),
+            Some(ControlHit::NetworkForget("Home".to_string()))
+        );
+        assert_eq!(
+            layout.hit_at(310.0, 250.0),
+            Some(ControlHit::NetworkClose)
+        );
+    }
+
+    #[test]
+    fn network_panel_ethernet_rows_and_visibility_rules() {
+        let mut state = daemon();
+        state.net_eth = vec![
+            eth("eth0", "connected"),
+            eth("eth1", "unavailable"),
+            eth("eth2", "disconnected"),
+        ];
+        let mut center = ControlCenter::default();
+        center.net_expanded = true;
+        let layout = center.layout(&state, 900.0, 1.0);
+        assert!(layout.net_shown);
+        assert_eq!(layout.net_list_rect, None);
+        assert_eq!(layout.net_list_content_height, 0.0);
+        assert_eq!(layout.net_max_scroll, 0.0);
+        assert_eq!(
+            layout.hit_at(310.0, 250.0),
+            Some(ControlHit::NetworkClose)
+        );
+        assert_eq!(layout.hit_at(280.0, 250.0), None);
+        assert_eq!(
+            layout.hit_at(280.0, 300.0),
+            Some(ControlHit::EthernetToggle("eth0".to_string()))
+        );
+        assert_eq!(layout.hit_at(280.0, 340.0), None);
+        assert_eq!(
+            layout.hit_at(280.0, 380.0),
+            Some(ControlHit::EthernetToggle("eth2".to_string()))
+        );
+        assert_eq!(layout.hit_at(20.0, 300.0), None);
+
+        center.editing = true;
+        let layout = center.layout(&state, 900.0, 1.0);
+        assert!(!layout.net_shown);
+        center.editing = false;
+        center.net_expanded = false;
+        let layout = center.layout(&state, 900.0, 1.0);
+        assert!(!layout.net_shown);
+        center.net_expanded = true;
+
+        let mut wifi_only = daemon();
+        wifi_only.net_wifi_present = true;
+        wifi_only.net_radio = "disabled".to_string();
+        let layout = center.layout(&wifi_only, 900.0, 1.0);
+        assert!(!layout.net_shown);
+        wifi_only.net_wifi_pending = "on".to_string();
+        let layout = center.layout(&wifi_only, 900.0, 1.0);
+        assert!(layout.net_shown);
+
+        let mut wired = daemon();
+        wired.net_eth.push(eth("eth0", "disconnected"));
+        let layout = center.layout(&wired, 900.0, 1.0);
+        assert!(layout.net_shown);
+
+        center.password_for = "Home".to_string();
+        let layout = center.layout(&wired, 900.0, 1.0);
+        assert_eq!(layout.hit_at(100.0, 360.0), None);
+    }
+
+    #[test]
+    fn network_list_scroll_is_clamped_and_hits_are_clipped() {
+        let mut state = daemon();
+        state.net_wifi_present = true;
+        state.net_radio = "enabled".to_string();
+        state.net_networks = (0..10)
+            .map(|index| wifi(&format!("Net{index}"), 50, false, false))
+            .collect();
+        let mut center = ControlCenter::default();
+        center.net_expanded = true;
+        center.net_scroll = 30.0;
+        let layout = center.layout(&state, 900.0, 1.0);
+        assert_eq!(layout.net_max_scroll, 148.0);
+        assert_eq!(layout.net_scroll, 30.0);
+        assert_eq!(layout.net_list_content_height, 298.0);
+        assert_eq!(layout.hit_at(100.0, 280.0), None);
+        assert_eq!(
+            layout.hit_at(100.0, 300.0),
+            Some(ControlHit::NetworkRow("Net1".to_string()))
+        );
+        assert_eq!(
+            layout.hit_at(100.0, 420.0),
+            Some(ControlHit::NetworkRow("Net5".to_string()))
+        );
+        assert_eq!(layout.hit_at(100.0, 450.0), None);
+
+        center.net_scroll = 1000.0;
+        let layout = center.layout(&state, 900.0, 1.0);
+        assert_eq!(layout.net_scroll, 148.0);
+        assert_eq!(
+            layout.hit_at(100.0, 430.0),
+            Some(ControlHit::NetworkRow("Net9".to_string()))
+        );
+        assert_eq!(
+            layout.hit_at(100.0, 310.0),
+            Some(ControlHit::NetworkRow("Net5".to_string()))
+        );
+        assert_eq!(layout.hit_at(100.0, 294.0), None);
+        center.net_scroll = -10.0;
+        let layout = center.layout(&state, 900.0, 1.0);
+        assert_eq!(layout.net_scroll, 0.0);
+        assert_eq!(
+            layout.hit_at(100.0, 300.0),
+            Some(ControlHit::NetworkRow("Net0".to_string()))
+        );
+    }
+
+    #[test]
+    fn outer_scroll_clips_and_shifts_hits() {
+        let mut center = ControlCenter::default();
+        center.tiles = TileId::ALL
+            .iter()
+            .enumerate()
+            .map(|(index, id)| Tile {
+                id: *id,
+                span: 1,
+                slot: index as i64,
+            })
+            .collect();
+        center.editing = true;
+        center.scroll = 1000.0;
+        let layout = center.layout(&daemon(), 400.0, 1.0);
+        approx(layout.max_scroll, 168.0);
+        approx(layout.scroll, 168.0);
+        approx(layout.content_height, 456.0);
+        assert_eq!(layout.empty_slots, vec![10, 11, 12, 13, 14, 15]);
+        assert!(!layout.hits.iter().any(|(_, _, _, _, hit)| {
+            matches!(hit, ControlHit::Header(_))
+        }));
+        for (_, y, _, h, _) in &layout.hits {
+            assert!(*y >= layout.margin - 0.01);
+            assert!(*y + *h <= layout.margin + layout.viewport_height + 0.01);
+        }
+        let bottom = Tile {
+            id: TileId::StayAwake,
+            span: 1,
+            slot: 9,
+        };
+        assert_rect(
+            layout.tile_rect(&bottom).unwrap(),
+            99.5,
+            147.0,
+            73.5,
+            73.5,
+        );
+        assert_eq!(
+            layout.hit_at(130.0, 180.0),
+            Some(ControlHit::TileDrag(TileId::StayAwake))
+        );
+        center.scroll = -50.0;
+        let layout = center.layout(&daemon(), 400.0, 1.0);
+        approx(layout.scroll, 0.0);
+        assert_eq!(
+            layout.hit_at(20.0, 20.0),
+            Some(ControlHit::Header(HeaderButton::Settings))
+        );
+    }
+
+    #[test]
+    fn drag_layout_adds_target_row_and_offsets_dragged_tile() {
+        let mut state = daemon();
+        state.bluetooth.available = true;
+        let mut center = ControlCenter::default();
+        center.editing = true;
+        center.begin_tile_drag(TileId::Bluetooth, 100.0, 150.0);
+        let step = 73.5 + 10.0;
+        center.update_tile_drag(100.0, 150.0 + 4.0 * step, 73.5, 10.0);
+        assert_eq!(center.drag_target_slot, 18);
+        let layout = center.layout(&state, 900.0, 1.0);
+        assert_eq!(layout.grid_height, 5.0 * 73.5 + 4.0 * 10.0);
+        assert_rect(
+            layout.drag_target_rect.unwrap(),
+            16.0 + 2.0 * step,
+            148.0 + 4.0 * step,
+            73.5,
+            73.5,
+        );
+        assert_eq!(
+            layout.hit_at(183.0 + 20.0, 148.0 + 4.0 * step + 20.0),
+            Some(ControlHit::TileDrag(TileId::Bluetooth))
+        );
+        assert_eq!(center.drag_offset(), (0.0, 4.0 * step));
+
+        center.cancel_tile_drag();
+        center.drag_target_slot = -1;
+        let layout = center.layout(&state, 900.0, 1.0);
+        assert_eq!(layout.drag_target_rect, None);
+        assert_eq!(layout.grid_height, 2.0 * 73.5 + 10.0);
+    }
+
+    #[test]
+    fn layout_params_reflect_control_center_state() {
+        let mut center = ControlCenter::default();
+        center.editing = true;
+        center.volume_expanded = true;
+        center.net_expanded = true;
+        center.password_for = "Home".to_string();
+        center.scroll = 12.0;
+        center.net_scroll = 24.0;
+        center.begin_tile_drag(TileId::Wifi, 5.0, 6.0);
+        center.update_tile_drag(25.0, 36.0, 73.5, 10.0);
+        let params = center.layout_params(800.0, 2.0);
+        approx(params.screen_height, 800.0);
+        approx(params.dpr, 2.0);
+        approx(params.scroll, 12.0);
+        assert!(params.editing);
+        assert!(params.volume_expanded);
+        assert!(params.net_expanded);
+        assert_eq!(params.password_for, "Home");
+        assert_eq!(params.drag_tile, Some(TileId::Wifi));
+        assert_eq!(params.drag_target_slot, 0);
+        approx(params.drag_dx, 20.0);
+        approx(params.drag_dy, 30.0);
+        approx(params.net_scroll, 24.0);
+    }
+}
