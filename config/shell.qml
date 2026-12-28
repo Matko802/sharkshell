@@ -53,6 +53,71 @@ ShellRoot {
     function onLockedChanged() {
       Daemon.notifSetDnd(Daemon.locked)
     }
+    function onMessage(msg) {
+      if (!msg || msg.type !== "ipc")
+        return
+      const target = String(msg.target || "")
+      const action = String(msg.action || "")
+      const args = Array.isArray(msg.args) ? msg.args : []
+      if (target === "bar") {
+        if (action === "toggle")
+          root.barEnabled = !root.barEnabled
+        else if (action === "show")
+          root.barEnabled = true
+        else if (action === "hide")
+          root.barEnabled = false
+      } else if (target === "lock") {
+        if (action === "toggleBlur")
+          root.lockBlurEnabled = !root.lockBlurEnabled
+        else if (action === "setBlur")
+          root.lockBlurEnabled = !!args[0]
+      } else if (target === "launcher") {
+        if (action === "toggle")
+          launcher.toggle()
+        else if (action === "close")
+          launcher.forceClose()
+      } else if (target === "emoji") {
+        if (action === "toggle")
+          emojiPicker.toggle()
+        else if (action === "close")
+          emojiPicker.forceClose()
+        else if (action === "update")
+          emojiPicker.updateData()
+      } else if (target === "clipboard") {
+        if (action === "toggle")
+          clipboard.toggle()
+        else if (action === "close")
+          clipboard.forceClose()
+      } else if (target === "wallpaper") {
+        if (action === "toggle")
+          wallpaperPicker.toggle()
+        else if (action === "close")
+          wallpaperPicker.forceClose()
+        else if (action === "openDesktop") {
+          if (wallpaperPicker.opened)
+            wallpaperPicker.switchTab(0)
+          else
+            wallpaperPicker.openPickerWithTab(0)
+        } else if (action === "openLock") {
+          if (wallpaperPicker.opened)
+            wallpaperPicker.switchTab(1)
+          else
+            wallpaperPicker.openPickerWithTab(1)
+        }
+      } else if (target === "avatar") {
+        if (action === "toggle")
+          avatarPicker.toggle()
+        else if (action === "open")
+          avatarPicker.open()
+        else if (action === "close")
+          avatarPicker.forceClose()
+      } else if (target === "colorpicker") {
+        if (action === "toggle")
+          colorPicker.toggle()
+        else if (action === "close")
+          colorPicker.cancel()
+      }
+    }
   }
 
   Connections {
@@ -178,6 +243,7 @@ ShellRoot {
     id: avatarPicker
   }
   ColorPicker {
+    id: colorPicker
     onPreparing: {
       launcher.forceClose()
       emojiPicker.forceClose()
