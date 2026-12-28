@@ -1284,7 +1284,6 @@ pub enum SliderId {
     Corner,
     Transparency,
     LockTimeout,
-    LockedOff,
     ScreenOff,
     Suspend,
 }
@@ -1294,9 +1293,7 @@ fn slider_quantized_value(id: &SliderId, value: f64) -> f64 {
     match id {
         SliderId::Blur | SliderId::Corner => (value * 32.0 * 10.0).round() / 10.0,
         SliderId::Transparency => (value * 0.5 * 100.0).round() / 100.0,
-        SliderId::LockTimeout | SliderId::LockedOff | SliderId::ScreenOff => {
-            (value * 1800.0).round()
-        }
+        SliderId::LockTimeout | SliderId::ScreenOff => (value * 1800.0).round(),
         SliderId::Suspend => (value * 3600.0).round(),
     }
 }
@@ -1312,7 +1309,7 @@ fn slider_preview_display(id: &SliderId, fraction: f32) -> (String, f32) {
             format!("{}%", (value * 100.0).round() as i64),
             (value / 0.5).clamp(0.0, 1.0) as f32,
         ),
-        SliderId::LockTimeout | SliderId::LockedOff | SliderId::ScreenOff => {
+        SliderId::LockTimeout | SliderId::ScreenOff => {
             let seconds = value as i64;
             (
                 fmt_dur(seconds),
@@ -2455,16 +2452,6 @@ impl SettingsHub {
                     changed = true;
                 }
             }
-            SliderId::LockedOff => {
-                let value = value as i64;
-                if value != self.data.locked_screen_off_delay {
-                    let seq = self.take_seq();
-                    self.data.locked_screen_off_delay = value;
-                    self.mark_echo("idle.locked_screen_off", seq);
-                    send_daemon(json!({"op": "idle.setLockedScreenOffDelay", "value": value, "seq": seq}));
-                    changed = true;
-                }
-            }
             SliderId::ScreenOff => {
                 let value = value as i64;
                 if value != self.data.screen_off_delay {
@@ -2522,12 +2509,6 @@ impl SettingsHub {
                 self.data.lock_timeout = value;
                 self.mark_echo("idle.lock", seq);
                 send_daemon(json!({"op": "idle.setLockTimeout", "value": value, "seq": seq}));
-            }
-            SliderId::LockedOff => {
-                let value = self.data.locked_screen_off_def;
-                self.data.locked_screen_off_delay = value;
-                self.mark_echo("idle.locked_screen_off", seq);
-                send_daemon(json!({"op": "idle.setLockedScreenOffDelay", "value": value, "seq": seq}));
             }
             SliderId::ScreenOff => {
                 let value = self.data.screen_off_def;
@@ -3153,14 +3134,6 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                 text: fmt_dur(data.lock_timeout),
                 value: (data.lock_timeout as f32 / 1800.0).clamp(0.0, 1.0),
                 id: SliderId::LockTimeout,
-            });
-            items.push(PageItem::Gap(4.0));
-            items.push(PageItem::Slider {
-                icon: "device-desktop",
-                label: "Locked",
-                text: fmt_dur(data.locked_screen_off_delay),
-                value: (data.locked_screen_off_delay.max(0) as f32 / 1800.0).clamp(0.0, 1.0),
-                id: SliderId::LockedOff,
             });
             items.push(PageItem::Gap(4.0));
             items.push(PageItem::Slider {
