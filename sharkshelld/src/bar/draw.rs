@@ -12,7 +12,7 @@ use crate::bar::model::{
     AudioState, BatteryState, Color, DaemonState, Theme, VisMode, VisSettings,
 };
 use crate::bar::tray::MenuEntry;
-use crate::gpu::{self, Command as GpuCommand};
+use crate::gpu::{self, rrect_path, Command as GpuCommand};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HitKind {
@@ -260,18 +260,7 @@ impl<'a> Painter<'a> {
             });
             return;
         }
-        let mut pb = PathBuilder::new();
-        pb.move_to(x + r, y);
-        pb.line_to(x + w - r, y);
-        pb.quad_to(x + w, y, x + w, y + r);
-        pb.line_to(x + w, y + h - r);
-        pb.quad_to(x + w, y + h, x + w - r, y + h);
-        pb.line_to(x + r, y + h);
-        pb.quad_to(x, y + h, x, y + h - r);
-        pb.line_to(x, y + r);
-        pb.quad_to(x, y, x + r, y);
-        pb.close();
-        let Some(path) = pb.finish() else { return };
+        let Some(path) = rrect_path(x, y, w, h, r) else { return };
         let paint = self.paint(color);
         self.pixmap.as_mut().fill_path(
             &path,
@@ -336,18 +325,7 @@ impl<'a> Painter<'a> {
         let oy = by0 as f32;
         let lx = x - ox;
         let ly = y - oy;
-        let mut clip = PathBuilder::new();
-        clip.move_to(lx + r, ly);
-        clip.line_to(lx + w - r, ly);
-        clip.quad_to(lx + w, ly, lx + w, ly + r);
-        clip.line_to(lx + w, ly + h - r);
-        clip.quad_to(lx + w, ly + h, lx + w - r, ly + h);
-        clip.line_to(lx + r, ly + h);
-        clip.quad_to(lx, ly + h, lx, ly + h - r);
-        clip.line_to(lx, ly + r);
-        clip.quad_to(lx, ly, lx + r, ly);
-        clip.close();
-        let Some(clip_path) = clip.finish() else { return };
+        let Some(clip_path) = rrect_path(lx, ly, w, h, r) else { return };
         let Some(mut mask) = Mask::new(bw, bh) else { return };
         mask.fill_path(&clip_path, FillRule::Winding, true, Transform::identity());
         let mut circle = PathBuilder::new();
@@ -737,34 +715,7 @@ impl<'a> Painter<'a> {
         let inset = width / 2.0;
         let (x, y, w, h) = (x + inset, y + inset, w - width, h - width);
         let r = (radius - inset).max(0.0).min(w / 2.0).min(h / 2.0);
-        if r <= 0.01 {
-            let paint = self.paint(color);
-            let stroke = Stroke { width, ..Default::default() };
-            let Some(rect) = Rect::from_xywh(x, y, w, h) else { return };
-            let mut pb = PathBuilder::new();
-            pb.push_rect(rect);
-            let Some(path) = pb.finish() else { return };
-            self.pixmap.as_mut().stroke_path(
-                &path,
-                &paint,
-                &stroke,
-                Transform::identity(),
-                self.clip_mask.as_ref(),
-            );
-            return;
-        }
-        let mut pb = PathBuilder::new();
-        pb.move_to(x + r, y);
-        pb.line_to(x + w - r, y);
-        pb.quad_to(x + w, y, x + w, y + r);
-        pb.line_to(x + w, y + h - r);
-        pb.quad_to(x + w, y + h, x + w - r, y + h);
-        pb.line_to(x + r, y + h);
-        pb.quad_to(x, y + h, x, y + h - r);
-        pb.line_to(x, y + r);
-        pb.quad_to(x, y, x + r, y);
-        pb.close();
-        let Some(path) = pb.finish() else { return };
+        let Some(path) = rrect_path(x, y, w, h, r) else { return };
         let paint = self.paint(color);
         let stroke = Stroke { width, ..Default::default() };
         self.pixmap.as_mut().stroke_path(
@@ -905,18 +856,7 @@ impl<'a> Painter<'a> {
         let oy = (dh - sh * k) / 2.0;
         let mask = if radius > 0.0 {
             let r = (radius * s).round().max(0.0).min(dw / 2.0).min(dh / 2.0);
-            let mut pb = PathBuilder::new();
-            pb.move_to(r, 0.0);
-            pb.line_to(dw - r, 0.0);
-            pb.quad_to(dw, 0.0, dw, r);
-            pb.line_to(dw, dh - r);
-            pb.quad_to(dw, dh, dw - r, dh);
-            pb.line_to(r, dh);
-            pb.quad_to(0.0, dh, 0.0, dh - r);
-            pb.line_to(0.0, r);
-            pb.quad_to(0.0, 0.0, r, 0.0);
-            pb.close();
-            let path = pb.finish();
+            let path = rrect_path(0.0, 0.0, dw, dh, r);
             let mut mask = Mask::new(dw as u32, dh as u32);
             if let (Some(path), Some(mask_ref)) = (path, mask.as_mut()) {
                 mask_ref.fill_path(&path, FillRule::Winding, true, Transform::identity());

@@ -87,6 +87,30 @@ pub struct Scene {
     pub commands: Vec<Command>,
 }
 
+const ARC_KAPPA: f32 = 0.5522847498;
+
+pub(crate) fn rrect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<tiny_skia::Path> {
+    let r = radius.max(0.0).min(w / 2.0).min(h / 2.0);
+    let mut pb = PathBuilder::new();
+    if r <= 0.01 {
+        let rect = Rect::from_xywh(x, y, w, h)?;
+        pb.push_rect(rect);
+        return pb.finish();
+    }
+    let k = r * (1.0 - ARC_KAPPA);
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.cubic_to(x + w - k, y, x + w, y + k, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.cubic_to(x + w, y + h - k, x + w - k, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.cubic_to(x + k, y + h, x, y + h - k, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.cubic_to(x, y + k, x + k, y, x + r, y);
+    pb.close();
+    pb.finish()
+}
+
 impl Scene {
     pub fn new() -> Self {
         Scene {
@@ -99,27 +123,6 @@ impl Scene {
         paint.anti_alias = true;
         paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
         paint
-    }
-
-    fn rrect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<tiny_skia::Path> {
-        let r = radius.max(0.0).min(w / 2.0).min(h / 2.0);
-        let mut pb = PathBuilder::new();
-        if r <= 0.01 {
-            let rect = Rect::from_xywh(x, y, w, h)?;
-            pb.push_rect(rect);
-            return pb.finish();
-        }
-        pb.move_to(x + r, y);
-        pb.line_to(x + w - r, y);
-        pb.quad_to(x + w, y, x + w, y + r);
-        pb.line_to(x + w, y + h - r);
-        pb.quad_to(x + w, y + h, x + w - r, y + h);
-        pb.line_to(x + r, y + h);
-        pb.quad_to(x, y + h, x, y + h - r);
-        pb.line_to(x, y + r);
-        pb.quad_to(x, y, x + r, y);
-        pb.close();
-        pb.finish()
     }
 
     fn blend_glyph(
@@ -250,7 +253,7 @@ impl Scene {
                     if color[3] == 0 || *w <= 0.0 || *h <= 0.0 {
                         continue;
                     }
-                    let Some(path) = Self::rrect_path(*x, *y, *w, *h, *radius) else {
+                    let Some(path) = rrect_path(*x, *y, *w, *h, *radius) else {
                         continue;
                     };
                     pixmap.as_mut().fill_path(
@@ -275,7 +278,7 @@ impl Scene {
                     }
                     let inset = *width / 2.0;
                     let Some(path) =
-                        Self::rrect_path(*x + inset, *y + inset, *w - *width, *h - *width, *radius - inset)
+                        rrect_path(*x + inset, *y + inset, *w - *width, *h - *width, *radius - inset)
                     else {
                         continue;
                     };
@@ -345,7 +348,7 @@ impl Scene {
                         .min(*clip_h / 2.0);
                     let lx = *clip_x - ox;
                     let ly = *clip_y - oy;
-                    let Some(clip_path) = Self::rrect_path(lx, ly, *clip_w, *clip_h, r) else {
+                    let Some(clip_path) = rrect_path(lx, ly, *clip_w, *clip_h, r) else {
                         continue;
                     };
                     let Some(mut mask) = Mask::new(bw, bh) else {

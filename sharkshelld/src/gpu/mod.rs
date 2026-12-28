@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tiny_skia::{Color as SkColor, Pixmap};
 
+pub(crate) use scene::rrect_path;
 pub use scene::{Command, Filter, Scene};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
