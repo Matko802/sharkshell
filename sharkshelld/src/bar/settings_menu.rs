@@ -3100,6 +3100,24 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
             }
         }
     }
+    let mut idx = 0;
+    while idx < wrapped.len() {
+        let remove = match &wrapped[idx] {
+            PageItem::Gap(h) => {
+                *h <= 4.0
+                    && idx > 0
+                    && idx + 1 < wrapped.len()
+                    && wrapped[idx - 1].is_card()
+                    && wrapped[idx + 1].is_card()
+            }
+            _ => false,
+        };
+        if remove {
+            wrapped.remove(idx);
+        } else {
+            idx += 1;
+        }
+    }
     let mut selectable = 0usize;
     for item in &mut wrapped {
         if item.is_selectable() {
@@ -3115,6 +3133,113 @@ fn blend(color: Color, alpha: f32) -> Color {
         a: (color.a as f32 * alpha.clamp(0.0, 1.0)).round() as u8,
         ..color
     }
+}
+
+fn composite_over(base: Color, top: Color) -> Color {
+    let ta = top.a as f32 / 255.0;
+    let ba = base.a as f32 / 255.0;
+    let out_a = ta + ba * (1.0 - ta);
+    if out_a <= 0.0 {
+        return Color::TRANSPARENT;
+    }
+    let channel = |b: u8, t: u8| -> u8 {
+        ((t as f32 * ta + b as f32 * ba * (1.0 - ta)) / out_a)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color::rgba(
+        channel(base.r, top.r),
+        channel(base.g, top.g),
+        channel(base.b, top.b),
+        (out_a * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
+#[derive(Clone, Copy)]
+struct CardSpan {
+    top: bool,
+    bottom: bool,
+    group_h: f32,
+}
+
+fn card_spans(items: &[PageItem], scale: f32) -> Vec<Option<CardSpan>> {
+    let mut spans = vec![None; items.len()];
+    let mut i = 0;
+    while i < items.len() {
+        if items[i].is_card() {
+            let start = i;
+            let mut group_h = 0.0;
+            while i < items.len() && items[i].is_card() {
+                group_h += items[i].height(scale);
+                i += 1;
+            }
+            for j in start..i {
+                spans[j] = Some(CardSpan {
+                    top: j == start,
+                    bottom: j + 1 == i,
+                    group_h,
+                });
+            }
+        } else {
+            i += 1;
+        }
+    }
+    spans
+}
+
+fn fill_card_row(
+    painter: &mut Painter<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    top: bool,
+    bottom: bool,
+    color: Color,
+) {
+    if top && bottom {
+        painter.fill_rrect(x, y, w, h, radius, color);
+        return;
+    }
+    if !top && !bottom {
+        painter.fill_rect(x, y, w, h, color);
+        return;
+    }
+    let r = radius.min(h / 2.0).min(w / 2.0);
+    painter.fill_rrect(x, y, w, h, radius, color);
+    if top {
+        painter.fill_rect(x, y + h - r, w, r, color);
+    } else {
+        painter.fill_rect(x, y, w, r, color);
+    }
+}
+
+fn stroke_card_row(
+    painter: &mut Painter<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    top: bool,
+    bottom: bool,
+    width: f32,
+    color: Color,
+    inner: Color,
+) {
+    fill_card_row(painter, x, y, w, h, radius, top, bottom, color);
+    fill_card_row(
+        painter,
+        x + width,
+        y + width,
+        (w - width * 2.0).max(0.0),
+        (h - width * 2.0).max(0.0),
+        (radius - width).max(0.0),
+        top,
+        bottom,
+        inner,
+    );
 }
 
 fn draw_text_right_elided(
@@ -3317,19 +3442,36 @@ fn draw_content_painted(
     let x0 = 20.0;
     let w0 = (width - 40.0).max(10.0);
     let border_w = 1.0 / scale.max(1.0);
+    let focus_w = border_w * 2.0;
+    let card_spans = card_spans(items, scale);
+    let active_bg = composite_over(
+        theme.surface_container,
+        blend(Color::rgba(255, 255, 255, 255), 0.18),
+    );
+    let hover_bg = composite_over(theme.surface_container, blend(theme.on_surface, 0.08));
     let mut y = 0.0 - scroll;
-    for item in items {
+    for (idx, item) in items.iter().enumerate() {
         let h = item.height(scale);
         let visible = y + h > 0.0 && y < height;
-        if visible && item.is_card() {
-            painter.fill_rrect(
-                x0,
-                y,
-                w0,
-                h,
-                theme.shape_large(),
-                theme.surface_container,
-            );
+        let span = card_spans[idx];
+        let top = span.map(|s| s.top).unwrap_or(true);
+        let bottom = span.map(|s| s.bottom).unwrap_or(true);
+        let row_radius = if top || bottom {
+            theme.shape_large()
+        } else {
+            0.0
+        };
+        if let Some(s) = span {
+            if s.top && y + s.group_h > 0.0 && y < height {
+                painter.fill_rrect(
+                    x0,
+                    y,
+                    w0,
+                    s.group_h,
+                    theme.shape_large(),
+                    theme.surface_container,
+                );
+            }
         }
         match item {
             PageItem::Gap(_) => {}
@@ -3659,35 +3801,37 @@ fn draw_content_painted(
                     let hovered = state.hover == Some(SettingsHit::Row(action.clone()));
                     let row_key = format!("{:?}", action);
                     let target_bg = if active_row {
-                        theme.primary
+                        active_bg
                     } else if hovered {
-                        blend(theme.on_surface, 0.08)
+                        hover_bg
                     } else {
                         Color::TRANSPARENT
                     };
-                    let bg = state.color_anim(
+                    let raw_bg = state.color_anim(
                         &format!("row:{}", row_key),
                         target_bg,
                         now,
                         DURATION_SLOW_EFFECTS,
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
-                    if bg.a > 0 {
-                        painter.fill_rrect(x0, y, w0, h, theme.shape_large(), bg);
+                    if raw_bg.a > 0 {
+                        fill_card_row(
+                            painter,
+                            x0,
+                            y,
+                            w0,
+                            h,
+                            theme.shape_large(),
+                            top,
+                            bottom,
+                            composite_over(theme.surface_container, raw_bg),
+                        );
                     }
-                    let fg = if active_row { theme.on_primary } else { theme.on_surface };
-                    let muted = if active_row {
-                        blend(theme.on_primary, 0.85)
-                    } else {
-                        theme.on_surface_variant
-                    };
+                    let fg = theme.on_surface;
+                    let muted = theme.on_surface_variant;
                     let s = scale.max(0.01);
                     let cy = snap(y + h / 2.0, s);
-                    let icon_bg_target = if active_row {
-                        theme.on_primary
-                    } else {
-                        theme.surface_container_highest
-                    };
+                    let icon_bg_target = theme.surface_container_highest;
                     let icon_bg = state.color_anim(
                         &format!("icon:{}", row_key),
                         icon_bg_target,
@@ -3695,7 +3839,7 @@ fn draw_content_painted(
                         DURATION_SLOW_EFFECTS,
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
-                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg, scale);
+                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, false, icon_bg, scale);
                     let label_y = if subtitle.is_empty() { cy } else { cy - 7.0 };
                     painter.draw_text_elided(label, x0 + 62.0, label_y, 13.0, fg, w0 - 62.0 - 36.0);
                     if !subtitle.is_empty() {
@@ -3714,7 +3858,7 @@ fn draw_content_painted(
                         snap(x0 + w0 - 14.0, s) - chev_size / 2.0,
                         cy,
                         chev_size,
-                        if active_row { theme.on_primary } else { theme.on_surface_variant },
+                        theme.on_surface_variant,
                     );
                     draw_state_ripple(
                         painter,
@@ -3724,7 +3868,7 @@ fn draw_content_painted(
                         y,
                         w0,
                         h,
-                        theme.shape_large(),
+                        row_radius,
                         theme.on_surface,
                         &SettingsHit::Row(action.clone()),
                         now,
@@ -3750,35 +3894,37 @@ fn draw_content_painted(
                     let hovered = state.hover == Some(SettingsHit::Row(action.clone()));
                     let row_key = format!("{:?}", action);
                     let target_bg = if active_row {
-                        theme.primary
+                        active_bg
                     } else if hovered {
-                        blend(theme.on_surface, 0.08)
+                        hover_bg
                     } else {
                         Color::TRANSPARENT
                     };
-                    let bg = state.color_anim(
+                    let raw_bg = state.color_anim(
                         &format!("row:{}", row_key),
                         target_bg,
                         now,
                         DURATION_SLOW_EFFECTS,
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
-                    if bg.a > 0 {
-                        painter.fill_rrect(x0, y, w0, h, theme.shape_large(), bg);
+                    if raw_bg.a > 0 {
+                        fill_card_row(
+                            painter,
+                            x0,
+                            y,
+                            w0,
+                            h,
+                            theme.shape_large(),
+                            top,
+                            bottom,
+                            composite_over(theme.surface_container, raw_bg),
+                        );
                     }
-                    let fg = if active_row { theme.on_primary } else { theme.on_surface };
-                    let muted = if active_row {
-                        blend(theme.on_primary, 0.9)
-                    } else {
-                        theme.on_surface_variant
-                    };
+                    let fg = theme.on_surface;
+                    let muted = theme.on_surface_variant;
                     let s = scale.max(0.01);
                     let cy = snap(y + h / 2.0, s);
-                    let icon_bg_target = if active_row {
-                        theme.on_primary
-                    } else {
-                        theme.surface_container_highest
-                    };
+                    let icon_bg_target = theme.surface_container_highest;
                     let icon_bg = state.color_anim(
                         &format!("icon:{}", row_key),
                         icon_bg_target,
@@ -3786,7 +3932,7 @@ fn draw_content_painted(
                         DURATION_SLOW_EFFECTS,
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
-                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg, scale);
+                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, false, icon_bg, scale);
                     let right = snap(x0 + w0 - 14.0, s);
                     let chev_size = even(18.0, s);
                     let value_w = painter.text_width(value, 11.0);
@@ -3810,7 +3956,7 @@ fn draw_content_painted(
                         right - chev_size / 2.0,
                         cy,
                         chev_size,
-                        if active_row { theme.on_primary } else { theme.on_surface_variant },
+                        theme.on_surface_variant,
                     );
                     draw_state_ripple(
                         painter,
@@ -3820,7 +3966,7 @@ fn draw_content_painted(
                         y,
                         w0,
                         h,
-                        theme.shape_large(),
+                        row_radius,
                         theme.on_surface,
                         &SettingsHit::Row(action.clone()),
                         now,
@@ -3847,35 +3993,37 @@ fn draw_content_painted(
                     let hovered = state.hover == Some(SettingsHit::Row(action.clone()));
                     let row_key = format!("{:?}", action);
                     let target_bg = if active_row {
-                        theme.primary
+                        active_bg
                     } else if hovered {
-                        blend(theme.on_surface, 0.08)
+                        hover_bg
                     } else {
                         Color::TRANSPARENT
                     };
-                    let bg = state.color_anim(
+                    let raw_bg = state.color_anim(
                         &format!("row:{}", row_key),
                         target_bg,
                         now,
                         DURATION_SLOW_EFFECTS,
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
-                    if bg.a > 0 {
-                        painter.fill_rrect(x0, y, w0, h, theme.shape_large(), bg);
+                    if raw_bg.a > 0 {
+                        fill_card_row(
+                            painter,
+                            x0,
+                            y,
+                            w0,
+                            h,
+                            theme.shape_large(),
+                            top,
+                            bottom,
+                            composite_over(theme.surface_container, raw_bg),
+                        );
                     }
-                    let fg = if active_row { theme.on_primary } else { theme.on_surface };
-                    let muted = if active_row {
-                        blend(theme.on_primary, 0.85)
-                    } else {
-                        theme.on_surface_variant
-                    };
+                    let fg = theme.on_surface;
+                    let muted = theme.on_surface_variant;
                     let s = scale.max(0.01);
                     let cy = snap(y + h / 2.0, s);
-                    let icon_bg_target = if active_row {
-                        theme.on_primary
-                    } else {
-                        theme.surface_container_highest
-                    };
+                    let icon_bg_target = theme.surface_container_highest;
                     let icon_bg = state.color_anim(
                         &format!("icon:{}", row_key),
                         icon_bg_target,
@@ -3883,7 +4031,7 @@ fn draw_content_painted(
                         DURATION_SLOW_EFFECTS,
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
-                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg, scale);
+                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, false, icon_bg, scale);
                     let sw = even(51.0, s);
                     let sh = even(30.0, s);
                     let knob = even(26.0, s);
@@ -3932,9 +4080,7 @@ fn draw_content_painted(
                     let track_color = state.color_anim(
                         &format!("track:{}", row_key),
                         if *checked {
-                            if active_row { theme.on_primary } else { theme.primary }
-                        } else if active_row {
-                            blend(theme.on_primary, 0.35)
+                            theme.primary
                         } else {
                             theme.surface_container_highest
                         },
@@ -3950,9 +4096,7 @@ fn draw_content_painted(
                     let knob_color = state.color_anim(
                         &format!("knob:{}", row_key),
                         if *checked {
-                            if active_row { theme.primary } else { theme.on_primary }
-                        } else if active_row {
-                            theme.primary
+                            theme.on_primary
                         } else {
                             theme.outline_role
                         },
@@ -3967,7 +4111,7 @@ fn draw_content_painted(
                     let check_color = state.color_anim(
                         &format!("check:{}", row_key),
                         if *checked {
-                            if active_row { theme.on_primary } else { theme.primary }
+                            theme.primary
                         } else {
                             theme.surface_container_highest
                         },
@@ -4002,7 +4146,7 @@ fn draw_content_painted(
                         y,
                         w0,
                         h,
-                        theme.shape_large(),
+                        row_radius,
                         theme.on_surface,
                         &SettingsHit::Row(action.clone()),
                         now,
@@ -4029,35 +4173,37 @@ fn draw_content_painted(
                     let hovered = state.hover == Some(SettingsHit::Row(action.clone()));
                     let row_key = format!("{:?}", action);
                     let target_bg = if active_row {
-                        theme.primary
+                        active_bg
                     } else if hovered {
-                        blend(theme.on_surface, 0.08)
+                        hover_bg
                     } else {
                         Color::TRANSPARENT
                     };
-                    let bg = state.color_anim(
+                    let raw_bg = state.color_anim(
                         &format!("row:{}", row_key),
                         target_bg,
                         now,
                         DURATION_SLOW_EFFECTS,
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
-                    if bg.a > 0 {
-                        painter.fill_rrect(x0, y, w0, h, theme.shape_large(), bg);
+                    if raw_bg.a > 0 {
+                        fill_card_row(
+                            painter,
+                            x0,
+                            y,
+                            w0,
+                            h,
+                            theme.shape_large(),
+                            top,
+                            bottom,
+                            composite_over(theme.surface_container, raw_bg),
+                        );
                     }
-                    let fg = if active_row { theme.on_primary } else { theme.on_surface };
-                    let muted = if active_row {
-                        blend(theme.on_primary, 0.85)
-                    } else {
-                        theme.on_surface_variant
-                    };
+                    let fg = theme.on_surface;
+                    let muted = theme.on_surface_variant;
                     let s = scale.max(0.01);
                     let cy = snap(y + h / 2.0, s);
-                    let icon_bg_target = if active_row {
-                        theme.on_primary
-                    } else {
-                        theme.surface_container_highest
-                    };
+                    let icon_bg_target = theme.surface_container_highest;
                     let icon_bg = state.color_anim(
                         &format!("icon:{}", row_key),
                         icon_bg_target,
@@ -4065,7 +4211,7 @@ fn draw_content_painted(
                         DURATION_SLOW_EFFECTS,
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
-                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, active_row, icon_bg, scale);
+                    draw_row_icon(painter, theme, icon, x0 + 31.0, cy, false, icon_bg, scale);
                     let bw = even(72.0, s);
                     let bh = even(28.0, s);
                     let bx = snap(x0 + w0 - 14.0, s) - bw;
@@ -4090,7 +4236,7 @@ fn draw_content_painted(
                     let change_bg = state.color_anim(
                         &format!("changebtn:{}", row_key),
                         if hot {
-                            if active_row { theme.on_primary } else { theme.primary }
+                            theme.primary
                         } else {
                             Color::TRANSPARENT
                         },
@@ -4106,15 +4252,9 @@ fn draw_content_painted(
                         bh,
                         theme.shape_full(),
                         border_w,
-                        if active_row {
-                            blend(theme.on_primary, 0.7)
-                        } else {
-                            theme.outline_variant_role
-                        },
+                        theme.outline_variant_role,
                     );
                     let bfg = if hot {
-                        if active_row { theme.primary } else { theme.on_primary }
-                    } else if active_row {
                         theme.on_primary
                     } else {
                         theme.on_surface
@@ -4134,7 +4274,7 @@ fn draw_content_painted(
                         y,
                         w0,
                         h,
-                        theme.shape_large(),
+                        row_radius,
                         theme.on_surface,
                         &SettingsHit::Row(action.clone()),
                         now,
@@ -4164,20 +4304,47 @@ fn draw_content_painted(
                     let row_key = format!("{:?}", action);
                     let target_bg = if on {
                         theme.primary
-                    } else if (hovered || active_row) && !*dimmed {
-                        blend(theme.on_surface, 0.08)
+                    } else if active_row && !*dimmed {
+                        active_bg
+                    } else if hovered && !*dimmed {
+                        hover_bg
                     } else {
                         Color::TRANSPARENT
                     };
-                    let bg = state.color_anim(
+                    let raw_bg = state.color_anim(
                         &format!("row:{}", row_key),
                         target_bg,
                         now,
                         DURATION_SLOW_EFFECTS,
                         Ease::Curve(&CURVE_SLOW_EFFECTS),
                     );
-                    if bg.a > 0 {
-                        painter.fill_rrect(x0, y, w0, h, theme.shape_large(), bg);
+                    let bg = composite_over(theme.surface_container, raw_bg);
+                    if on && active_row {
+                        stroke_card_row(
+                            painter,
+                            x0,
+                            y,
+                            w0,
+                            h,
+                            theme.shape_large(),
+                            top,
+                            bottom,
+                            focus_w,
+                            Color::rgba(255, 255, 255, 255),
+                            bg,
+                        );
+                    } else if raw_bg.a > 0 {
+                        fill_card_row(
+                            painter,
+                            x0,
+                            y,
+                            w0,
+                            h,
+                            theme.shape_large(),
+                            top,
+                            bottom,
+                            bg,
+                        );
                     }
                     let fg = if *dimmed {
                         blend(theme.on_surface, 0.45)
@@ -4257,7 +4424,7 @@ fn draw_content_painted(
                             y,
                             w0,
                             h,
-                            theme.shape_large(),
+                            row_radius,
                             theme.on_surface,
                             &SettingsHit::Row(action.clone()),
                             now,
