@@ -215,6 +215,43 @@ fn blend(color: Color, alpha: f32) -> Color {
     }
 }
 
+fn fade(color: Color, opacity: f32) -> Color {
+    Color {
+        a: (color.a as f32 * opacity.clamp(0.0, 1.0))
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        ..color
+    }
+}
+
+fn rect_close(a: Rect, b: Rect) -> bool {
+    (a.x - b.x).abs() < 0.01
+        && (a.y - b.y).abs() < 0.01
+        && (a.w - b.w).abs() < 0.01
+        && (a.h - b.h).abs() < 0.01
+}
+
+fn rect_lerp(from: Rect, to: Rect, t: f32) -> Rect {
+    let t = t.clamp(0.0, 1.0);
+    Rect {
+        x: from.x + (to.x - from.x) * t,
+        y: from.y + (to.y - from.y) * t,
+        w: from.w + (to.w - from.w) * t,
+        h: from.h + (to.h - from.h) * t,
+    }
+}
+
+fn scaled_rect(rect: Rect, zoom: f32) -> Rect {
+    let w = rect.w * zoom;
+    let h = rect.h * zoom;
+    Rect {
+        x: rect.x + (rect.w - w) / 2.0,
+        y: rect.y + (rect.h - h) / 2.0,
+        w,
+        h,
+    }
+}
+
 pub(crate) fn slider_key(id: ControlSlider) -> String {
     match id {
         ControlSlider::Volume => "slider:volume".to_string(),
@@ -1237,12 +1274,18 @@ pub struct ControlCenter {
     panel_anims: HashMap<String, PanelAnim>,
     grid_anim: Option<ScalarAnim>,
     seen_tiles: HashSet<TileId>,
+    tile_seeded: bool,
     tile_enter: HashMap<TileId, Instant>,
     tile_snapshots: HashMap<TileId, TileSnapshot>,
     exiting_tiles: Vec<ExitingTile>,
 }
 
-#[allow(dead_code)]
+#[derive(Clone, Debug)]
+struct TileMove {
+    from: Rect,
+    start: Instant,
+}
+
 #[derive(Clone, Debug)]
 struct TileSnapshot {
     tile: Tile,
@@ -1251,9 +1294,9 @@ struct TileSnapshot {
     icon: &'static str,
     checked: bool,
     interactive: bool,
+    move_anim: Option<TileMove>,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 struct ExitingTile {
     snapshot: TileSnapshot,
@@ -1294,6 +1337,7 @@ impl Default for ControlCenter {
             panel_anims: HashMap::new(),
             grid_anim: None,
             seen_tiles: HashSet::new(),
+            tile_seeded: false,
             tile_enter: HashMap::new(),
             tile_snapshots: HashMap::new(),
             exiting_tiles: Vec::new(),
@@ -1324,6 +1368,7 @@ impl ControlCenter {
         self.panel_anims.clear();
         self.grid_anim = None;
         self.seen_tiles.clear();
+        self.tile_seeded = false;
         self.tile_enter.clear();
         self.tile_snapshots.clear();
         self.exiting_tiles.clear();
@@ -2040,6 +2085,91 @@ impl ControlCenter {
         self.connecting_step
     }
 
+    fn update_tile_transitions(
+        &mut self,
+        daemon: &DaemonState,
+        layout: &ControlLayout,
+        now: Instant,
+    ) {
+        let old_snapshots = std::mem::take(&mut self.tile_snapshots);
+        let old_seen = std::mem::take(&mut self.seen_tiles);
+        let initial_seed = !self.tile_seeded;
+        self.tile_seeded = true;
+        let has_eth = !daemon.net_eth.is_empty();
+        let mut next_snapshots = HashMap::new();
+        let mut next_seen = HashSet::new();
+        for tile in &self.tiles {
+            if tile_slots(tile).is_empty() {
+                continue;
+            }
+            let shown = self.editing
+                || tile.id != TileId::Wifi
+                || daemon.net_wifi_present
+                || has_eth;
+            if !shown {
+                continue;
+            }
+            let Some(mut rect) = layout.tile_rect(tile) else {
+                continue;
+            };
+            rect.y += layout.scroll;
+            let presentation = tile_presentation(tile.id, daemon);
+            let mut snapshot = TileSnapshot {
+                tile: tile.clone(),
+                rect,
+                label: presentation.label.to_string(),
+                icon: presentation.icon,
+                checked: presentation.checked,
+                interactive: presentation.interactive,
+                move_anim: None,
+            };
+            let was_seen = old_seen.contains(&tile.id);
+            if was_seen {
+                if let Some(previous) = old_snapshots.get(&tile.id) {
+                    if let Some(anim) = previous.move_anim.as_ref() {
+                        if now.saturating_duration_since(anim.start) < DURATION_FAST_SPATIAL {
+                            snapshot.move_anim = Some(anim.clone());
+                        }
+                    }
+                    if !rect_close(previous.rect, snapshot.rect) {
+                        snapshot.move_anim = Some(TileMove {
+                            from: snapshot_visual_rect(previous, now),
+                            start: now,
+                        });
+                    }
+                }
+            } else {
+                if !initial_seed {
+                    self.tile_enter.insert(tile.id, now);
+                }
+                self.exiting_tiles
+                    .retain(|exit| exit.snapshot.tile.id != tile.id);
+            }
+            next_seen.insert(tile.id);
+            next_snapshots.insert(tile.id, snapshot);
+        }
+        for (id, old) in old_snapshots {
+            if next_seen.contains(&id) {
+                continue;
+            }
+            if old_seen.contains(&id) {
+                self.exiting_tiles.push(ExitingTile {
+                    snapshot: old,
+                    start: now,
+                });
+            }
+        }
+        self.tile_enter.retain(|id, start| {
+            next_seen.contains(id)
+                && now.saturating_duration_since(*start) < DURATION_FAST_SPATIAL
+        });
+        self.exiting_tiles.retain(|exit| {
+            now.saturating_duration_since(exit.start) < DURATION_FAST_SPATIAL
+        });
+        self.tile_snapshots = next_snapshots;
+        self.seen_tiles = next_seen;
+    }
+
     pub fn animating(&self, now: Instant) -> bool {
         for anim in self.slider_anims.values() {
             if anim.active(now) {
@@ -2083,6 +2213,15 @@ impl ControlCenter {
         if let Some(grid) = &self.grid_anim {
             if grid.active(now) {
                 return true;
+            }
+        }
+        for snapshot in self.tile_snapshots.values() {
+            if let Some(anim) = &snapshot.move_anim {
+                if now.saturating_duration_since(anim.start) < DURATION_FAST_SPATIAL
+                    && !rect_close(anim.from, snapshot.rect)
+                {
+                    return true;
+                }
             }
         }
         for start in self.tile_enter.values() {
@@ -3057,6 +3196,7 @@ fn draw_hit_state(
     radius: f32,
     fg: Color,
     now: Instant,
+    opacity: f32,
 ) {
     let key = hit_key(hit);
     let hovered = state.hover.as_ref() == Some(hit);
@@ -3075,6 +3215,7 @@ fn draw_hit_state(
         DURATION_DEFAULT_EFFECTS,
         Ease::Curve(&CURVE_DEFAULT_EFFECTS),
     );
+    let state_bg = fade(state_bg, opacity);
     if state_bg.a > 0 {
         painter.fill_rrect(rect.x, rect.y, rect.w, rect.h, radius, state_bg);
     }
@@ -3090,7 +3231,7 @@ fn draw_hit_state(
             rect.x + press_x,
             rect.y + press_y,
             circle_radius,
-            blend(fg, alpha),
+            fade(blend(fg, alpha), opacity),
         );
     }
 }
@@ -3107,6 +3248,7 @@ fn draw_round_control(
     icon_size: f32,
     rotation: f32,
     now: Instant,
+    opacity: f32,
 ) {
     let key = hit_key(hit);
     let bg = state.color_anim(
@@ -3116,16 +3258,18 @@ fn draw_round_control(
         DURATION_FAST_EFFECTS,
         Ease::Curve(&CURVE_FAST_EFFECTS),
     );
+    let bg = fade(bg, opacity);
     if bg.a > 0 {
         painter.fill_rrect(rect.x, rect.y, rect.w, rect.h, radius, bg);
     }
-    draw_hit_state(painter, state, hit, rect, radius, fg, now);
+    draw_hit_state(painter, state, hit, rect, radius, fg, now, opacity);
     let cx = rect.x + rect.w / 2.0;
     let cy = rect.y + rect.h / 2.0;
+    let icon_color = fade(fg, opacity);
     if rotation.abs() < 0.01 {
-        painter.draw_material_icon(icon, cx, cy, icon_size, fg);
+        painter.draw_material_icon(icon, cx, cy, icon_size, icon_color);
     } else {
-        painter.draw_material_icon_rotated(icon, cx, cy, icon_size, fg, rotation);
+        painter.draw_material_icon_rotated(icon, cx, cy, icon_size, icon_color, rotation);
     }
 }
 
@@ -3159,6 +3303,7 @@ fn draw_control_header(
         19.0,
         0.0,
         now,
+        1.0,
     );
     let editing = state.editing;
     let edit_bg = if editing {
@@ -3184,6 +3329,7 @@ fn draw_control_header(
         18.0,
         0.0,
         now,
+        1.0,
     );
     draw_round_control(
         painter,
@@ -3197,6 +3343,7 @@ fn draw_control_header(
         19.0,
         0.0,
         now,
+        1.0,
     );
 }
 
@@ -3210,6 +3357,7 @@ fn draw_slider(
     target: f32,
     wavy: bool,
     now: Instant,
+    opacity: f32,
 ) -> f32 {
     let (shown, visual) = state.slider_values(id, target, now, wavy);
     let (wave_amount, wave_phase) = if wavy {
@@ -3217,6 +3365,7 @@ fn draw_slider(
     } else {
         (0.0, 0.0)
     };
+    let primary = fade(theme.primary, opacity);
     let s = scale.max(0.01);
     let height = rect.h.max(1.0);
     let track_h = even(height / 6.0, s);
@@ -3240,7 +3389,7 @@ fn draw_slider(
     let remaining_opacity = ((right - remaining_x).clamp(0.0, 16.0) / 16.0).clamp(0.0, 1.0);
     if remaining_w > 0.0 && remaining_opacity > 0.0 {
         let remaining = Color {
-            a: (theme.secondary_container.a as f32 * remaining_opacity)
+            a: (theme.secondary_container.a as f32 * remaining_opacity * opacity)
                 .round()
                 .clamp(0.0, 255.0) as u8,
             ..theme.secondary_container
@@ -3277,7 +3426,7 @@ fn draw_slider(
                 points.push((left + end, cy + amplitude * angle.sin()));
             }
             if points.len() >= 2 {
-                painter.stroke_polyline(&points, track_h, theme.primary);
+                painter.stroke_polyline(&points, track_h, primary);
             } else if points.len() == 1 {
                 painter.fill_rrect(
                     left,
@@ -3285,7 +3434,7 @@ fn draw_slider(
                     fill,
                     track_h,
                     theme.shape_full(),
-                    theme.primary,
+                    primary,
                 );
             }
         } else {
@@ -3295,7 +3444,7 @@ fn draw_slider(
                 fill,
                 track_h,
                 theme.shape_full(),
-                theme.primary,
+                primary,
             );
         }
     }
@@ -3305,7 +3454,7 @@ fn draw_slider(
         handle_w,
         handle_h,
         theme.shape_full(),
-        theme.primary,
+        primary,
     );
     shown
 }
@@ -3363,6 +3512,7 @@ fn draw_audio_rows(
         20.0,
         0.0,
         now,
+        1.0,
     );
     let volume_slider = layout
         .slider_rect(ControlSlider::Volume)
@@ -3377,6 +3527,7 @@ fn draw_audio_rows(
         slider_target(daemon, ControlSlider::Volume),
         true,
         now,
+        1.0,
     );
     draw_percentage(
         painter,
@@ -3416,6 +3567,7 @@ fn draw_audio_rows(
             20.0,
             rotation,
             now,
+            1.0,
         );
     }
 
@@ -3444,6 +3596,7 @@ fn draw_audio_rows(
         20.0,
         0.0,
         now,
+        1.0,
     );
     let mic_slider = layout
         .slider_rect(ControlSlider::Mic)
@@ -3458,6 +3611,7 @@ fn draw_audio_rows(
         slider_target(daemon, ControlSlider::Mic),
         true,
         now,
+        1.0,
     );
     draw_percentage(
         painter,
@@ -3502,6 +3656,7 @@ fn draw_audio_rows(
             slider_target(daemon, ControlSlider::Brightness),
             false,
             now,
+            1.0,
         );
         draw_percentage(
             painter,
@@ -3511,6 +3666,720 @@ fn draw_audio_rows(
             theme.primary,
         );
     }
+}
+
+fn snapshot_visual_rect(snapshot: &TileSnapshot, now: Instant) -> Rect {
+    if let Some(anim) = &snapshot.move_anim {
+        let elapsed = now.saturating_duration_since(anim.start).as_secs_f32();
+        let progress = (elapsed / DURATION_FAST_SPATIAL.as_secs_f32()).clamp(0.0, 1.0);
+        if progress < 1.0 {
+            let eased = ease_value(Ease::Curve(&CURVE_FAST_SPATIAL), progress);
+            return rect_lerp(anim.from, snapshot.rect, eased);
+        }
+    }
+    snapshot.rect
+}
+
+fn set_content_clip(
+    painter: &mut Painter<'_>,
+    layout: &ControlLayout,
+    card_w_px: f32,
+    card_h_px: f32,
+    card_r_px: f32,
+    scale: f32,
+    top: f32,
+    bottom: f32,
+) {
+    let s = scale.max(0.01);
+    let y0 = layout.margin.max(top);
+    let y1 = (layout.margin + layout.viewport_height).min(bottom);
+    let clip_y = (y0 * s).round();
+    let clip_h = ((y1 - y0) * s).round().max(1.0);
+    painter.set_clip_rounded(
+        (layout.margin * s).round(),
+        clip_y,
+        (layout.content_width * s).round().max(1.0),
+        clip_h,
+        1.0,
+        1.0,
+        (card_w_px - 2.0).max(1.0),
+        (card_h_px - 2.0).max(1.0),
+        (card_r_px - 1.0).max(0.0),
+    );
+}
+
+fn draw_app_volume(
+    painter: &mut Painter<'_>,
+    daemon: &DaemonState,
+    state: &mut ControlCenter,
+    theme: &Theme,
+    layout: &ControlLayout,
+    scale: f32,
+    card_w_px: f32,
+    card_h_px: f32,
+    card_r_px: f32,
+    now: Instant,
+) {
+    let Some(app_top) = layout.app_y else {
+        return;
+    };
+    if layout.app_height <= 0.5 {
+        return;
+    }
+    let opacity = state.panel_opacity("app", now);
+    if opacity <= 0.001 {
+        return;
+    }
+    let origin_x = layout.margin;
+    let origin_y = layout.content_y;
+    let y = origin_y + app_top;
+    set_content_clip(
+        painter,
+        layout,
+        card_w_px,
+        card_h_px,
+        card_r_px,
+        scale,
+        y,
+        y + layout.app_height,
+    );
+    let streams = &daemon.audio.streams;
+    let inner_h = LABEL_HEIGHTS
+        + if streams.is_empty() {
+            8.0 + LABEL_HEIGHTS
+        } else {
+            streams.len() as f32 * (8.0 + 42.0)
+        };
+    let full_h = inner_h + 20.0;
+    let bg = fade(theme.surface_container_highest, opacity);
+    painter.fill_rrect(
+        origin_x,
+        y,
+        layout.content_width,
+        full_h,
+        theme.shape_extra_large(),
+        bg,
+    );
+    let inner_x = origin_x + 10.0;
+    let inner_width = (layout.content_width - 20.0).max(0.0);
+    let muted = fade(theme.on_surface_variant, opacity);
+    let accent = fade(theme.primary, opacity);
+    let on = fade(theme.on_surface, opacity);
+    let header_mid = y + 10.0 + LABEL_HEIGHTS / 2.0;
+    painter.draw_text_left("Application volume", inner_x, header_mid, 11.0, muted);
+    if streams.is_empty() {
+        let empty_mid = y + 10.0 + LABEL_HEIGHTS + 8.0 + LABEL_HEIGHTS / 2.0;
+        painter.draw_text_centered(
+            "No applications playing audio",
+            inner_x + inner_width / 2.0,
+            empty_mid,
+            11.0,
+            muted,
+        );
+    } else {
+        let row_start = y + 10.0 + LABEL_HEIGHTS + 8.0;
+        for (index, stream) in streams.iter().enumerate() {
+            let row_y = row_start + index as f32 * (42.0 + 8.0);
+            let muted_stream = stream.muted;
+            let button_bg = if muted_stream {
+                theme.error_container
+            } else {
+                theme.secondary_container
+            };
+            let button_fg = if muted_stream {
+                theme.on_error_container
+            } else {
+                theme.on_secondary_container
+            };
+            let button_rect = Rect::new(inner_x, row_y + 4.0, 34.0, 34.0);
+            draw_round_control(
+                painter,
+                state,
+                &ControlHit::StreamMute(stream.id),
+                button_rect,
+                theme.shape_full(),
+                button_bg,
+                button_fg,
+                stream_icon(stream.level, stream.muted),
+                18.0,
+                0.0,
+                now,
+                opacity,
+            );
+            let middle_x = inner_x + 44.0;
+            let middle_width = (inner_width - 94.0).max(0.0);
+            let name = if stream.name.is_empty() {
+                "Application"
+            } else {
+                stream.name.as_str()
+            };
+            if middle_width > 0.0 {
+                painter.draw_text_elided(
+                    name,
+                    middle_x,
+                    row_y + 7.0,
+                    11.0,
+                    if muted_stream { muted } else { on },
+                    middle_width,
+                );
+            }
+            let slider_rect = layout
+                .slider_rect(ControlSlider::Stream(stream.id))
+                .unwrap_or_else(|| Rect::new(middle_x, row_y + 14.0, middle_width, 28.0));
+            let shown = draw_slider(
+                painter,
+                state,
+                theme,
+                scale,
+                ControlSlider::Stream(stream.id),
+                slider_rect,
+                slider_target(daemon, ControlSlider::Stream(stream.id)),
+                false,
+                now,
+                opacity,
+            );
+            draw_percentage(
+                painter,
+                inner_x + inner_width,
+                row_y + 21.0,
+                shown,
+                if muted_stream { muted } else { accent },
+            );
+        }
+    }
+    set_content_clip(
+        painter,
+        layout,
+        card_w_px,
+        card_h_px,
+        card_r_px,
+        scale,
+        f32::NEG_INFINITY,
+        f32::INFINITY,
+    );
+}
+
+fn draw_tile_icon(
+    painter: &mut Painter<'_>,
+    icon: &str,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    active: Color,
+    inactive: Color,
+    checked_anim: f32,
+    opacity: f32,
+) {
+    let checked = checked_anim.clamp(0.0, 1.0);
+    if size <= 0.0 || opacity <= 0.0 {
+        return;
+    }
+    if checked < 0.999 {
+        let color = fade(inactive, opacity * (1.0 - checked));
+        if color.a > 0 {
+            painter.draw_material_icon(icon, cx, cy, size, color);
+        }
+    }
+    if checked > 0.001 {
+        let color = fade(active, opacity * checked);
+        if color.a > 0 {
+            painter.draw_material_icon(icon, cx, cy, size, color);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_tile_snapshot(
+    painter: &mut Painter<'_>,
+    state: &mut ControlCenter,
+    theme: &Theme,
+    snapshot: &TileSnapshot,
+    rect: Rect,
+    zoom: f32,
+    anim_opacity: f32,
+    editing: bool,
+    dragging: bool,
+    now: Instant,
+) {
+    let id = snapshot.tile.id;
+    let wide = clamped_span(snapshot.tile.span) == 2;
+    let pressed_circle = wide && state.pressed.as_ref() == Some(&ControlHit::TileCircle(id));
+    let pressed_body = state.pressed.as_ref() == Some(&ControlHit::TileBody(id));
+    let scale_target = if dragging {
+        1.04
+    } else if pressed_body || pressed_circle {
+        0.97
+    } else {
+        1.0
+    };
+    let state_scale = state.scalar_anim(
+        &format!("tile:{}:scale", id.as_str()),
+        scale_target,
+        now,
+        DURATION_FAST_SPATIAL,
+        Ease::Curve(&CURVE_FAST_SPATIAL),
+    );
+    let opacity = anim_opacity
+        * if dragging {
+            0.92
+        } else if snapshot.interactive {
+            1.0
+        } else {
+            0.5
+        };
+    if opacity <= 0.001 {
+        return;
+    }
+    let total_zoom = zoom * state_scale;
+    let visual = scaled_rect(rect, total_zoom);
+    let radius = (theme.shape_full().min(rect.w.min(rect.h) / 2.0) * total_zoom)
+        .min(visual.w / 2.0)
+        .min(visual.h / 2.0);
+    let bg_target = if snapshot.checked {
+        theme.primary
+    } else {
+        theme.surface_container_highest
+    };
+    let bg = state.color_anim(
+        &format!("tile:{}:bg", id.as_str()),
+        bg_target,
+        now,
+        DURATION_DEFAULT_EFFECTS,
+        Ease::Curve(&CURVE_DEFAULT_EFFECTS),
+    );
+    let bg = fade(bg, opacity);
+    if bg.a > 0 {
+        painter.fill_rrect(visual.x, visual.y, visual.w, visual.h, radius, bg);
+    }
+    if !editing && snapshot.interactive {
+        let body_fg = if snapshot.checked {
+            theme.on_primary
+        } else {
+            theme.on_surface
+        };
+        draw_hit_state(
+            painter,
+            state,
+            &ControlHit::TileBody(id),
+            visual,
+            radius,
+            body_fg,
+            now,
+            opacity,
+        );
+    }
+    let checked = state.scalar_anim(
+        &format!("tile:{}:checked", id.as_str()),
+        if snapshot.checked { 1.0 } else { 0.0 },
+        now,
+        DURATION_FAST_EFFECTS,
+        Ease::OutCubic,
+    )
+    .clamp(0.0, 1.0);
+    let cx = rect.x + rect.w / 2.0;
+    let cy = rect.y + rect.h / 2.0;
+    let map_x = |x: f32| cx + (x - cx) * total_zoom;
+    let map_y = |y: f32| cy + (y - cy) * total_zoom;
+    let map_rect = |r: Rect| Rect {
+        x: map_x(r.x),
+        y: map_y(r.y),
+        w: r.w * total_zoom,
+        h: r.h * total_zoom,
+    };
+    if wide {
+        let circle_size = (rect.h - 20.0).clamp(0.0, 44.0);
+        if circle_size > 0.0 {
+            let circle_base = Rect::new(
+                rect.x + 8.0,
+                rect.y + (rect.h - circle_size) / 2.0,
+                circle_size,
+                circle_size,
+            );
+            let circle_visual = map_rect(circle_base);
+            let circle_radius = circle_visual.w.min(circle_visual.h) / 2.0;
+            let circle_target = if snapshot.checked {
+                theme.on_primary
+            } else {
+                fade(theme.on_surface, 0.12)
+            };
+            let circle_bg = state.color_anim(
+                &format!("tile:{}:circle", id.as_str()),
+                circle_target,
+                now,
+                DURATION_DEFAULT_EFFECTS,
+                Ease::Curve(&CURVE_DEFAULT_EFFECTS),
+            );
+            let circle_bg = fade(circle_bg, opacity);
+            if circle_bg.a > 0 {
+                painter.fill_rrect(
+                    circle_visual.x,
+                    circle_visual.y,
+                    circle_visual.w,
+                    circle_visual.h,
+                    circle_radius,
+                    circle_bg,
+                );
+            }
+            if !editing && snapshot.interactive {
+                let circle_fg = if snapshot.checked {
+                    theme.primary
+                } else {
+                    theme.on_surface
+                };
+                draw_hit_state(
+                    painter,
+                    state,
+                    &ControlHit::TileCircle(id),
+                    circle_visual,
+                    circle_radius,
+                    circle_fg,
+                    now,
+                    opacity,
+                );
+            }
+            draw_tile_icon(
+                painter,
+                snapshot.icon,
+                circle_visual.x + circle_visual.w / 2.0,
+                circle_visual.y + circle_visual.h / 2.0,
+                20.0 * total_zoom,
+                theme.primary,
+                theme.on_surface,
+                checked,
+                opacity,
+            );
+            let label_x = rect.x + 8.0 + circle_size + 10.0;
+            let label_width = (rect.x + rect.w - 8.0 - label_x).max(0.0);
+            if label_width > 0.0 {
+                let label_fg_target = if snapshot.checked {
+                    theme.on_primary
+                } else {
+                    theme.on_surface
+                };
+                let label_fg = state.color_anim(
+                    &format!("tile:{}:label", id.as_str()),
+                    label_fg_target,
+                    now,
+                    DURATION_FAST_EFFECTS,
+                    Ease::Curve(&CURVE_FAST_EFFECTS),
+                );
+                let label_fg = fade(label_fg, opacity);
+                let mapped_x = map_x(label_x);
+                let mapped_width = label_width * total_zoom;
+                let font_size = 11.0 * total_zoom;
+                if label_fg.a > 0 && mapped_width > 0.0 && font_size > 0.0 {
+                    painter.draw_text_elided(
+                        &snapshot.label,
+                        mapped_x,
+                        cy,
+                        font_size,
+                        label_fg,
+                        mapped_width,
+                    );
+                }
+            }
+        }
+    } else {
+        draw_tile_icon(
+            painter,
+            snapshot.icon,
+            cx,
+            cy,
+            22.0 * total_zoom,
+            theme.on_primary,
+            theme.on_surface,
+            checked,
+            opacity,
+        );
+    }
+    if editing && !dragging {
+        let remove_rect = map_rect(Rect::new(rect.x, rect.y, 22.0, 22.0));
+        let remove_radius = (theme.shape_full() * total_zoom)
+            .min(remove_rect.w / 2.0)
+            .min(remove_rect.h / 2.0);
+        draw_round_control(
+            painter,
+            state,
+            &ControlHit::TileRemove(id),
+            remove_rect,
+            remove_radius,
+            theme.secondary_container,
+            theme.on_secondary_container,
+            "remove",
+            13.0 * total_zoom,
+            0.0,
+            now,
+            opacity,
+        );
+        let resize_rect = map_rect(Rect::new(
+            rect.x + rect.w - 22.0,
+            rect.y + rect.h - 22.0,
+            22.0,
+            22.0,
+        ));
+        let resize_radius = (theme.shape_full() * total_zoom)
+            .min(resize_rect.w / 2.0)
+            .min(resize_rect.h / 2.0);
+        draw_round_control(
+            painter,
+            state,
+            &ControlHit::TileResize(id),
+            resize_rect,
+            resize_radius,
+            theme.secondary_container,
+            theme.on_secondary_container,
+            if wide {
+                "collapse_content"
+            } else {
+                "expand_content"
+            },
+            13.0 * total_zoom,
+            0.0,
+            now,
+            opacity,
+        );
+    }
+}
+
+fn draw_current_tile(
+    painter: &mut Painter<'_>,
+    state: &mut ControlCenter,
+    theme: &Theme,
+    snapshot: &TileSnapshot,
+    layout: &ControlLayout,
+    now: Instant,
+) {
+    let id = snapshot.tile.id;
+    let dragging = state.drag_tile == Some(id);
+    let editing = state.editing;
+    let drag_offset = if dragging {
+        state.drag_offset()
+    } else {
+        (0.0, 0.0)
+    };
+    let enter = state.tile_enter.get(&id).copied();
+    let (zoom, opacity) = if let Some(start) = enter {
+        let elapsed = now.saturating_duration_since(start).as_secs_f32();
+        let op_progress =
+            (elapsed / DURATION_FAST_EFFECTS.as_secs_f32()).clamp(0.0, 1.0);
+        let opacity = ease_value(Ease::Curve(&CURVE_FAST_EFFECTS), op_progress);
+        let scale_progress =
+            (elapsed / DURATION_FAST_SPATIAL.as_secs_f32()).clamp(0.0, 1.0);
+        let scale = ease_value(Ease::Curve(&CURVE_FAST_SPATIAL), scale_progress);
+        (0.85 + 0.15 * scale, opacity)
+    } else {
+        (1.0, 1.0)
+    };
+    let mut rect = snapshot_visual_rect(snapshot, now);
+    rect.y -= layout.scroll;
+    rect.x += drag_offset.0;
+    rect.y += drag_offset.1;
+    draw_tile_snapshot(
+        painter,
+        state,
+        theme,
+        snapshot,
+        rect,
+        zoom,
+        opacity,
+        editing,
+        dragging,
+        now,
+    );
+}
+
+fn draw_tile_grid(
+    painter: &mut Painter<'_>,
+    state: &mut ControlCenter,
+    theme: &Theme,
+    layout: &ControlLayout,
+    scale: f32,
+    now: Instant,
+) {
+    if layout.grid_top.is_some() {
+        for slot in &layout.empty_slots {
+            let opacity = state.scalar_anim(
+                &format!("slot:{slot}:opacity"),
+                if state.editing { 1.0 } else { 0.0 },
+                now,
+                DURATION_FAST_EFFECTS,
+                Ease::Curve(&CURVE_FAST_EFFECTS),
+            );
+            if opacity <= 0.001 {
+                continue;
+            }
+            if let Some(rect) = layout.slot_rect(*slot as i64, 1) {
+                let zoom = state.scalar_anim(
+                    &format!("slot:{slot}:scale"),
+                    if state.editing { 1.0 } else { 0.85 },
+                    now,
+                    DURATION_FAST_SPATIAL,
+                    Ease::Curve(&CURVE_FAST_SPATIAL),
+                );
+                let visual = scaled_rect(rect, zoom);
+                let radius = (theme.shape_full().min(rect.w.min(rect.h) / 2.0) * zoom)
+                    .min(visual.w / 2.0)
+                    .min(visual.h / 2.0);
+                let color = fade(theme.outline_variant_role, 0.55 * opacity);
+                painter.stroke_rrect(
+                    visual.x,
+                    visual.y,
+                    visual.w,
+                    visual.h,
+                    radius,
+                    1.0 / scale.max(0.01),
+                    color,
+                );
+            }
+        }
+    }
+    let exiting = state.exiting_tiles.clone();
+    for exit in exiting {
+        let elapsed = now.saturating_duration_since(exit.start);
+        let scale_progress =
+            (elapsed.as_secs_f32() / DURATION_FAST_SPATIAL.as_secs_f32()).clamp(0.0, 1.0);
+        let scale = ease_value(Ease::Curve(&CURVE_FAST_SPATIAL), scale_progress);
+        let op_progress =
+            (elapsed.as_secs_f32() / DURATION_FAST_EFFECTS.as_secs_f32()).clamp(0.0, 1.0);
+        let op = ease_value(Ease::Curve(&CURVE_FAST_EFFECTS), op_progress);
+        let zoom = 1.0 - 0.15 * scale;
+        let opacity = 1.0 - op;
+        let mut rect = snapshot_visual_rect(&exit.snapshot, now);
+        rect.y -= layout.scroll;
+        draw_tile_snapshot(
+            painter,
+            state,
+            theme,
+            &exit.snapshot,
+            rect,
+            zoom,
+            opacity,
+            state.editing,
+            false,
+            now,
+        );
+    }
+    let snapshots: Vec<TileSnapshot> = state
+        .tiles
+        .iter()
+        .filter_map(|tile| state.tile_snapshots.get(&tile.id).cloned())
+        .collect();
+    for snapshot in &snapshots {
+        if state.drag_tile == Some(snapshot.tile.id) {
+            continue;
+        }
+        draw_current_tile(painter, state, theme, snapshot, layout, now);
+    }
+    if let Some(rect) = layout.drag_target_rect {
+        let radius = theme.shape_full().min(rect.w.min(rect.h) / 2.0);
+        painter.stroke_rrect(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            radius,
+            1.0 / scale.max(0.01),
+            theme.primary,
+        );
+    }
+    for snapshot in &snapshots {
+        if state.drag_tile != Some(snapshot.tile.id) {
+            continue;
+        }
+        draw_current_tile(painter, state, theme, snapshot, layout, now);
+    }
+}
+
+fn draw_unused_tiles(
+    painter: &mut Painter<'_>,
+    daemon: &DaemonState,
+    state: &mut ControlCenter,
+    theme: &Theme,
+    layout: &ControlLayout,
+    scale: f32,
+    card_w_px: f32,
+    card_h_px: f32,
+    card_r_px: f32,
+    now: Instant,
+) {
+    let Some(unused_top) = layout.unused_y else {
+        return;
+    };
+    if layout.unused_height <= 0.5 {
+        return;
+    }
+    let opacity = state.panel_opacity("unused", now);
+    if opacity <= 0.001 {
+        return;
+    }
+    let origin_x = layout.margin;
+    let y = layout.content_y + unused_top;
+    set_content_clip(
+        painter,
+        layout,
+        card_w_px,
+        card_h_px,
+        card_r_px,
+        scale,
+        y,
+        y + layout.unused_height,
+    );
+    let unused = state.unused_tiles();
+    let slot_size = layout.tile_slot_size;
+    let item_h = slot_size + 18.0;
+    for (index, id) in unused.iter().enumerate() {
+        let col = (index % TILE_COLUMNS) as f32;
+        let row = (index / TILE_COLUMNS) as f32;
+        let x = origin_x + col * layout.tile_step;
+        let button_y = y + row * (item_h + TILE_GAP);
+        let base_rect = Rect::new(x, button_y, slot_size, slot_size);
+        let pressed = state.pressed.as_ref() == Some(&ControlHit::UnusedTile(*id));
+        let zoom = state.scalar_anim(
+            &format!("unused:{}:scale", id.as_str()),
+            if pressed { 0.95 } else { 1.0 },
+            now,
+            DURATION_FAST_SPATIAL,
+            Ease::Curve(&CURVE_FAST_SPATIAL),
+        );
+        let visual = scaled_rect(base_rect, zoom);
+        draw_round_control(
+            painter,
+            state,
+            &ControlHit::UnusedTile(*id),
+            visual,
+            theme.shape_full().min(slot_size / 2.0),
+            theme.surface_container_highest,
+            theme.on_surface,
+            tile_icon(*id, daemon),
+            22.0,
+            0.0,
+            now,
+            opacity,
+        );
+        let label = tile_label(*id, daemon);
+        let text = if painter.text_width(label, 10.0) > slot_size {
+            painter.truncate_elided(label, 10.0, slot_size)
+        } else {
+            label.to_string()
+        };
+        painter.draw_text_centered(
+            &text,
+            x + slot_size / 2.0,
+            button_y + slot_size + 4.0 + 6.0,
+            10.0,
+            fade(theme.on_surface_variant, opacity),
+        );
+    }
+    set_content_clip(
+        painter,
+        layout,
+        card_w_px,
+        card_h_px,
+        card_r_px,
+        scale,
+        f32::NEG_INFINITY,
+        f32::INFINITY,
+    );
 }
 
 pub fn draw_control_center(
@@ -3525,6 +4394,7 @@ pub fn draw_control_center(
     reuse: Option<Pixmap>,
 ) -> (Pixmap, ControlLayout) {
     let layout = state.prepare_layout(daemon, screen_height, scale, now);
+    state.update_tile_transitions(daemon, &layout, now);
     let s = scale.max(0.01);
     let pw = (layout.card_width * s).round().max(1.0) as u32;
     let ph = (layout.card_height * s).round().max(1.0) as u32;
@@ -3561,19 +4431,43 @@ pub fn draw_control_center(
     let card_w_px = pw as f32;
     let card_h_px = ph as f32;
     let card_r_px = (radius * s).round().max(0.0);
-    painter.set_clip_rounded(
-        (layout.margin * s).round(),
-        (layout.margin * s).round(),
-        (layout.content_width * s).round().max(1.0),
-        (layout.viewport_height * s).round().max(1.0),
-        1.0,
-        1.0,
-        (card_w_px - 2.0).max(1.0),
-        (card_h_px - 2.0).max(1.0),
-        (card_r_px - 1.0).max(0.0),
+    set_content_clip(
+        &mut painter,
+        &layout,
+        card_w_px,
+        card_h_px,
+        card_r_px,
+        scale,
+        f32::NEG_INFINITY,
+        f32::INFINITY,
     );
     draw_control_header(&mut painter, state, theme, &layout, now);
     draw_audio_rows(&mut painter, daemon, state, theme, &layout, scale, now);
+    draw_app_volume(
+        &mut painter,
+        daemon,
+        state,
+        theme,
+        &layout,
+        scale,
+        card_w_px,
+        card_h_px,
+        card_r_px,
+        now,
+    );
+    draw_tile_grid(&mut painter, state, theme, &layout, scale, now);
+    draw_unused_tiles(
+        &mut painter,
+        daemon,
+        state,
+        theme,
+        &layout,
+        scale,
+        card_w_px,
+        card_h_px,
+        card_r_px,
+        now,
+    );
     painter.clear_clip();
     let pixmap = painter.into_pixmap();
     (pixmap, layout)
@@ -5556,6 +6450,7 @@ mod tests {
             icon: "wifi",
             checked: true,
             interactive: true,
+            move_anim: None,
         };
         center.seen_tiles.insert(TileId::Wifi);
         center.tile_enter.insert(TileId::Wifi, old);
@@ -6048,6 +6943,18 @@ mod tests {
         })
     }
 
+    fn assert_pixel_color(pixmap: &Pixmap, x: f32, y: f32, color: Color) {
+        let px = x.round() as u32;
+        let py = y.round() as u32;
+        let pixel = pixmap.pixel(px, py).expect("pixel in bounds");
+        assert_eq!(pixel.alpha(), 255, "pixel at {px},{py} must be opaque");
+        assert_eq!(
+            (pixel.red(), pixel.green(), pixel.blue()),
+            (color.r, color.g, color.b),
+            "pixel at {px},{py}"
+        );
+    }
+
     #[test]
     fn draw_control_center_renders_card_and_reuses_pixmap() {
         let now = Instant::now();
@@ -6245,5 +7152,260 @@ mod tests {
         let no_brightness = ControlCenter::default().layout(&state, 900.0, 1.0);
         assert!(no_brightness.brightness_y.is_none());
         assert!(no_brightness.slider_rect(ControlSlider::Brightness).is_none());
+    }
+
+    #[test]
+    fn draw_control_center_draws_expanded_app_volume_card() {
+        let now = Instant::now();
+        let mut state = daemon();
+        state.audio.streams.push(stream(7, "Music", 0.5, false));
+        state.audio.streams.push(stream(8, "Video", 0.2, true));
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = Theme::default();
+        let mut center = ControlCenter::default();
+        center.volume_expanded = true;
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now,
+            None,
+        );
+        let (pixmap, layout) = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now + DURATION_PANEL_HEIGHT,
+            None,
+        );
+        assert!(layout.app_shown);
+        let app_y = layout.app_y.expect("app card position");
+        let app_top = layout.margin + app_y;
+        assert_pixel_color(
+            &pixmap,
+            layout.margin + layout.content_width - 20.0,
+            app_top + 20.0,
+            theme.surface_container_highest,
+        );
+        let row_start = app_top + 10.0 + LABEL_HEIGHTS + 8.0;
+        assert_pixel_color(
+            &pixmap,
+            layout.margin + 10.0 + 17.0 - 12.0,
+            row_start + 4.0 + 17.0 + 10.0,
+            theme.secondary_container,
+        );
+        assert_pixel_color(
+            &pixmap,
+            layout.margin + 10.0 + 17.0 - 12.0,
+            row_start + 42.0 + 8.0 + 4.0 + 17.0 + 10.0,
+            theme.error_container,
+        );
+        assert!(layout.slider_rect(ControlSlider::Stream(7)).is_some());
+        assert!(layout.slider_rect(ControlSlider::Stream(8)).is_some());
+        assert!(pixmap_has_pixels(&pixmap));
+    }
+
+    #[test]
+    fn draw_control_center_draws_edit_controls_and_unused_tiles() {
+        let now = Instant::now();
+        let state = daemon();
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = Theme::default();
+        let mut center = ControlCenter::default();
+        center.editing = true;
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now,
+            None,
+        );
+        let (pixmap, layout) = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now + DURATION_PANEL_HEIGHT,
+            None,
+        );
+        assert!(layout.unused_shown);
+        assert!(layout.unused_height > 0.0);
+        assert!(!layout.empty_slots.is_empty());
+        let wifi_tile = Tile::new(TileId::Wifi, 2, 0);
+        let tile_rect = layout.tile_rect(&wifi_tile).expect("tile rect");
+        assert_pixel_color(
+            &pixmap,
+            tile_rect.x + 11.0,
+            tile_rect.y + 11.0 + 9.0,
+            theme.secondary_container,
+        );
+        assert_pixel_color(
+            &pixmap,
+            tile_rect.x + tile_rect.w - 11.0,
+            tile_rect.y + tile_rect.h - 11.0 + 9.0,
+            theme.secondary_container,
+        );
+        let unused_top = layout.unused_y.expect("unused position");
+        assert_pixel_color(
+            &pixmap,
+            layout.margin + 10.0,
+            layout.margin + unused_top + layout.tile_slot_size / 2.0,
+            theme.surface_container_highest,
+        );
+        assert!(pixmap_has_pixels(&pixmap));
+    }
+
+    #[test]
+    fn draw_control_center_tracks_tile_enter_and_exit_transitions() {
+        let now = Instant::now();
+        let state = daemon();
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = Theme::default();
+        let mut center = ControlCenter::default();
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now,
+            None,
+        );
+        assert!(center.tile_snapshots.contains_key(&TileId::Bluetooth));
+        assert!(!center.tile_snapshots.contains_key(&TileId::Wifi));
+        assert!(center.tile_enter.is_empty());
+
+        assert!(center.add_tile(TileId::Dnd));
+        let enter_at = now + Duration::from_millis(20);
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            enter_at,
+            None,
+        );
+        assert_eq!(center.tile_enter.get(&TileId::Dnd), Some(&enter_at));
+        assert!(center.tile_snapshots.contains_key(&TileId::Dnd));
+        assert!(center.animating(enter_at));
+        assert!(center.animating(enter_at + Duration::from_millis(349)));
+        assert!(!center.animating(enter_at + DURATION_FAST_SPATIAL));
+
+        let settled = enter_at + DURATION_FAST_SPATIAL;
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            settled,
+            None,
+        );
+        assert!(!center.tile_enter.contains_key(&TileId::Dnd));
+        assert!(!center.animating(settled));
+
+        assert!(center.remove_tile(TileId::Dnd));
+        let remove_at = settled + Duration::from_millis(20);
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            remove_at,
+            None,
+        );
+        assert!(!center.tile_snapshots.contains_key(&TileId::Dnd));
+        assert!(center
+            .exiting_tiles
+            .iter()
+            .any(|exit| exit.snapshot.tile.id == TileId::Dnd));
+        assert!(center.animating(remove_at));
+        assert!(center.animating(remove_at + Duration::from_millis(349)));
+        assert!(!center.animating(remove_at + DURATION_FAST_SPATIAL));
+
+        let exit_done = remove_at + DURATION_FAST_SPATIAL;
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            exit_done,
+            None,
+        );
+        assert!(center.exiting_tiles.is_empty());
+        assert!(!center.animating(exit_done));
+    }
+
+    #[test]
+    fn draw_control_center_renders_dragged_tile_and_drag_target() {
+        let now = Instant::now();
+        let state = daemon();
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = Theme::default();
+        let mut center = ControlCenter::default();
+        center.editing = true;
+        let (_, layout) = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now,
+            None,
+        );
+        let slot_size = layout.tile_slot_size;
+        let gap = layout.tile_step - layout.tile_slot_size;
+        center.begin_tile_drag(TileId::Bluetooth, 120.0, 120.0);
+        center.update_tile_drag(120.0 + layout.tile_step, 120.0, slot_size, gap);
+        let (pixmap, dragged_layout) = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now + Duration::from_millis(16),
+            None,
+        );
+        assert!(dragged_layout.drag_target_rect.is_some());
+        let (dx, dy) = center.drag_offset();
+        approx(dx, layout.tile_step);
+        approx(dy, 0.0);
+        assert!(pixmap_has_pixels(&pixmap));
     }
 }
