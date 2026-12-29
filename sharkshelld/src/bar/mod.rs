@@ -63,7 +63,8 @@ use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use clock_menu::{draw_clock_menu, ClockHit, ClockHub, ClockLayout, ClockOutcome};
 use control_center::{
-    draw_control_center, scan_message, ControlCenter, ControlHit, ControlLayout, PasswordKey,
+    drag_passed_threshold, draw_control_center, hit_key, scan_message, ActionOutcome,
+    ControlCenter, ControlHit, ControlLayout, PasswordKey,
 };
 use draw::{
     draw_bar, draw_tray_menu, draw_visualizer_region, tray_menu_card_size, BarData, HitKind,
@@ -2500,6 +2501,30 @@ impl App {
         }
     }
 
+    fn sync_control_net_scan_panel(&mut self, now: Instant) {
+        let open = self.control.net_expanded;
+        let opened = self.control_surface.as_mut().map_or(false, |surface| {
+            let opened = !surface.net_panel_open && open;
+            surface.net_panel_open = open;
+            opened
+        });
+        if opened {
+            self.request_control_scan(now);
+        }
+    }
+
+    fn apply_control_outcome(&mut self, outcome: ActionOutcome) {
+        for message in outcome.messages {
+            send_daemon(message);
+        }
+        if outcome.spawn_power {
+            spawn_ipc("power", "toggle");
+        }
+        let now = Instant::now();
+        self.sync_control_net_scan_panel(now);
+        self.redraw_control();
+    }
+
     fn close_control_center(&mut self, notify: bool) {
         if self.control_surface.is_none() {
             self.control_backdrop = None;
@@ -2833,6 +2858,19 @@ impl App {
         }
     }
 
+    fn set_control_hover(&mut self, hit: Option<ControlHit>) -> bool {
+        let changed = self.control.hover != hit
+            || self
+                .control_surface
+                .as_ref()
+                .map_or(false, |surface| surface.hover != hit);
+        self.control.hover = hit.clone();
+        if let Some(surface) = self.control_surface.as_mut() {
+            surface.hover = hit;
+        }
+        changed
+    }
+
     fn handle_control_pointer(&mut self, conn: &Connection, event: &PointerEvent) {
         let x = event.position.0 as f32;
         let y = event.position.1 as f32;
@@ -2854,24 +2892,60 @@ impl App {
                 if closing {
                     return;
                 }
-                let hit = if inside { layout.hit_at(cx, cy) } else { None };
-                let changed = self
-                    .control_surface
-                    .as_ref()
-                    .map(|s| s.hover != hit)
-                    .unwrap_or(false);
                 if let Some(surface) = self.control_surface.as_mut() {
                     surface.pointer = (x, y);
-                    surface.hover = hit.clone();
                 }
+                if self.control.drag_tile.is_some() {
+                    let before = (
+                        self.control.drag_pointer,
+                        self.control.drag_target_slot,
+                    );
+                    self.control.update_tile_drag(
+                        cx,
+                        cy,
+                        layout.tile_slot_size,
+                        layout.tile_step - layout.tile_slot_size,
+                    );
+                    if before
+                        != (
+                            self.control.drag_pointer,
+                            self.control.drag_target_slot,
+                        )
+                    {
+                        self.redraw_control();
+                    }
+                    self.set_cursor_icon(conn, CursorIcon::Pointer, force);
+                    return;
+                }
+                let tile_drag = match self.control.pressed.as_ref() {
+                    Some(ControlHit::TileDrag(id)) => Some(*id),
+                    _ => None,
+                };
+                if self.control.editing {
+                    if let (Some(id), Some((press_x, press_y))) =
+                        (tile_drag, self.control.press_pos)
+                    {
+                        if drag_passed_threshold(cx - press_x, cy - press_y) {
+                            self.control.begin_tile_drag(id, press_x, press_y);
+                            self.control.update_tile_drag(
+                                cx,
+                                cy,
+                                layout.tile_slot_size,
+                                layout.tile_step - layout.tile_slot_size,
+                            );
+                            self.set_control_hover(None);
+                            self.redraw_control();
+                            self.set_cursor_icon(conn, CursorIcon::Pointer, force);
+                            return;
+                        }
+                    }
+                }
+                let hit = if inside { layout.hit_at(cx, cy) } else { None };
+                let changed = self.set_control_hover(hit.clone());
                 if changed {
                     self.redraw_control();
                 }
-                let active = self
-                    .control
-                    .drag_tile
-                    .is_some()
-                    || hit.is_some();
+                let active = self.control.drag_tile.is_some() || hit.is_some();
                 let cursor = if active {
                     CursorIcon::Pointer
                 } else {
@@ -2880,15 +2954,24 @@ impl App {
                 self.set_cursor_icon(conn, cursor, force);
             }
             PointerEventKind::Leave { .. } => {
-                let had_hover = self
-                    .control_surface
-                    .as_ref()
-                    .map_or(false, |s| s.hover.is_some());
+                let had_drag = self.control.drag_tile.is_some();
+                if had_drag {
+                    self.control.cancel_tile_drag();
+                }
+                let had_ripples = self.control.clear_ripples();
+                let had_hover = self.control.hover.is_some()
+                    || self
+                        .control_surface
+                        .as_ref()
+                        .map_or(false, |surface| surface.hover.is_some());
+                let had_pressed = self.control.pressed.take().is_some();
+                let had_press_pos = self.control.press_pos.take().is_some();
+                self.control.hover = None;
                 if let Some(surface) = self.control_surface.as_mut() {
                     surface.hover = None;
                     surface.pointer = (-1.0, -1.0);
                 }
-                if had_hover {
+                if had_hover || had_pressed || had_press_pos || had_drag || had_ripples {
                     self.redraw_control();
                 }
                 self.set_cursor_icon(conn, CursorIcon::Default, true);
@@ -2902,11 +2985,64 @@ impl App {
                 }
                 if !inside {
                     self.close_control_center(true);
+                    return;
+                }
+                let Some((hit, rect)) = layout.hit_rect_at(cx, cy) else {
+                    return;
+                };
+                if matches!(&hit, ControlHit::Slider(_)) {
+                    return;
+                }
+                self.control.pressed = Some(hit.clone());
+                self.control.press_pos = Some((cx, cy));
+                if !matches!(&hit, ControlHit::TileDrag(_)) {
+                    let now = Instant::now();
+                    self.control.start_ripple(
+                        &hit_key(&hit),
+                        cx - rect.x,
+                        cy - rect.y,
+                        now,
+                    );
+                }
+                self.redraw_control();
+            }
+            PointerEventKind::Release { .. } => {
+                let pressed = self.control.pressed.take();
+                self.control.press_pos = None;
+                if closing {
+                    return;
+                }
+                if self.control.drag_tile.is_some() {
+                    let changed = self.control.end_tile_drag();
+                    let message = self.control.persist_tiles_message();
+                    if changed {
+                        send_daemon(message);
+                    }
+                    self.redraw_control();
+                    return;
+                }
+                if let Some(hit) = pressed {
+                    if inside && layout.hit_at(cx, cy) == Some(hit.clone()) {
+                        let screen = self
+                            .control_surface
+                            .as_ref()
+                            .and_then(|surface| self.output_state.info(&surface.output))
+                            .and_then(|info| info.name);
+                        let outcome = self
+                            .control
+                            .activate_hit(&hit, &self.state, screen.as_deref());
+                        self.apply_control_outcome(outcome);
+                    } else {
+                        self.redraw_control();
+                    }
                 }
             }
-            PointerEventKind::Release { .. } => {}
             PointerEventKind::Axis { vertical, .. } => {
-                if vertical.is_none() || !inside || closing {
+                if vertical.is_none()
+                    || !inside
+                    || closing
+                    || self.control.drag_tile.is_some()
+                {
                     return;
                 }
                 let notches = if vertical.value120 != 0 {
@@ -2921,6 +3057,7 @@ impl App {
                 if notches == 0.0 {
                     return;
                 }
+                let mut scrolled = false;
                 let in_net = layout
                     .net_list_rect
                     .map_or(false, |rect| rect.contains(cx, cy));
@@ -2929,13 +3066,30 @@ impl App {
                         .clamp(0.0, layout.net_max_scroll);
                     if (next - self.control.net_scroll).abs() > 0.001 {
                         self.control.net_scroll = next;
-                        self.redraw_control();
+                        scrolled = true;
                     }
                 } else if layout.max_scroll > 0.0 {
                     let next = (self.control.scroll + notches * 42.0)
                         .clamp(0.0, layout.max_scroll);
                     if (next - self.control.scroll).abs() > 0.001 {
                         self.control.scroll = next;
+                        scrolled = true;
+                    }
+                }
+                if scrolled {
+                    self.redraw_control();
+                    let hit = self
+                        .control_surface
+                        .as_ref()
+                        .map(|surface| {
+                            if inside {
+                                surface.layout.hit_at(cx, cy)
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(None);
+                    if self.set_control_hover(hit) {
                         self.redraw_control();
                     }
                 }
@@ -4163,15 +4317,7 @@ impl App {
                     control_animating = self.control_surface.is_some();
                 }
             } else {
-                let net_open = self.control.net_expanded;
-                let net_opened = self.control_surface.as_mut().map_or(false, |surface| {
-                    let opened = !surface.net_panel_open && net_open;
-                    surface.net_panel_open = net_open;
-                    opened
-                });
-                if net_opened {
-                    self.request_control_scan(now);
-                }
+                self.sync_control_net_scan_panel(now);
                 if let Some(message) = scan_message(&self.state) {
                     if !self.control_scan_active {
                         self.control_scan_active = true;

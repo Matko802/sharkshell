@@ -1259,6 +1259,7 @@ pub struct ControlCenter {
     pub net_scroll: f32,
     pub hover: Option<ControlHit>,
     pub pressed: Option<ControlHit>,
+    pub press_pos: Option<(f32, f32)>,
     pub connecting_step: usize,
     connecting_ssid: String,
     connecting_since: Instant,
@@ -1322,6 +1323,7 @@ impl Default for ControlCenter {
             net_scroll: 0.0,
             hover: None,
             pressed: None,
+            press_pos: None,
             connecting_step: 0,
             connecting_ssid: String::new(),
             connecting_since: now,
@@ -1356,6 +1358,7 @@ impl ControlCenter {
         self.net_scroll = 0.0;
         self.hover = None;
         self.pressed = None;
+        self.press_pos = None;
         self.slider_dragging = None;
         self.slider_drag_value = 0.0;
         self.slider_held.clear();
@@ -1754,6 +1757,12 @@ impl ControlCenter {
             ScalarAnim::new(target, target, now, duration, ease),
         );
         target
+    }
+
+    pub fn clear_ripples(&mut self) -> bool {
+        let had = !self.ripples.is_empty();
+        self.ripples.clear();
+        had
     }
 
     pub fn start_ripple(&mut self, key: &str, press_x: f32, press_y: f32, now: Instant) {
@@ -7097,6 +7106,7 @@ mod tests {
         center.net_scroll = 60.0;
         center.hover = Some(ControlHit::VolumeMute);
         center.pressed = Some(ControlHit::MicMute);
+        center.press_pos = Some((1.0, 2.0));
         center.connecting_ssid = "Home".to_string();
         center.connecting_step = 3;
         center.connecting_since = old;
@@ -7159,6 +7169,7 @@ mod tests {
         approx(center.net_scroll, 0.0);
         assert!(center.hover.is_none());
         assert!(center.pressed.is_none());
+        assert!(center.press_pos.is_none());
         assert!(center.connecting_ssid.is_empty());
         assert_eq!(center.connecting_step, 0);
         assert!(center.connecting_since > old + Duration::from_secs(4));
