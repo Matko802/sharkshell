@@ -1,18 +1,249 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::bar::model::{wifi_icon, DaemonState, WifiNetwork};
+use crate::bar::model::{wifi_icon, Color, DaemonState, WifiNetwork};
 
 pub const CARD_WIDTH: f32 = 356.0;
 pub const TILE_COLUMNS: usize = 4;
 pub const TILE_GAP: f32 = 10.0;
 pub const DRAG_THRESHOLD_SQ: f32 = 36.0;
 const LABEL_HEIGHTS: f32 = 14.0;
+#[allow(dead_code)]
+const CURVE_FAST_SPATIAL: [f32; 6] = [0.42, 1.67, 0.21, 0.9, 1.0, 1.0];
+const CURVE_DEFAULT_SPATIAL: [f32; 6] = [0.38, 1.21, 0.22, 1.0, 1.0, 1.0];
+#[allow(dead_code)]
+const CURVE_SLOW_EFFECTS: [f32; 6] = [0.34, 0.88, 0.34, 1.0, 1.0, 1.0];
+#[allow(dead_code)]
+const CURVE_DEFAULT_EFFECTS: [f32; 6] = [0.34, 0.8, 0.34, 1.0, 1.0, 1.0];
+const CURVE_FAST_EFFECTS: [f32; 6] = [0.31, 0.94, 0.34, 1.0, 1.0, 1.0];
+#[allow(dead_code)]
+const CURVE_STANDARD: [f32; 6] = [0.2, 0.0, 0.0, 1.0, 1.0, 1.0];
+const DURATION_FAST_SPATIAL: Duration = Duration::from_millis(350);
+const DURATION_DEFAULT_SPATIAL: Duration = Duration::from_millis(500);
+const DURATION_FAST_EFFECTS: Duration = Duration::from_millis(150);
+#[allow(dead_code)]
+const DURATION_DEFAULT_EFFECTS: Duration = Duration::from_millis(200);
+const DURATION_SLOW_EFFECTS: Duration = Duration::from_millis(300);
+const DURATION_PANEL_HEIGHT: Duration = Duration::from_millis(170);
+const DURATION_RIPPLE: Duration = Duration::from_millis(600);
+const DURATION_SLIDER_WAVE_IN: Duration = Duration::from_millis(180);
+const DURATION_SLIDER_WAVE_HOLD: Duration = Duration::from_millis(420);
+const DURATION_SLIDER_WAVE_OUT: Duration = Duration::from_millis(180);
+const DURATION_SLIDER_WAVE_CYCLE: Duration = Duration::from_millis(1400);
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Ease {
+    Curve(&'static [f32; 6]),
+    OutCubic,
+}
+
+fn bezier_eval(values: &[f32; 6], progress: f32) -> f32 {
+    let u = progress.clamp(0.0, 1.0);
+    if u <= 0.0 {
+        return 0.0;
+    }
+    if u >= 1.0 {
+        return values[5];
+    }
+    let x1 = values[0];
+    let y1 = values[1];
+    let x2 = values[2];
+    let y2 = values[3];
+    let x3 = values[4];
+    let y3 = values[5];
+    let mut lo = 0.0f32;
+    let mut hi = 1.0f32;
+    for _ in 0..24 {
+        let t = (lo + hi) * 0.5;
+        let mt = 1.0 - t;
+        let x = 3.0 * mt * mt * t * x1 + 3.0 * mt * t * t * x2 + t * t * t * x3;
+        if x < u {
+            lo = t;
+        } else {
+            hi = t;
+        }
+    }
+    let t = (lo + hi) * 0.5;
+    let mt = 1.0 - t;
+    3.0 * mt * mt * t * y1 + 3.0 * mt * t * t * y2 + t * t * t * y3
+}
+
+fn ease_value(ease: Ease, progress: f32) -> f32 {
+    let u = progress.clamp(0.0, 1.0);
+    match ease {
+        Ease::Curve(curve) => bezier_eval(curve, u),
+        Ease::OutCubic => 1.0 - (1.0 - u).powi(3),
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ScalarAnim {
+    from: f32,
+    to: f32,
+    start: Instant,
+    duration: Duration,
+    ease: Ease,
+}
+
+impl ScalarAnim {
+    fn new(from: f32, to: f32, now: Instant, duration: Duration, ease: Ease) -> Self {
+        ScalarAnim {
+            from,
+            to,
+            start: now,
+            duration,
+            ease,
+        }
+    }
+
+    fn eval(&self, now: Instant) -> f32 {
+        if self.duration.is_zero() {
+            return self.to;
+        }
+        let elapsed = now.saturating_duration_since(self.start).as_secs_f32();
+        let progress = elapsed / self.duration.as_secs_f32();
+        if progress >= 1.0 {
+            return self.to;
+        }
+        let eased = ease_value(self.ease, progress);
+        self.from + (self.to - self.from) * eased
+    }
+
+    fn active(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.start) < self.duration
+            && (self.to - self.from).abs() > 0.0001
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ColorAnim {
+    from: Color,
+    to: Color,
+    start: Instant,
+    duration: Duration,
+    ease: Ease,
+}
+
+impl ColorAnim {
+    fn eval(&self, now: Instant) -> Color {
+        if self.duration.is_zero() {
+            return self.to;
+        }
+        let elapsed = now.saturating_duration_since(self.start).as_secs_f32();
+        let progress = elapsed / self.duration.as_secs_f32();
+        if progress >= 1.0 {
+            return self.to;
+        }
+        let t = ease_value(self.ease, progress).clamp(0.0, 1.0);
+        let from_a = self.from.a as f32 / 255.0;
+        let to_a = self.to.a as f32 / 255.0;
+        let out_a = from_a + (to_a - from_a) * t;
+        if out_a <= 0.0 {
+            return Color::TRANSPARENT;
+        }
+        let channel = |from: u8, to: u8| -> u8 {
+            let premultiplied =
+                from as f32 * from_a + (to as f32 * to_a - from as f32 * from_a) * t;
+            (premultiplied / out_a).round().clamp(0.0, 255.0) as u8
+        };
+        Color {
+            r: channel(self.from.r, self.to.r),
+            g: channel(self.from.g, self.to.g),
+            b: channel(self.from.b, self.to.b),
+            a: (out_a * 255.0).round().clamp(0.0, 255.0) as u8,
+        }
+    }
+
+    fn active(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.start) < self.duration && self.from != self.to
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+struct RippleAnim {
+    press_x: f32,
+    press_y: f32,
+    start: Instant,
+    fade_start: Option<Instant>,
+}
+
+#[derive(Clone, Debug)]
+struct SliderWaveAnim {
+    started: Instant,
+    released: Option<Instant>,
+}
+
+#[derive(Clone, Debug)]
+struct PanelAnim {
+    height: ScalarAnim,
+    opacity: ScalarAnim,
+}
+
+#[allow(dead_code)]
+fn ripple_end_radius(x: f32, y: f32, w: f32, h: f32) -> f32 {
+    let d0 = x * x + y * y;
+    let dx = x - w;
+    let d1 = dx * dx + y * y;
+    let dy = y - h;
+    let d2 = x * x + dy * dy;
+    let d3 = dx * dx + dy * dy;
+    d0.max(d1).max(d2).max(d3).sqrt() * 1.3
+}
 
 fn snap(value: f32, scale: f32) -> f32 {
     let d = if scale > 0.0 { scale } else { 1.0 };
     (value * d).round() / d
+}
+
+#[allow(dead_code)]
+fn even(value: f32, scale: f32) -> f32 {
+    let d = if scale > 0.0 { scale } else { 1.0 };
+    (value * d / 2.0).round() * 2.0 / d
+}
+
+#[allow(dead_code)]
+fn blend(color: Color, alpha: f32) -> Color {
+    Color {
+        a: (color.a as f32 * alpha.clamp(0.0, 1.0)).round() as u8,
+        ..color
+    }
+}
+
+pub(crate) fn slider_key(id: ControlSlider) -> String {
+    match id {
+        ControlSlider::Volume => "slider:volume".to_string(),
+        ControlSlider::Mic => "slider:mic".to_string(),
+        ControlSlider::Brightness => "slider:brightness".to_string(),
+        ControlSlider::Stream(id) => format!("slider:stream:{id}"),
+    }
+}
+
+pub(crate) fn hit_key(hit: &ControlHit) -> String {
+    match hit {
+        ControlHit::Header(button) => format!("header:{button:?}"),
+        ControlHit::VolumeMute => "volume:mute".to_string(),
+        ControlHit::VolumeExpand => "volume:expand".to_string(),
+        ControlHit::MicMute => "mic:mute".to_string(),
+        ControlHit::Slider(id) => slider_key(*id),
+        ControlHit::StreamMute(id) => format!("stream:{id}:mute"),
+        ControlHit::TileCircle(id) => format!("tile:{}:circle", id.as_str()),
+        ControlHit::TileBody(id) => format!("tile:{}:body", id.as_str()),
+        ControlHit::TileRemove(id) => format!("tile:{}:remove", id.as_str()),
+        ControlHit::TileResize(id) => format!("tile:{}:resize", id.as_str()),
+        ControlHit::TileDrag(id) => format!("tile:{}:drag", id.as_str()),
+        ControlHit::UnusedTile(id) => format!("unused:{}", id.as_str()),
+        ControlHit::NetworkClose => "network:close".to_string(),
+        ControlHit::NetworkRefresh => "network:refresh".to_string(),
+        ControlHit::EthernetToggle(device) => format!("eth:{device}"),
+        ControlHit::NetworkRow(ssid) => format!("network:row:{ssid}"),
+        ControlHit::NetworkForget(ssid) => format!("network:forget:{ssid}"),
+        ControlHit::PasswordInput => "password:input".to_string(),
+        ControlHit::PasswordCancel => "password:cancel".to_string(),
+        ControlHit::PasswordConnect => "password:connect".to_string(),
+    }
 }
 
 fn js_round(value: f32) -> f32 {
@@ -882,10 +1113,49 @@ pub struct ControlCenter {
     pub password_input: String,
     pub scroll: f32,
     pub net_scroll: f32,
+    pub hover: Option<ControlHit>,
+    pub pressed: Option<ControlHit>,
+    pub connecting_step: usize,
+    connecting_ssid: String,
+    connecting_since: Instant,
+    slider_dragging: Option<ControlSlider>,
+    slider_drag_value: f32,
+    slider_held: HashMap<String, (f32, Instant)>,
+    slider_anims: HashMap<String, ScalarAnim>,
+    slider_waves: HashMap<String, SliderWaveAnim>,
+    slider_shown: HashMap<String, f32>,
+    ripples: HashMap<String, RippleAnim>,
+    color_anims: HashMap<String, ColorAnim>,
+    scalar_anims: HashMap<String, ScalarAnim>,
+    panel_anims: HashMap<String, PanelAnim>,
+    grid_anim: Option<ScalarAnim>,
+    seen_tiles: HashSet<TileId>,
+    tile_enter: HashMap<TileId, Instant>,
+    tile_snapshots: HashMap<TileId, TileSnapshot>,
+    exiting_tiles: Vec<ExitingTile>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+struct TileSnapshot {
+    tile: Tile,
+    rect: Rect,
+    label: String,
+    icon: &'static str,
+    checked: bool,
+    interactive: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+struct ExitingTile {
+    snapshot: TileSnapshot,
+    start: Instant,
 }
 
 impl Default for ControlCenter {
     fn default() -> Self {
+        let now = Instant::now();
         ControlCenter {
             active: false,
             editing: false,
@@ -900,6 +1170,26 @@ impl Default for ControlCenter {
             password_input: String::new(),
             scroll: 0.0,
             net_scroll: 0.0,
+            hover: None,
+            pressed: None,
+            connecting_step: 0,
+            connecting_ssid: String::new(),
+            connecting_since: now,
+            slider_dragging: None,
+            slider_drag_value: 0.0,
+            slider_held: HashMap::new(),
+            slider_anims: HashMap::new(),
+            slider_waves: HashMap::new(),
+            slider_shown: HashMap::new(),
+            ripples: HashMap::new(),
+            color_anims: HashMap::new(),
+            scalar_anims: HashMap::new(),
+            panel_anims: HashMap::new(),
+            grid_anim: None,
+            seen_tiles: HashSet::new(),
+            tile_enter: HashMap::new(),
+            tile_snapshots: HashMap::new(),
+            exiting_tiles: Vec::new(),
         }
     }
 }
@@ -913,6 +1203,26 @@ impl ControlCenter {
         self.editing = false;
         self.scroll = 0.0;
         self.net_scroll = 0.0;
+        self.hover = None;
+        self.pressed = None;
+        self.slider_dragging = None;
+        self.slider_drag_value = 0.0;
+        self.slider_held.clear();
+        self.slider_anims.clear();
+        self.slider_waves.clear();
+        self.slider_shown.clear();
+        self.ripples.clear();
+        self.color_anims.clear();
+        self.scalar_anims.clear();
+        self.panel_anims.clear();
+        self.grid_anim = None;
+        self.seen_tiles.clear();
+        self.tile_enter.clear();
+        self.tile_snapshots.clear();
+        self.exiting_tiles.clear();
+        self.connecting_ssid.clear();
+        self.connecting_step = 0;
+        self.connecting_since = Instant::now();
         self.cancel_tile_drag();
     }
 
@@ -1135,6 +1445,530 @@ impl ControlCenter {
         }
     }
 
+    pub(crate) fn color_anim(
+        &mut self,
+        key: &str,
+        target: Color,
+        now: Instant,
+        duration: Duration,
+        ease: Ease,
+    ) -> Color {
+        if !self.color_anims.contains_key(key) {
+            self.color_anims.insert(
+                key.to_string(),
+                ColorAnim {
+                    from: target,
+                    to: target,
+                    start: now,
+                    duration,
+                    ease,
+                },
+            );
+            return target;
+        }
+        let current = self.color_anims.get(key).unwrap();
+        if current.to != target {
+            let from = current.eval(now);
+            let anim = ColorAnim {
+                from,
+                to: target,
+                start: now,
+                duration,
+                ease,
+            };
+            let value = anim.eval(now);
+            self.color_anims.insert(key.to_string(), anim);
+            return value;
+        }
+        current.eval(now)
+    }
+
+    pub(crate) fn scalar_anim(
+        &mut self,
+        key: &str,
+        target: f32,
+        now: Instant,
+        duration: Duration,
+        ease: Ease,
+    ) -> f32 {
+        if let Some(anim) = self.scalar_anims.get(key) {
+            if (anim.to - target).abs() > 0.0001 {
+                let from = anim.eval(now);
+                self.scalar_anims.insert(
+                    key.to_string(),
+                    ScalarAnim::new(from, target, now, duration, ease),
+                );
+                return from;
+            }
+            return anim.eval(now);
+        }
+        self.scalar_anims.insert(
+            key.to_string(),
+            ScalarAnim::new(target, target, now, duration, ease),
+        );
+        target
+    }
+
+    pub fn start_ripple(&mut self, key: &str, press_x: f32, press_y: f32, now: Instant) {
+        self.ripples.retain(|_, ripple| {
+            if let Some(start) = ripple.fade_start {
+                now.saturating_duration_since(start) < DURATION_SLOW_EFFECTS
+            } else {
+                now.saturating_duration_since(ripple.start) < DURATION_RIPPLE
+            }
+        });
+        self.ripples.insert(
+            key.to_string(),
+            RippleAnim {
+                press_x,
+                press_y,
+                start: now,
+                fade_start: None,
+            },
+        );
+    }
+
+    #[allow(dead_code)]
+    pub fn ripple(
+        &mut self,
+        key: &str,
+        width: f32,
+        height: f32,
+        now: Instant,
+        pressed: bool,
+    ) -> Option<(f32, f32, f32, f32)> {
+        let anim = self.ripples.get(key)?.clone();
+        let elapsed = now.saturating_duration_since(anim.start);
+        let end_radius = ripple_end_radius(anim.press_x, anim.press_y, width, height);
+        let progress = (elapsed.as_secs_f32() / DURATION_RIPPLE.as_secs_f32()).clamp(0.0, 1.0);
+        let eased = ease_value(Ease::Curve(&CURVE_STANDARD), progress);
+        let radius = end_radius * eased;
+        let mut fade_start = anim.fade_start;
+        if fade_start.is_none() && !pressed && (elapsed >= DURATION_RIPPLE || radius > end_radius * 0.99)
+        {
+            fade_start = Some(now);
+            if let Some(entry) = self.ripples.get_mut(key) {
+                entry.fade_start = fade_start;
+            }
+        }
+        let alpha = if let Some(start) = fade_start {
+            let fade_elapsed = now.saturating_duration_since(start);
+            if fade_elapsed >= DURATION_SLOW_EFFECTS {
+                self.ripples.remove(key);
+                return None;
+            }
+            let fp = fade_elapsed.as_secs_f32() / DURATION_SLOW_EFFECTS.as_secs_f32();
+            let fe = ease_value(Ease::Curve(&CURVE_SLOW_EFFECTS), fp);
+            0.1 * (1.0 - fe)
+        } else {
+            0.1
+        };
+        Some((anim.press_x, anim.press_y, radius, alpha))
+    }
+
+    fn slider_anim_update(
+        &mut self,
+        key: &str,
+        target: f32,
+        now: Instant,
+        duration: Duration,
+        ease: Ease,
+    ) -> f32 {
+        if let Some(anim) = self.slider_anims.get(key) {
+            if (anim.to - target).abs() > 0.0001 {
+                let from = anim.eval(now);
+                self.slider_anims.insert(
+                    key.to_string(),
+                    ScalarAnim::new(from, target, now, duration, ease),
+                );
+                return from;
+            }
+            return anim.eval(now);
+        }
+        self.slider_anims.insert(
+            key.to_string(),
+            ScalarAnim::new(target, target, now, duration, ease),
+        );
+        target
+    }
+
+    fn start_slider_wave(&mut self, key: &str, now: Instant) {
+        self.slider_waves.insert(
+            key.to_string(),
+            SliderWaveAnim {
+                started: now,
+                released: None,
+            },
+        );
+    }
+
+    fn pulse_slider_wave(&mut self, key: &str, now: Instant) {
+        self.slider_waves.insert(
+            key.to_string(),
+            SliderWaveAnim {
+                started: now,
+                released: Some(now),
+            },
+        );
+    }
+
+    fn release_slider_wave(&mut self, key: &str, now: Instant) {
+        if let Some(wave) = self.slider_waves.get_mut(key) {
+            wave.released = Some(now);
+        } else {
+            self.slider_waves.insert(
+                key.to_string(),
+                SliderWaveAnim {
+                    started: now,
+                    released: Some(now),
+                },
+            );
+        }
+    }
+
+    fn slider_wave(&mut self, key: &str, now: Instant) -> (f32, f32) {
+        let Some(wave) = self.slider_waves.get(key).cloned() else {
+            return (0.0, 0.0);
+        };
+        let elapsed = now.saturating_duration_since(wave.started);
+        let in_progress =
+            (elapsed.as_secs_f32() / DURATION_SLIDER_WAVE_IN.as_secs_f32()).clamp(0.0, 1.0);
+        let mut amount = 1.0 - (1.0 - in_progress).powi(3);
+        if let Some(released) = wave.released {
+            let since = now.saturating_duration_since(released);
+            if since >= DURATION_SLIDER_WAVE_HOLD {
+                let out = (since.saturating_sub(DURATION_SLIDER_WAVE_HOLD).as_secs_f32()
+                    / DURATION_SLIDER_WAVE_OUT.as_secs_f32())
+                .clamp(0.0, 1.0);
+                if out >= 1.0 {
+                    self.slider_waves.remove(key);
+                    return (0.0, 0.0);
+                }
+                amount = amount.min((1.0 - out).powi(3));
+            }
+        }
+        let phase = (elapsed.as_secs_f32() / DURATION_SLIDER_WAVE_CYCLE.as_secs_f32()) % 1.0;
+        (amount, phase)
+    }
+
+    pub fn begin_slider_drag(&mut self, id: ControlSlider, value: f32, now: Instant) {
+        let key = slider_key(id);
+        self.slider_held.remove(&key);
+        self.slider_dragging = Some(id);
+        self.slider_drag_value = value.clamp(0.0, 1.0);
+        if matches!(id, ControlSlider::Volume | ControlSlider::Mic) {
+            self.start_slider_wave(&key, now);
+        }
+    }
+
+    pub fn update_slider_drag(&mut self, value: f32) {
+        self.slider_drag_value = value.clamp(0.0, 1.0);
+    }
+
+    pub fn end_slider_drag(&mut self, id: ControlSlider, target: f32, now: Instant) {
+        let key = slider_key(id);
+        let value = self.slider_drag_value.clamp(0.0, 1.0);
+        if (target.clamp(0.0, 1.0) - value).abs() > 0.01 {
+            self.slider_held
+                .insert(key.clone(), (value, now + Duration::from_millis(2500)));
+        } else {
+            self.slider_held.remove(&key);
+        }
+        if self.slider_dragging == Some(id) {
+            self.slider_dragging = None;
+        }
+        if matches!(id, ControlSlider::Volume | ControlSlider::Mic) {
+            self.release_slider_wave(&key, now);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn cancel_slider_drag(&mut self, now: Instant) {
+        let Some(id) = self.slider_dragging.take() else {
+            return;
+        };
+        let key = slider_key(id);
+        self.slider_held.remove(&key);
+        if matches!(id, ControlSlider::Volume | ControlSlider::Mic) {
+            self.release_slider_wave(&key, now);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn wheel_slider(&mut self, id: ControlSlider, next: f32, now: Instant) {
+        let key = slider_key(id);
+        let next = next.clamp(0.0, 1.0);
+        self.slider_held
+            .insert(key.clone(), (next, now + Duration::from_millis(2500)));
+        if matches!(id, ControlSlider::Volume | ControlSlider::Mic) {
+            self.pulse_slider_wave(&key, now);
+        }
+    }
+
+    pub fn slider_values(
+        &mut self,
+        id: ControlSlider,
+        target: f32,
+        now: Instant,
+        wavy: bool,
+    ) -> (f32, f32) {
+        let key = slider_key(id);
+        let target = if target.is_finite() {
+            target.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if let Some((_, until)) = self.slider_held.get(&key).copied() {
+            if now >= until {
+                self.slider_held.remove(&key);
+            }
+        }
+        if let Some((held, _)) = self.slider_held.get(&key).copied() {
+            if (target - held).abs() <= 0.01 {
+                self.slider_held.remove(&key);
+            }
+        }
+        let dragging = self.slider_dragging == Some(id);
+        let shown = if dragging {
+            self.slider_drag_value.clamp(0.0, 1.0)
+        } else if let Some((held, _)) = self.slider_held.get(&key).copied() {
+            held.clamp(0.0, 1.0)
+        } else {
+            target
+        };
+        if dragging {
+            self.slider_anims.insert(
+                key.clone(),
+                ScalarAnim::new(shown, shown, now, Duration::ZERO, Ease::OutCubic),
+            );
+            self.slider_shown.insert(key, shown);
+            return (shown, shown);
+        }
+        let previous = self.slider_shown.insert(key.clone(), shown);
+        let visual = self.slider_anim_update(
+            &key,
+            shown,
+            now,
+            DURATION_DEFAULT_SPATIAL,
+            Ease::Curve(&CURVE_DEFAULT_SPATIAL),
+        );
+        if wavy {
+            if let Some(prev) = previous {
+                if (prev - shown).abs() > 0.0005 {
+                    self.pulse_slider_wave(&key, now);
+                }
+            }
+        }
+        (shown, visual)
+    }
+
+    fn panel_anim_update(
+        &mut self,
+        key: &str,
+        target_height: f32,
+        target_opacity: f32,
+        now: Instant,
+    ) -> (f32, f32) {
+        if !self.panel_anims.contains_key(key) {
+            self.panel_anims.insert(
+                key.to_string(),
+                PanelAnim {
+                    height: ScalarAnim::new(
+                        0.0,
+                        0.0,
+                        now,
+                        DURATION_PANEL_HEIGHT,
+                        Ease::OutCubic,
+                    ),
+                    opacity: ScalarAnim::new(
+                        0.0,
+                        0.0,
+                        now,
+                        DURATION_FAST_EFFECTS,
+                        Ease::Curve(&CURVE_FAST_EFFECTS),
+                    ),
+                },
+            );
+        }
+        let entry = self.panel_anims.get_mut(key).unwrap();
+        if (entry.height.to - target_height).abs() > 0.0001 {
+            let from = entry.height.eval(now);
+            entry.height = ScalarAnim::new(
+                from,
+                target_height,
+                now,
+                DURATION_PANEL_HEIGHT,
+                Ease::OutCubic,
+            );
+        }
+        if (entry.opacity.to - target_opacity).abs() > 0.0001 {
+            let from = entry.opacity.eval(now);
+            entry.opacity = ScalarAnim::new(
+                from,
+                target_opacity,
+                now,
+                DURATION_FAST_EFFECTS,
+                Ease::Curve(&CURVE_FAST_EFFECTS),
+            );
+        }
+        (entry.height.eval(now), entry.opacity.eval(now))
+    }
+
+    pub fn panel_opacity(&self, key: &str, now: Instant) -> f32 {
+        self.panel_anims
+            .get(key)
+            .map(|anim| anim.opacity.eval(now))
+            .unwrap_or(1.0)
+    }
+
+    pub(crate) fn update_connecting(&mut self, current: &str, now: Instant) -> usize {
+        if current.is_empty() {
+            self.connecting_ssid.clear();
+            self.connecting_step = 0;
+            self.connecting_since = now;
+            return 0;
+        }
+        if self.connecting_ssid != current {
+            self.connecting_ssid = current.to_string();
+            self.connecting_since = now;
+            self.connecting_step = 0;
+        }
+        let elapsed = now.saturating_duration_since(self.connecting_since).as_millis() as u64;
+        self.connecting_step = ((elapsed / 250) % 5) as usize;
+        self.connecting_step
+    }
+
+    pub fn animating(&self, now: Instant) -> bool {
+        for anim in self.slider_anims.values() {
+            if anim.active(now) {
+                return true;
+            }
+        }
+        for (key, wave) in &self.slider_waves {
+            if let Some(released) = wave.released {
+                let total = DURATION_SLIDER_WAVE_HOLD + DURATION_SLIDER_WAVE_OUT;
+                if now.saturating_duration_since(released) >= total {
+                    continue;
+                }
+            }
+            let _ = key;
+            return true;
+        }
+        for ripple in self.ripples.values() {
+            if let Some(start) = ripple.fade_start {
+                if now.saturating_duration_since(start) < DURATION_SLOW_EFFECTS {
+                    return true;
+                }
+            } else if now.saturating_duration_since(ripple.start) < DURATION_RIPPLE {
+                return true;
+            }
+        }
+        for anim in self.color_anims.values() {
+            if anim.active(now) {
+                return true;
+            }
+        }
+        for anim in self.scalar_anims.values() {
+            if anim.active(now) {
+                return true;
+            }
+        }
+        for panel in self.panel_anims.values() {
+            if panel.height.active(now) || panel.opacity.active(now) {
+                return true;
+            }
+        }
+        if let Some(grid) = &self.grid_anim {
+            if grid.active(now) {
+                return true;
+            }
+        }
+        for start in self.tile_enter.values() {
+            if now.saturating_duration_since(*start) < DURATION_FAST_SPATIAL {
+                return true;
+            }
+        }
+        for exit in &self.exiting_tiles {
+            if now.saturating_duration_since(exit.start) < DURATION_FAST_SPATIAL {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn connecting_animating(&self, daemon: &DaemonState) -> bool {
+        !daemon.net_connecting.is_empty()
+    }
+
+    pub fn prepare_layout(
+        &mut self,
+        daemon: &DaemonState,
+        screen_height: f32,
+        dpr: f32,
+        now: Instant,
+    ) -> ControlLayout {
+        let base = self.layout(daemon, screen_height, dpr);
+        let app_target = if base.app_shown {
+            base.app_height
+        } else {
+            0.0
+        };
+        let app_op = if base.app_shown { 1.0 } else { 0.0 };
+        let (app_h, _) = self.panel_anim_update("app", app_target, app_op, now);
+        let unused_target = if base.unused_shown {
+            base.unused_height
+        } else {
+            0.0
+        };
+        let unused_op = if base.unused_shown { 1.0 } else { 0.0 };
+        let (unused_h, _) = self.panel_anim_update("unused", unused_target, unused_op, now);
+        let net_target = if base.net_shown {
+            base.net_height
+        } else {
+            0.0
+        };
+        let net_op = if base.net_shown { 1.0 } else { 0.0 };
+        let (net_h, _) = self.panel_anim_update("net", net_target, net_op, now);
+        let grid_target = if base.grid_shown { base.grid_height } else { 0.0 };
+        let grid_h = if let Some(anim) = &self.grid_anim {
+            if (anim.to - grid_target).abs() > 0.0001 {
+                let from = anim.eval(now);
+                Some(ScalarAnim::new(
+                    from,
+                    grid_target,
+                    now,
+                    DURATION_PANEL_HEIGHT,
+                    Ease::OutCubic,
+                ))
+            } else {
+                Some(anim.clone())
+            }
+        } else {
+            Some(ScalarAnim::new(
+                grid_target,
+                grid_target,
+                now,
+                DURATION_PANEL_HEIGHT,
+                Ease::OutCubic,
+            ))
+        };
+        self.grid_anim = grid_h;
+        let grid_value = self
+            .grid_anim
+            .as_ref()
+            .map(|anim| anim.eval(now))
+            .unwrap_or(grid_target);
+        let mut params = self.layout_params(screen_height, dpr);
+        params.app_height = Some(app_h);
+        params.unused_height = Some(unused_h);
+        params.net_height = Some(net_h);
+        params.grid_height = Some(grid_value);
+        let layout = ControlLayout::build(daemon, &self.tiles, &params);
+        self.scroll = layout.scroll;
+        self.net_scroll = layout.net_scroll;
+        layout
+    }
+
     pub fn layout_params(&self, screen_height: f32, dpr: f32) -> LayoutParams {
         let (drag_dx, drag_dy) = self.drag_offset();
         LayoutParams {
@@ -1150,6 +1984,10 @@ impl ControlCenter {
             drag_dx,
             drag_dy,
             net_scroll: self.net_scroll,
+            app_height: None,
+            unused_height: None,
+            net_height: None,
+            grid_height: None,
         }
     }
 
@@ -1178,6 +2016,10 @@ pub struct LayoutParams {
     pub drag_dx: f32,
     pub drag_dy: f32,
     pub net_scroll: f32,
+    pub app_height: Option<f32>,
+    pub unused_height: Option<f32>,
+    pub net_height: Option<f32>,
+    pub grid_height: Option<f32>,
 }
 
 impl Default for LayoutParams {
@@ -1195,6 +2037,10 @@ impl Default for LayoutParams {
             drag_dx: 0.0,
             drag_dy: 0.0,
             net_scroll: 0.0,
+            app_height: None,
+            unused_height: None,
+            net_height: None,
+            grid_height: None,
         }
     }
 }
@@ -1254,10 +2100,12 @@ struct SliderBox {
     id: ControlSlider,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug, Default)]
 pub struct ControlLayout {
     hits: Vec<(f32, f32, f32, f32, ControlHit)>,
     sliders: Vec<SliderBox>,
+    net_plan: Option<NetPlan>,
     pub card_width: f32,
     pub card_height: f32,
     pub margin: f32,
@@ -1272,17 +2120,27 @@ pub struct ControlLayout {
     pub tile_step: f32,
     pub grid_x: f32,
     pub grid_y: f32,
+    pub grid_top: Option<f32>,
     pub grid_height: f32,
     pub empty_slots: Vec<usize>,
     pub drag_target_rect: Option<Rect>,
     pub app_shown: bool,
+    pub app_y: Option<f32>,
+    pub app_height: f32,
+    pub mic_y: f32,
+    pub brightness_y: Option<f32>,
     pub unused_shown: bool,
+    pub unused_y: Option<f32>,
+    pub unused_height: f32,
     pub net_shown: bool,
+    pub net_y: Option<f32>,
+    pub net_height: f32,
     pub grid_shown: bool,
     pub net_scroll: f32,
     pub net_list_rect: Option<Rect>,
     pub net_list_content_height: f32,
     pub net_max_scroll: f32,
+    pub volume_y: f32,
 }
 
 struct HitCollector {
@@ -1337,21 +2195,38 @@ impl HitCollector {
     }
 
     fn add_slider(&mut self, id: ControlSlider, x: f32, y: f32, w: f32, h: f32) {
+        self.add_slider_clipped(id, x, y, w, h, None);
+    }
+
+    fn add_slider_clipped(
+        &mut self,
+        id: ControlSlider,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        clip_y: Option<(f32, f32)>,
+    ) {
         let rect = self.screen_rect(x, y, w, h);
         self.sliders.push(SliderBox { rect, id });
-        self.push(x, y, w, h, ControlHit::Slider(id));
+        self.push_clipped(x, y, w, h, clip_y, ControlHit::Slider(id));
     }
 }
 
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
 struct NetPlan {
     card_y: f32,
     card_h: f32,
     header_y: f32,
+    eth_label_y: Option<f32>,
     eth_row_ys: Vec<f32>,
+    wifi_label_y: Option<f32>,
     prompt_y: Option<f32>,
     list_y: Option<f32>,
     list_h: f32,
     list_content_height: f32,
+    empty_y: Option<f32>,
 }
 
 fn plan_network(
@@ -1362,9 +2237,11 @@ fn plan_network(
     let mut cursor = card_y + 10.0;
     let header_y = cursor;
     cursor += 26.0;
+    let mut eth_label_y = None;
     let mut eth_row_ys = Vec::new();
     if !daemon.net_eth.is_empty() {
         cursor += 6.0;
+        eth_label_y = Some(cursor);
         cursor += LABEL_HEIGHTS;
         for _ in &daemon.net_eth {
             cursor += 6.0;
@@ -1372,8 +2249,10 @@ fn plan_network(
             cursor += 34.0;
         }
     }
+    let mut wifi_label_y = None;
     if daemon.net_wifi_present {
         cursor += 6.0;
+        wifi_label_y = Some(cursor);
         cursor += LABEL_HEIGHTS;
     }
     let mut prompt_y = None;
@@ -1385,6 +2264,7 @@ fn plan_network(
     let mut list_y = None;
     let mut list_h = 0.0;
     let mut list_content_height = 0.0;
+    let mut empty_y = None;
     if daemon.net_wifi_present {
         if !daemon.net_networks.is_empty() {
             cursor += 6.0;
@@ -1395,6 +2275,7 @@ fn plan_network(
             cursor += list_h;
         } else {
             cursor += 6.0;
+            empty_y = Some(cursor);
             cursor += LABEL_HEIGHTS;
         }
     }
@@ -1403,11 +2284,14 @@ fn plan_network(
         card_y,
         card_h,
         header_y,
+        eth_label_y,
         eth_row_ys,
+        wifi_label_y,
         prompt_y,
         list_y,
         list_h,
         list_content_height,
+        empty_y,
     }
 }
 
@@ -1476,17 +2360,31 @@ impl ControlLayout {
             0.0
         };
         let app_card_h = if app_shown { app_inner_h + 20.0 } else { 0.0 };
+        let app_used_h = if app_shown {
+            params.app_height.unwrap_or(app_card_h)
+        } else {
+            params.app_height.unwrap_or(0.0)
+        };
+        let app_active = app_shown || app_used_h > 0.5;
+        let unused_used_h = if unused_shown {
+            params.unused_height.unwrap_or(unused_h)
+        } else {
+            params.unused_height.unwrap_or(0.0)
+        };
+        let unused_active = unused_shown || unused_used_h > 0.5;
         let net_shown = params.net_expanded
             && !params.editing
             && (has_eth || (daemon.net_wifi_present && wifi_toggle_checked(daemon)));
+        let net_override = params.net_height.unwrap_or(0.0);
+        let net_active = net_shown || net_override > 0.5;
         let mut cursor = 0.0_f32;
         let header_y = cursor;
         cursor += 30.0;
         let volume_y = cursor + 10.0;
         cursor = volume_y + 36.0;
-        let app_y = if app_shown {
+        let app_y = if app_active {
             let y = cursor + 10.0;
-            cursor = y + app_card_h;
+            cursor = y + app_used_h;
             Some(y)
         } else {
             None
@@ -1500,28 +2398,42 @@ impl ControlLayout {
         } else {
             None
         };
-        let grid_base_y = if grid_shown {
+        let grid_used_h = if grid_shown {
+            params.grid_height.unwrap_or(grid_height)
+        } else {
+            params.grid_height.unwrap_or(0.0)
+        };
+        let grid_active = grid_shown || grid_used_h > 0.5;
+        let grid_base_y = if grid_active {
             let y = cursor + 10.0;
-            cursor = y + grid_height;
+            cursor = y + grid_used_h;
             Some(y)
         } else {
             None
         };
-        let unused_y = if unused_shown {
+        let unused_y = if unused_active {
             let y = cursor + 10.0;
-            cursor = y + unused_h;
+            cursor = y + unused_used_h;
             Some(y)
         } else {
             None
         };
-        let net_plan = if net_shown {
+        let mut net_plan = None;
+        let mut net_y = None;
+        let mut net_used_h = 0.0;
+        if net_active {
             let y = cursor + 10.0;
             let plan = plan_network(daemon, &params.password_for, y);
-            cursor = y + plan.card_h;
-            Some(plan)
-        } else {
-            None
-        };
+            let used_h = if net_shown {
+                params.net_height.unwrap_or(plan.card_h)
+            } else {
+                net_override
+            };
+            cursor = y + used_h;
+            net_y = Some(y);
+            net_used_h = used_h;
+            net_plan = Some(plan);
+        }
         let net_list_content_height = net_plan
             .as_ref()
             .map(|plan| plan.list_content_height)
@@ -1589,23 +2501,26 @@ impl ControlLayout {
             let inner_x = 10.0;
             let inner_width = (content_width - 20.0).max(0.0);
             let row_start = y + 10.0 + LABEL_HEIGHTS + 8.0;
+            let app_clip = Some((y, y + app_used_h));
             for (index, stream) in daemon.audio.streams.iter().enumerate() {
                 let row_y = row_start + index as f32 * (42.0 + 8.0);
-                collector.push(
+                collector.push_clipped(
                     inner_x,
                     row_y + 4.0,
                     34.0,
                     34.0,
+                    app_clip,
                     ControlHit::StreamMute(stream.id),
                 );
                 let middle_x = inner_x + 34.0 + 10.0;
                 let middle_width = (inner_width - 94.0).max(0.0);
-                collector.add_slider(
+                collector.add_slider_clipped(
                     ControlSlider::Stream(stream.id),
                     middle_x,
                     row_y + 14.0,
                     middle_width,
                     28.0,
+                    app_clip,
                 );
             }
         }
@@ -1693,31 +2608,42 @@ impl ControlLayout {
             }
         }
         if let Some(unused_top) = unused_y {
+            let unused_clip = Some((unused_top, unused_top + unused_used_h));
             for (index, id) in unused.iter().enumerate() {
                 let col = index % TILE_COLUMNS;
                 let row = index / TILE_COLUMNS;
                 let x = col as f32 * tile_step;
                 let y = unused_top + row as f32 * (unused_item_h + TILE_GAP);
-                collector.push(x, y, slot_size, slot_size, ControlHit::UnusedTile(*id));
+                collector.push_clipped(
+                    x,
+                    y,
+                    slot_size,
+                    slot_size,
+                    unused_clip,
+                    ControlHit::UnusedTile(*id),
+                );
             }
         }
         if let Some(plan) = &net_plan {
             let inner_x = 10.0;
             let inner_width = (content_width - 20.0).max(0.0);
+            let panel_clip = net_y.map(|y| (y, y + net_used_h));
             let close_x = inner_x + inner_width - 26.0;
-            collector.push(
+            collector.push_clipped(
                 close_x,
                 plan.header_y,
                 26.0,
                 26.0,
+                panel_clip,
                 ControlHit::NetworkClose,
             );
             if daemon.net_wifi_present {
-                collector.push(
+                collector.push_clipped(
                     close_x - 6.0 - 26.0,
                     plan.header_y,
                     26.0,
                     26.0,
+                    panel_clip,
                     ControlHit::NetworkRefresh,
                 );
             }
@@ -1726,42 +2652,50 @@ impl ControlLayout {
                     continue;
                 };
                 if eth_usable(&device.state) {
-                    collector.push(
+                    collector.push_clipped(
                         inner_x + inner_width - 4.0 - 52.0,
                         row_y + 2.0,
                         52.0,
                         30.0,
+                        panel_clip,
                         ControlHit::EthernetToggle(device.name.clone()),
                     );
                 }
             }
             if let Some(y) = plan.prompt_y {
                 let input_y = y + LABEL_HEIGHTS + 6.0;
-                collector.push(
+                collector.push_clipped(
                     inner_x,
                     input_y,
                     inner_width,
                     30.0,
+                    panel_clip,
                     ControlHit::PasswordInput,
                 );
                 let buttons_y = input_y + 30.0 + 6.0;
-                collector.push(
+                collector.push_clipped(
                     inner_x + inner_width - 148.0,
                     buttons_y,
                     64.0,
                     28.0,
+                    panel_clip,
                     ControlHit::PasswordCancel,
                 );
-                collector.push(
+                collector.push_clipped(
                     inner_x + inner_width - 76.0,
                     buttons_y,
                     76.0,
                     28.0,
+                    panel_clip,
                     ControlHit::PasswordConnect,
                 );
             }
             if let Some(list_y) = plan.list_y {
-                let clip = Some((list_y, list_y + plan.list_h));
+                let panel = panel_clip.unwrap_or((f32::NEG_INFINITY, f32::INFINITY));
+                let clip = Some((
+                    list_y.max(panel.0),
+                    (list_y + plan.list_h).min(panel.1),
+                ));
                 for (index, network) in daemon.net_networks.iter().enumerate() {
                     let row_y = list_y + index as f32 * 30.0 - net_scroll;
                     collector.push_clipped(
@@ -1802,6 +2736,7 @@ impl ControlLayout {
         ControlLayout {
             hits: collector.hits,
             sliders: collector.sliders,
+            net_plan,
             card_width,
             card_height,
             margin,
@@ -1816,17 +2751,27 @@ impl ControlLayout {
             tile_step,
             grid_x: grid_screen_x,
             grid_y: grid_screen_y,
-            grid_height,
+            grid_top: grid_base_y,
+            grid_height: if grid_active { grid_used_h } else { 0.0 },
             empty_slots,
             drag_target_rect,
             app_shown,
+            app_y,
+            app_height: if app_active { app_used_h } else { 0.0 },
+            mic_y,
+            brightness_y,
             unused_shown,
+            unused_y,
+            unused_height: if unused_active { unused_used_h } else { 0.0 },
             net_shown,
+            net_y,
+            net_height: if net_active { net_used_h } else { 0.0 },
             grid_shown,
             net_scroll,
             net_list_rect,
             net_list_content_height,
             net_max_scroll,
+            volume_y,
         }
     }
 
@@ -3456,5 +4401,385 @@ mod tests {
         approx(params.drag_dx, 20.0);
         approx(params.drag_dy, 30.0);
         approx(params.net_scroll, 24.0);
+    }
+
+    #[test]
+    fn color_and_scalar_animations_finish_at_duration_boundaries() {
+        let mut center = ControlCenter::default();
+        let now = Instant::now();
+        let duration = Duration::from_millis(200);
+        let start = Color::rgba(10, 20, 30, 255);
+        let end = Color::rgba(110, 220, 255, 255);
+        assert_eq!(
+            center.color_anim("accent", start, now, duration, Ease::OutCubic),
+            start
+        );
+        assert!(!center.animating(now));
+        assert_eq!(
+            center.color_anim("accent", end, now, duration, Ease::OutCubic),
+            start
+        );
+        assert!(center.animating(now));
+        assert!(center.color_anims["accent"].active(now));
+        let mid = center.color_anim(
+            "accent",
+            end,
+            now + Duration::from_millis(100),
+            duration,
+            Ease::OutCubic,
+        );
+        assert!(mid.r > start.r && mid.r < end.r);
+        assert!(mid.g > start.g && mid.g < end.g);
+        assert!(mid.b > start.b && mid.b < end.b);
+        assert_eq!(
+            center.color_anim("accent", end, now + duration, duration, Ease::OutCubic),
+            end
+        );
+        assert!(!center.color_anims["accent"].active(now + duration));
+        assert!(!center.animating(now + duration));
+
+        assert!(center
+            .scalar_anim("alpha", 0.0, now, duration, Ease::OutCubic)
+            .abs()
+            < 0.0001);
+        assert!(center
+            .scalar_anim("alpha", 1.0, now, duration, Ease::OutCubic)
+            .abs()
+            < 0.0001);
+        assert!(center.animating(now));
+        assert!(center.scalar_anims["alpha"].active(now));
+        let mid = center.scalar_anim(
+            "alpha",
+            1.0,
+            now + Duration::from_millis(100),
+            duration,
+            Ease::OutCubic,
+        );
+        assert!(mid > 0.5 && mid < 1.0);
+        approx(
+            center.scalar_anim("alpha", 1.0, now + duration, duration, Ease::OutCubic),
+            1.0,
+        );
+        assert!(!center.scalar_anims["alpha"].active(now + duration));
+        assert!(!center.animating(now + duration));
+    }
+
+    #[test]
+    fn prepare_layout_animates_panels_grid_and_clamps_scroll() {
+        let mut state = daemon();
+        state.audio.streams = vec![stream(1, "Firefox", 0.5, false)];
+        state.net_wifi_present = true;
+        state.net_radio = "enabled".to_string();
+        state.net_networks = vec![wifi("Home", 80, true, true)];
+        let mut center = ControlCenter::default();
+        center.volume_expanded = true;
+        center.net_expanded = true;
+        let expected = center.layout(&state, 400.0, 1.0);
+        assert!(expected.app_shown);
+        assert!(expected.net_shown);
+        assert!(!expected.unused_shown);
+        let now = Instant::now();
+        center.scroll = 5000.0;
+        center.net_scroll = 5000.0;
+        let start = center.prepare_layout(&state, 400.0, 1.0, now);
+        assert!(start.app_shown);
+        assert!(start.net_shown);
+        approx(start.app_height, 0.0);
+        approx(start.net_height, 0.0);
+        approx(start.grid_height, expected.grid_height);
+        assert!(start.scroll <= start.max_scroll + 0.01);
+        assert!(start.scroll < expected.max_scroll - 0.01);
+        approx(center.scroll, start.scroll);
+        assert!(center.animating(now));
+
+        let half = now + DURATION_PANEL_HEIGHT / 2;
+        center.scroll = 5000.0;
+        let mid = center.prepare_layout(&state, 400.0, 1.0, half);
+        assert!(mid.app_height > 0.0 && mid.app_height < expected.app_height);
+        assert!(mid.net_height > 0.0 && mid.net_height < expected.net_height);
+        let opacity = center.panel_opacity("app", half);
+        assert!(opacity > 0.0 && opacity < 1.0);
+        assert!(center.animating(half));
+
+        let end = now + DURATION_PANEL_HEIGHT;
+        center.scroll = 5000.0;
+        let full = center.prepare_layout(&state, 400.0, 1.0, end);
+        approx(full.app_height, expected.app_height);
+        approx(full.net_height, expected.net_height);
+        approx(center.panel_opacity("app", end), 1.0);
+        assert!(!center.animating(end));
+
+        let edit = end + Duration::from_millis(50);
+        center.editing = true;
+        center.scroll = 5000.0;
+        let edit_start = center.prepare_layout(&state, 400.0, 1.0, edit);
+        assert!(!edit_start.net_shown);
+        assert!(edit_start.unused_shown);
+        approx(edit_start.app_height, expected.app_height);
+        approx(edit_start.net_height, expected.net_height);
+        approx(edit_start.unused_height, 0.0);
+        approx(edit_start.grid_height, expected.grid_height);
+        assert!(edit_start.scroll <= edit_start.max_scroll + 0.01);
+        assert!(center.animating(edit));
+
+        let edit_half = edit + DURATION_PANEL_HEIGHT / 2;
+        center.scroll = 5000.0;
+        let edit_mid = center.prepare_layout(&state, 400.0, 1.0, edit_half);
+        assert!(edit_mid.grid_height > expected.grid_height);
+        assert!(edit_mid.unused_height > 0.0);
+        assert!(edit_mid.app_height > 0.0 && edit_mid.app_height < expected.app_height + 0.01);
+
+        let edit_end = edit + DURATION_PANEL_HEIGHT;
+        center.scroll = 5000.0;
+        let edit_full = center.prepare_layout(&state, 400.0, 1.0, edit_end);
+        let mut baseline_edit = ControlCenter::default();
+        baseline_edit.editing = true;
+        let expected_edit = baseline_edit.layout(&state, 400.0, 1.0);
+        approx(edit_full.grid_height, expected_edit.grid_height);
+        approx(edit_full.unused_height, expected_edit.unused_height);
+        approx(edit_full.app_height, 0.0);
+        approx(edit_full.net_height, 0.0);
+        approx(center.panel_opacity("app", edit_end), 0.0);
+        assert!(!center.animating(edit_end));
+    }
+
+    #[test]
+    fn slider_values_hold_release_and_wave_lifecycle() {
+        let mut center = ControlCenter::default();
+        let now = Instant::now();
+        center.begin_slider_drag(ControlSlider::Volume, 0.4, now);
+        let key = slider_key(ControlSlider::Volume);
+        let (amount_start, _) = center.slider_wave(&key, now);
+        approx(amount_start, 0.0);
+        let (amount_mid, phase_mid) =
+            center.slider_wave(&key, now + Duration::from_millis(90));
+        assert!(amount_mid > 0.0 && amount_mid < 1.0);
+        assert!(phase_mid > 0.0 && phase_mid < 1.0);
+        let (amount_in, _) = center.slider_wave(&key, now + DURATION_SLIDER_WAVE_IN);
+        approx(amount_in, 1.0);
+
+        let (shown, visual) = center.slider_values(
+            ControlSlider::Volume,
+            0.2,
+            now + Duration::from_millis(50),
+            true,
+        );
+        approx(shown, 0.4);
+        approx(visual, 0.4);
+
+        let release = now + Duration::from_millis(100);
+        center.end_slider_drag(ControlSlider::Volume, 0.2, release);
+        let (shown, _) = center.slider_values(
+            ControlSlider::Volume,
+            0.2,
+            now + Duration::from_millis(200),
+            false,
+        );
+        approx(shown, 0.4);
+        assert!(center.animating(now + Duration::from_millis(200)));
+        let (shown, _) = center.slider_values(
+            ControlSlider::Volume,
+            0.405,
+            now + Duration::from_millis(250),
+            false,
+        );
+        approx(shown, 0.405);
+        let (amount_end, _) =
+            center.slider_wave(&key, release + DURATION_SLIDER_WAVE_HOLD + DURATION_SLIDER_WAVE_OUT);
+        approx(amount_end, 0.0);
+        assert!(!center.slider_waves.contains_key(&key));
+
+        center.begin_slider_drag(ControlSlider::Mic, 0.9, now);
+        center.end_slider_drag(ControlSlider::Mic, 0.5, now);
+        let (shown, _) = center.slider_values(
+            ControlSlider::Mic,
+            0.5,
+            now + Duration::from_millis(2499),
+            false,
+        );
+        approx(shown, 0.9);
+        let (shown, _) = center.slider_values(
+            ControlSlider::Mic,
+            0.5,
+            now + Duration::from_millis(2500),
+            false,
+        );
+        approx(shown, 0.5);
+
+        let pulse_at = now + Duration::from_secs(5);
+        center.slider_values(ControlSlider::Volume, 0.6, pulse_at, true);
+        assert!(center.slider_waves.contains_key(&key));
+        let (pulse_amount, _) = center.slider_wave(&key, pulse_at + DURATION_SLIDER_WAVE_IN);
+        approx(pulse_amount, 1.0);
+        let (pulse_end, _) = center.slider_wave(
+            &key,
+            pulse_at + DURATION_SLIDER_WAVE_HOLD + DURATION_SLIDER_WAVE_OUT,
+        );
+        approx(pulse_end, 0.0);
+        assert!(!center.slider_waves.contains_key(&key));
+    }
+
+    #[test]
+    fn hit_and_slider_keys_are_stable_and_distinct() {
+        assert_eq!(
+            hit_key(&ControlHit::Header(HeaderButton::Settings)),
+            "header:Settings"
+        );
+        assert_eq!(hit_key(&ControlHit::Header(HeaderButton::Edit)), "header:Edit");
+        assert_eq!(
+            hit_key(&ControlHit::Header(HeaderButton::Power)),
+            "header:Power"
+        );
+        assert_eq!(hit_key(&ControlHit::VolumeMute), "volume:mute");
+        assert_eq!(hit_key(&ControlHit::VolumeExpand), "volume:expand");
+        assert_eq!(hit_key(&ControlHit::MicMute), "mic:mute");
+        assert_eq!(hit_key(&ControlHit::NetworkClose), "network:close");
+        assert_eq!(hit_key(&ControlHit::NetworkRefresh), "network:refresh");
+        assert_eq!(hit_key(&ControlHit::PasswordInput), "password:input");
+        assert_eq!(hit_key(&ControlHit::PasswordCancel), "password:cancel");
+        assert_eq!(hit_key(&ControlHit::PasswordConnect), "password:connect");
+        let sliders = [
+            (ControlSlider::Volume, "slider:volume"),
+            (ControlSlider::Mic, "slider:mic"),
+            (ControlSlider::Brightness, "slider:brightness"),
+            (ControlSlider::Stream(42), "slider:stream:42"),
+        ];
+        for (id, expected) in sliders {
+            assert_eq!(slider_key(id), expected);
+            assert_eq!(hit_key(&ControlHit::Slider(id)), expected);
+        }
+        assert_ne!(
+            slider_key(ControlSlider::Stream(1)),
+            slider_key(ControlSlider::Stream(2))
+        );
+        assert_ne!(
+            hit_key(&ControlHit::TileCircle(TileId::Wifi)),
+            hit_key(&ControlHit::TileBody(TileId::Wifi))
+        );
+        assert_ne!(
+            hit_key(&ControlHit::NetworkRow("A".to_string())),
+            hit_key(&ControlHit::NetworkRow("B".to_string()))
+        );
+    }
+
+    #[test]
+    fn reset_for_open_clears_all_transient_state() {
+        let mut center = ControlCenter::default();
+        center.active = true;
+        let old = Instant::now() - Duration::from_secs(5);
+        center.editing = true;
+        center.volume_expanded = true;
+        center.net_expanded = true;
+        center.password_for = "Home".to_string();
+        center.password_input = "secret".to_string();
+        center.scroll = 50.0;
+        center.net_scroll = 60.0;
+        center.hover = Some(ControlHit::VolumeMute);
+        center.pressed = Some(ControlHit::MicMute);
+        center.connecting_ssid = "Home".to_string();
+        center.connecting_step = 3;
+        center.connecting_since = old;
+        center.begin_slider_drag(ControlSlider::Volume, 0.6, old);
+        center.update_slider_drag(0.7);
+        center.end_slider_drag(ControlSlider::Volume, 0.2, old);
+        center.begin_slider_drag(ControlSlider::Mic, 0.3, old);
+        center.slider_values(ControlSlider::Volume, 0.2, old, true);
+        center.slider_values(ControlSlider::Mic, 0.3, old, false);
+        center.start_ripple("header:Settings", 5.0, 6.0, old);
+        center.scalar_anim("alpha", 1.0, old, Duration::from_millis(100), Ease::OutCubic);
+        center.color_anim(
+            "accent",
+            Color::rgba(1, 2, 3, 255),
+            old,
+            Duration::from_millis(100),
+            Ease::OutCubic,
+        );
+        center.panel_anims.insert(
+            "app".to_string(),
+            PanelAnim {
+                height: ScalarAnim::new(0.0, 10.0, old, Duration::from_millis(100), Ease::OutCubic),
+                opacity: ScalarAnim::new(0.0, 1.0, old, Duration::from_millis(100), Ease::OutCubic),
+            },
+        );
+        center.grid_anim = Some(ScalarAnim::new(
+            0.0,
+            10.0,
+            old,
+            Duration::from_millis(100),
+            Ease::OutCubic,
+        ));
+        let snapshot = TileSnapshot {
+            tile: Tile::new(TileId::Wifi, 2, 0),
+            rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+            label: "Wi-Fi".to_string(),
+            icon: "wifi",
+            checked: true,
+            interactive: true,
+        };
+        center.seen_tiles.insert(TileId::Wifi);
+        center.tile_enter.insert(TileId::Wifi, old);
+        center.tile_snapshots.insert(TileId::Wifi, snapshot.clone());
+        center.exiting_tiles.push(ExitingTile {
+            snapshot,
+            start: old,
+        });
+        center.begin_tile_drag(TileId::Wifi, 3.0, 4.0);
+
+        center.reset_for_open();
+
+        assert!(center.active);
+        assert!(!center.editing);
+        assert!(!center.volume_expanded);
+        assert!(!center.net_expanded);
+        assert!(center.password_for.is_empty());
+        assert!(center.password_input.is_empty());
+        approx(center.scroll, 0.0);
+        approx(center.net_scroll, 0.0);
+        assert!(center.hover.is_none());
+        assert!(center.pressed.is_none());
+        assert!(center.connecting_ssid.is_empty());
+        assert_eq!(center.connecting_step, 0);
+        assert!(center.connecting_since > old + Duration::from_secs(4));
+        assert!(center.slider_dragging.is_none());
+        approx(center.slider_drag_value, 0.0);
+        assert!(center.slider_held.is_empty());
+        assert!(center.slider_anims.is_empty());
+        assert!(center.slider_waves.is_empty());
+        assert!(center.slider_shown.is_empty());
+        assert!(center.ripples.is_empty());
+        assert!(center.color_anims.is_empty());
+        assert!(center.scalar_anims.is_empty());
+        assert!(center.panel_anims.is_empty());
+        assert!(center.grid_anim.is_none());
+        assert!(center.seen_tiles.is_empty());
+        assert!(center.tile_enter.is_empty());
+        assert!(center.tile_snapshots.is_empty());
+        assert!(center.exiting_tiles.is_empty());
+        assert!(center.drag_tile.is_none());
+        assert_eq!(center.drag_target_slot, -1);
+        assert_eq!(center.drag_start, (0.0, 0.0));
+        assert_eq!(center.drag_pointer, (0.0, 0.0));
+        assert_eq!(center.tiles, default_tiles());
+    }
+
+    #[test]
+    fn connecting_step_cycles_every_250ms_and_resets() {
+        let mut center = ControlCenter::default();
+        let now = Instant::now();
+        assert_eq!(center.update_connecting("Home", now), 0);
+        assert_eq!(center.update_connecting("Home", now + Duration::from_millis(249)), 0);
+        assert_eq!(center.update_connecting("Home", now + Duration::from_millis(250)), 1);
+        assert_eq!(center.update_connecting("Home", now + Duration::from_millis(999)), 3);
+        assert_eq!(center.update_connecting("Home", now + Duration::from_millis(1000)), 4);
+        assert_eq!(center.update_connecting("Home", now + Duration::from_millis(1250)), 0);
+        assert_eq!(center.update_connecting("", now + Duration::from_millis(1300)), 0);
+        assert_eq!(center.connecting_step, 0);
+        assert!(center.connecting_ssid.is_empty());
+        assert_eq!(center.update_connecting("Home", now + Duration::from_secs(5)), 0);
+        let mut state = daemon();
+        state.net_connecting = "Home".to_string();
+        assert!(center.connecting_animating(&state));
+        state.net_connecting.clear();
+        assert!(!center.connecting_animating(&state));
     }
 }
