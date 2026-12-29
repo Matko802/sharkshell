@@ -906,15 +906,31 @@ impl ActionOutcome {
 }
 
 pub fn slider_message(id: ControlSlider, value: f32) -> Value {
+    slider_message_opt(id, value, None)
+}
+
+pub fn slider_message_with_seq(id: ControlSlider, value: f32, seq: i64) -> Value {
+    slider_message_opt(id, value, Some(seq))
+}
+
+fn slider_message_opt(id: ControlSlider, value: f32, seq: Option<i64>) -> Value {
     let value = if value.is_finite() { value } else { 0.0 };
     match id {
         ControlSlider::Volume => {
             let pct = (value.clamp(0.0, 1.0) * 100.0).round() as i64;
-            json!({"op": "audio.setVol", "value": pct})
+            let mut message = json!({"op": "audio.setVol", "value": pct});
+            if let Some(seq) = seq {
+                message["seq"] = json!(seq);
+            }
+            message
         }
         ControlSlider::Mic => {
             let pct = (value.clamp(0.0, 1.0) * 100.0).round() as i64;
-            json!({"op": "audio.setMicVol", "value": pct})
+            let mut message = json!({"op": "audio.setMicVol", "value": pct});
+            if let Some(seq) = seq {
+                message["seq"] = json!(seq);
+            }
+            message
         }
         ControlSlider::Brightness => {
             let clamped = value.clamp(0.0, 1.0);
@@ -922,8 +938,96 @@ pub fn slider_message(id: ControlSlider, value: f32) -> Value {
         }
         ControlSlider::Stream(id) => {
             let pct = (value.clamp(0.0, 1.0) * 100.0).round() as i64;
-            json!({"op": "audio.setStreamVol", "id": id, "value": pct})
+            let mut message = json!({"op": "audio.setStreamVol", "id": id, "value": pct});
+            if let Some(seq) = seq {
+                message["seq"] = json!(seq);
+            }
+            message
         }
+    }
+}
+
+pub fn slider_target(daemon: &DaemonState, id: ControlSlider) -> f32 {
+    let value = match id {
+        ControlSlider::Volume => daemon.audio.vol as f32 / 100.0,
+        ControlSlider::Mic => daemon.audio.mic_vol as f32 / 100.0,
+        ControlSlider::Brightness => daemon.brightness,
+        ControlSlider::Stream(stream_id) => daemon
+            .audio
+            .streams
+            .iter()
+            .find(|stream| stream.id == stream_id)
+            .map(|stream| stream.level as f32)
+            .unwrap_or(0.0),
+    };
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PendingSlider {
+    id: ControlSlider,
+    value: f32,
+    seq: Option<i64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SliderQueue {
+    next_seq: i64,
+    pending: Vec<PendingSlider>,
+    deadline: Option<Instant>,
+}
+
+impl SliderQueue {
+    pub fn new(next_seq: i64) -> Self {
+        SliderQueue {
+            next_seq: next_seq.max(1),
+            pending: Vec::new(),
+            deadline: None,
+        }
+    }
+
+    pub fn queue(&mut self, id: ControlSlider, value: f32, now: Instant) -> Duration {
+        let seq = if matches!(id, ControlSlider::Brightness) {
+            None
+        } else {
+            let seq = self.next_seq;
+            self.next_seq = self.next_seq.saturating_add(1);
+            Some(seq)
+        };
+        if let Some(entry) = self.pending.iter_mut().find(|entry| entry.id == id) {
+            entry.value = value;
+            entry.seq = seq;
+        } else {
+            self.pending.push(PendingSlider { id, value, seq });
+        }
+        let deadline = *self.deadline.get_or_insert_with(|| now + Duration::from_millis(30));
+        deadline.saturating_duration_since(now)
+    }
+
+    pub fn next_due(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    pub fn flush_due(&mut self, now: Instant) -> Vec<Value> {
+        match self.deadline {
+            Some(deadline) if now >= deadline => self.flush_all(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn flush_all(&mut self) -> Vec<Value> {
+        self.deadline = None;
+        self.pending
+            .drain(..)
+            .map(|entry| match entry.seq {
+                Some(seq) => slider_message_with_seq(entry.id, entry.value, seq),
+                None => slider_message(entry.id, entry.value),
+            })
+            .collect()
     }
 }
 
@@ -1355,6 +1459,101 @@ impl ControlCenter {
             )
         } else {
             (0.0, 0.0)
+        }
+    }
+
+    pub fn activate_hit(
+        &mut self,
+        hit: &ControlHit,
+        daemon: &DaemonState,
+        screen: Option<&str>,
+    ) -> ActionOutcome {
+        match hit {
+            ControlHit::Header(button) => match button {
+                HeaderButton::Settings => map_action(CardAction::HeaderSettings, daemon, screen),
+                HeaderButton::Edit => {
+                    self.toggle_editing();
+                    ActionOutcome::default()
+                }
+                HeaderButton::Power => map_action(CardAction::HeaderPower, daemon, screen),
+            },
+            ControlHit::VolumeMute => map_action(CardAction::VolumeMute, daemon, screen),
+            ControlHit::VolumeExpand => {
+                self.volume_expanded = !self.volume_expanded;
+                ActionOutcome::default()
+            }
+            ControlHit::MicMute => map_action(CardAction::MicMute, daemon, screen),
+            ControlHit::StreamMute(id) => {
+                map_action(CardAction::StreamMute { id: *id }, daemon, screen)
+            }
+            ControlHit::Slider(_) | ControlHit::TileDrag(_) | ControlHit::PasswordInput => {
+                ActionOutcome::default()
+            }
+            ControlHit::TileCircle(id) | ControlHit::TileBody(id) => {
+                if self.editing {
+                    return ActionOutcome::default();
+                }
+                if *id == TileId::Wifi {
+                    let message = if matches!(hit, ControlHit::TileCircle(_)) {
+                        self.network_circle_click(daemon)
+                    } else {
+                        self.network_body_click(daemon)
+                    };
+                    message.map(ActionOutcome::message).unwrap_or_default()
+                } else {
+                    map_action(CardAction::ToggleTile(*id), daemon, screen)
+                }
+            }
+            ControlHit::TileRemove(id) => {
+                if self.remove_tile(*id) {
+                    ActionOutcome::message(self.persist_tiles_message())
+                } else {
+                    ActionOutcome::default()
+                }
+            }
+            ControlHit::TileResize(id) => {
+                let span = if self.tile_span(*id) == 2 { 1 } else { 2 };
+                if self.set_tile_span(*id, span) {
+                    ActionOutcome::message(self.persist_tiles_message())
+                } else {
+                    ActionOutcome::default()
+                }
+            }
+            ControlHit::UnusedTile(id) => {
+                if self.add_tile(*id) {
+                    ActionOutcome::message(self.persist_tiles_message())
+                } else {
+                    ActionOutcome::default()
+                }
+            }
+            ControlHit::NetworkClose => {
+                self.close_network_panel();
+                ActionOutcome::default()
+            }
+            ControlHit::NetworkRefresh => map_action(CardAction::NetworkScan, daemon, screen),
+            ControlHit::EthernetToggle(device) => map_action(
+                CardAction::EthernetToggle {
+                    device: device.clone(),
+                },
+                daemon,
+                screen,
+            ),
+            ControlHit::NetworkRow(ssid) => self
+                .click_network_row(daemon, ssid)
+                .map(ActionOutcome::message)
+                .unwrap_or_default(),
+            ControlHit::NetworkForget(ssid) => self
+                .forget_network(daemon, ssid)
+                .map(ActionOutcome::message)
+                .unwrap_or_default(),
+            ControlHit::PasswordCancel => {
+                self.password_cancel();
+                ActionOutcome::default()
+            }
+            ControlHit::PasswordConnect => self
+                .submit_password(daemon)
+                .map(ActionOutcome::message)
+                .unwrap_or_default(),
         }
     }
 
@@ -4890,5 +5089,418 @@ mod tests {
         assert!(center.connecting_animating(&state));
         state.net_connecting.clear();
         assert!(!center.connecting_animating(&state));
+    }
+
+    #[test]
+    fn slider_target_reports_clamped_daemon_values() {
+        let mut state = daemon();
+        approx(slider_target(&state, ControlSlider::Volume), 0.0);
+        approx(slider_target(&state, ControlSlider::Mic), 0.0);
+        state.audio.vol = 50;
+        approx(slider_target(&state, ControlSlider::Volume), 0.5);
+        state.audio.vol = 150;
+        approx(slider_target(&state, ControlSlider::Volume), 1.0);
+        state.audio.mic_vol = 25;
+        approx(slider_target(&state, ControlSlider::Mic), 0.25);
+        state.brightness = 0.5;
+        approx(slider_target(&state, ControlSlider::Brightness), 0.5);
+        state.brightness = 1.4;
+        approx(slider_target(&state, ControlSlider::Brightness), 1.0);
+        state.brightness = -0.3;
+        approx(slider_target(&state, ControlSlider::Brightness), 0.0);
+        state.brightness = f32::NAN;
+        approx(slider_target(&state, ControlSlider::Brightness), 0.0);
+        state.audio.streams = vec![
+            stream(7, "App", 0.42, false),
+            stream(8, "Broken", f64::NAN, false),
+            stream(9, "Loud", 2.0, false),
+        ];
+        approx(slider_target(&state, ControlSlider::Stream(7)), 0.42);
+        approx(slider_target(&state, ControlSlider::Stream(8)), 0.0);
+        approx(slider_target(&state, ControlSlider::Stream(9)), 1.0);
+        approx(slider_target(&state, ControlSlider::Stream(99)), 0.0);
+    }
+
+    #[test]
+    fn slider_message_with_seq_adds_sequences_to_audio_only() {
+        assert_eq!(
+            slider_message_with_seq(ControlSlider::Volume, 0.5, 42),
+            json!({"op": "audio.setVol", "value": 50, "seq": 42})
+        );
+        assert_eq!(
+            slider_message_with_seq(ControlSlider::Mic, 0.25, 43),
+            json!({"op": "audio.setMicVol", "value": 25, "seq": 43})
+        );
+        assert_eq!(
+            slider_message_with_seq(ControlSlider::Stream(7), 0.75, 44),
+            json!({"op": "audio.setStreamVol", "id": 7, "value": 75, "seq": 44})
+        );
+        assert_eq!(
+            slider_message_with_seq(ControlSlider::Brightness, 0.5, 45),
+            json!({"op": "brightness.set", "value": 0.5})
+        );
+        assert_eq!(
+            slider_message(ControlSlider::Volume, 0.5),
+            json!({"op": "audio.setVol", "value": 50})
+        );
+        assert_eq!(
+            slider_message_with_seq(ControlSlider::Volume, f32::NAN, 46),
+            json!({"op": "audio.setVol", "value": 0, "seq": 46})
+        );
+    }
+
+    #[test]
+    fn activate_hit_maps_headers_and_audio_controls() {
+        let state = daemon();
+        let mut center = ControlCenter::default();
+
+        let settings = center.activate_hit(
+            &ControlHit::Header(HeaderButton::Settings),
+            &state,
+            Some("DP-1"),
+        );
+        assert_eq!(
+            only_message(&settings),
+            &json!({"op": "ui.settings.openTab", "tab": 0, "screen": "DP-1"})
+        );
+
+        let power = center.activate_hit(&ControlHit::Header(HeaderButton::Power), &state, None);
+        assert!(power.spawn_power);
+        assert_eq!(only_message(&power), &json!({"op": "ui.control.close"}));
+
+        center.net_expanded = true;
+        center.begin_tile_drag(TileId::Bluetooth, 1.0, 2.0);
+        let edit = center.activate_hit(&ControlHit::Header(HeaderButton::Edit), &state, None);
+        assert_eq!(edit, ActionOutcome::default());
+        assert!(center.editing);
+        assert!(!center.net_expanded);
+        center.activate_hit(&ControlHit::Header(HeaderButton::Edit), &state, None);
+        assert!(!center.editing);
+        assert_eq!(center.drag_tile, None);
+
+        assert_eq!(
+            only_message(&center.activate_hit(&ControlHit::VolumeMute, &state, None)),
+            &json!({"op": "audio.toggleMute"})
+        );
+        assert_eq!(
+            only_message(&center.activate_hit(&ControlHit::MicMute, &state, None)),
+            &json!({"op": "audio.toggleMicMute"})
+        );
+        assert_eq!(
+            only_message(&center.activate_hit(&ControlHit::StreamMute(7), &state, None)),
+            &json!({"op": "audio.toggleStreamMute", "id": 7})
+        );
+        assert_eq!(
+            center.activate_hit(&ControlHit::VolumeExpand, &state, None),
+            ActionOutcome::default()
+        );
+        assert!(center.volume_expanded);
+        center.activate_hit(&ControlHit::VolumeExpand, &state, None);
+        assert!(!center.volume_expanded);
+
+        assert_eq!(
+            center.activate_hit(&ControlHit::Slider(ControlSlider::Volume), &state, None),
+            ActionOutcome::default()
+        );
+        assert_eq!(
+            center.activate_hit(&ControlHit::TileDrag(TileId::Bluetooth), &state, None),
+            ActionOutcome::default()
+        );
+        assert_eq!(
+            center.activate_hit(&ControlHit::PasswordInput, &state, None),
+            ActionOutcome::default()
+        );
+    }
+
+    #[test]
+    fn activate_hit_handles_tiles_edit_and_persistence() {
+        let mut state = daemon();
+        state.bluetooth.available = true;
+        state.bluetooth.enabled = false;
+        state.net_wifi_present = true;
+        state.net_radio = "enabled".to_string();
+        let mut center = ControlCenter::default();
+        let original = center.tiles.clone();
+
+        assert_eq!(
+            only_message(&center.activate_hit(
+                &ControlHit::TileBody(TileId::Bluetooth),
+                &state,
+                None
+            )),
+            &json!({"op": "bluetooth.setEnabled", "enabled": true})
+        );
+        assert_eq!(
+            only_message(&center.activate_hit(
+                &ControlHit::TileCircle(TileId::Bluetooth),
+                &state,
+                None
+            )),
+            &json!({"op": "bluetooth.setEnabled", "enabled": true})
+        );
+        state.bluetooth.available = false;
+        assert_eq!(
+            center.activate_hit(&ControlHit::TileBody(TileId::Bluetooth), &state, None),
+            ActionOutcome::default()
+        );
+        state.bluetooth.available = true;
+
+        center.net_expanded = true;
+        assert_eq!(
+            only_message(&center.activate_hit(
+                &ControlHit::TileCircle(TileId::Wifi),
+                &state,
+                None
+            )),
+            &json!({"op": "net.toggleWifi", "on": false})
+        );
+        assert!(!center.net_expanded);
+        assert_eq!(
+            center.activate_hit(&ControlHit::TileBody(TileId::Wifi), &state, None),
+            ActionOutcome::default()
+        );
+        assert!(center.net_expanded);
+
+        center.editing = true;
+        center.net_expanded = true;
+        assert_eq!(
+            center.activate_hit(&ControlHit::TileBody(TileId::Bluetooth), &state, None),
+            ActionOutcome::default()
+        );
+        assert_eq!(
+            center.activate_hit(&ControlHit::TileCircle(TileId::Wifi), &state, None),
+            ActionOutcome::default()
+        );
+        assert!(center.net_expanded);
+        center.editing = false;
+
+        let added = center.activate_hit(&ControlHit::UnusedTile(TileId::Dnd), &state, None);
+        assert_eq!(only_message(&added), &tiles_persist_message(&center.tiles));
+        assert!(center.tiles.iter().any(|tile| tile.id == TileId::Dnd));
+        assert_eq!(center.tiles.len(), original.len() + 1);
+        assert_eq!(
+            center.activate_hit(&ControlHit::UnusedTile(TileId::Dnd), &state, None),
+            ActionOutcome::default()
+        );
+
+        let resized = center.activate_hit(&ControlHit::TileResize(TileId::Wifi), &state, None);
+        assert_eq!(only_message(&resized), &tiles_persist_message(&center.tiles));
+        assert_eq!(center.tile_span(TileId::Wifi), 1);
+        let resized_back =
+            center.activate_hit(&ControlHit::TileResize(TileId::Wifi), &state, None);
+        assert_eq!(
+            only_message(&resized_back),
+            &tiles_persist_message(&center.tiles)
+        );
+        assert_eq!(center.tile_span(TileId::Wifi), 2);
+        assert_eq!(
+            center.activate_hit(&ControlHit::TileResize(TileId::Performance), &state, None),
+            ActionOutcome::default()
+        );
+
+        let removed = center.activate_hit(&ControlHit::TileRemove(TileId::Dnd), &state, None);
+        assert_eq!(only_message(&removed), &tiles_persist_message(&center.tiles));
+        assert!(!center.tiles.iter().any(|tile| tile.id == TileId::Dnd));
+        assert_eq!(
+            center.activate_hit(&ControlHit::TileRemove(TileId::Dnd), &state, None),
+            ActionOutcome::default()
+        );
+    }
+
+    #[test]
+    fn activate_hit_handles_network_and_password_actions() {
+        let mut state = daemon();
+        state.net_wifi_present = true;
+        state.net_radio = "enabled".to_string();
+        state.net_eth.push(eth("eth0", "connected"));
+        state.net_eth.push(eth("eth1", "unavailable"));
+        state.net_networks = vec![
+            wifi("Active", 80, true, true),
+            wifi("Open", 50, false, false),
+            wifi("Home", 60, true, false),
+        ];
+        state.net_known_ssids = vec!["Active".to_string()];
+        let mut center = ControlCenter::default();
+
+        center.net_expanded = true;
+        assert_eq!(
+            center.activate_hit(&ControlHit::NetworkClose, &state, None),
+            ActionOutcome::default()
+        );
+        assert!(!center.net_expanded);
+
+        assert_eq!(
+            only_message(&center.activate_hit(&ControlHit::NetworkRefresh, &state, None)),
+            &json!({"op": "net.scan"})
+        );
+        state.net_radio = "disabled".to_string();
+        assert_eq!(
+            center.activate_hit(&ControlHit::NetworkRefresh, &state, None),
+            ActionOutcome::default()
+        );
+        state.net_radio = "enabled".to_string();
+
+        assert_eq!(
+            only_message(&center.activate_hit(
+                &ControlHit::EthernetToggle("eth0".to_string()),
+                &state,
+                None
+            )),
+            &json!({"op": "net.setEthernet", "device": "eth0", "on": false})
+        );
+        assert_eq!(
+            center.activate_hit(
+                &ControlHit::EthernetToggle("eth1".to_string()),
+                &state,
+                None
+            ),
+            ActionOutcome::default()
+        );
+        assert_eq!(
+            center.activate_hit(
+                &ControlHit::EthernetToggle("eth9".to_string()),
+                &state,
+                None
+            ),
+            ActionOutcome::default()
+        );
+
+        assert_eq!(
+            center.activate_hit(&ControlHit::NetworkRow("Active".to_string()), &state, None),
+            ActionOutcome::default()
+        );
+        assert_eq!(
+            only_message(&center.activate_hit(
+                &ControlHit::NetworkRow("Open".to_string()),
+                &state,
+                None
+            )),
+            &json!({"op": "net.connect", "ssid": "Open", "password": ""})
+        );
+        center.password_input = "stale".to_string();
+        assert_eq!(
+            center.activate_hit(&ControlHit::NetworkRow("Home".to_string()), &state, None),
+            ActionOutcome::default()
+        );
+        assert_eq!(center.password_for, "Home");
+        assert!(center.password_input.is_empty());
+
+        center.password_input = "secret".to_string();
+        assert_eq!(
+            center.activate_hit(&ControlHit::PasswordCancel, &state, None),
+            ActionOutcome::default()
+        );
+        assert!(center.password_for.is_empty());
+        assert!(center.password_input.is_empty());
+
+        center.password_for = "Home".to_string();
+        center.password_input = "secret".to_string();
+        assert_eq!(
+            only_message(&center.activate_hit(&ControlHit::PasswordConnect, &state, None)),
+            &json!({"op": "net.connect", "ssid": "Home", "password": "secret"})
+        );
+        assert!(center.password_for.is_empty());
+        assert!(center.password_input.is_empty());
+
+        state.net_connecting = "Other".to_string();
+        center.password_for = "Home".to_string();
+        center.password_input = "secret".to_string();
+        assert_eq!(
+            center.activate_hit(&ControlHit::PasswordConnect, &state, None),
+            ActionOutcome::default()
+        );
+        assert!(center.password_for.is_empty());
+        assert!(center.password_input.is_empty());
+        assert_eq!(
+            center.activate_hit(&ControlHit::NetworkRow("Open".to_string()), &state, None),
+            ActionOutcome::default()
+        );
+        state.net_connecting.clear();
+
+        assert_eq!(
+            center.activate_hit(
+                &ControlHit::NetworkForget("Home".to_string()),
+                &state,
+                None
+            ),
+            ActionOutcome::default()
+        );
+        assert_eq!(
+            only_message(&center.activate_hit(
+                &ControlHit::NetworkForget("Active".to_string()),
+                &state,
+                None
+            )),
+            &json!({"op": "net.forget", "ssid": "Active"})
+        );
+    }
+
+    #[test]
+    fn slider_queue_coalesces_and_flushes_at_deadline() {
+        let start = Instant::now();
+        let mut queue = SliderQueue::new(100);
+        assert_eq!(queue.next_due(), None);
+        assert!(queue.flush_due(start).is_empty());
+        assert_eq!(
+            queue.queue(ControlSlider::Volume, 0.2, start),
+            Duration::from_millis(30)
+        );
+        let deadline = start + Duration::from_millis(30);
+        assert_eq!(queue.next_due(), Some(deadline));
+        assert_eq!(
+            queue.queue(ControlSlider::Volume, 0.6, start + Duration::from_millis(10)),
+            Duration::from_millis(20)
+        );
+        assert_eq!(queue.next_due(), Some(deadline));
+        assert!(queue.flush_due(start + Duration::from_millis(29)).is_empty());
+        assert_eq!(
+            queue.flush_due(deadline),
+            vec![json!({"op": "audio.setVol", "value": 60, "seq": 101})]
+        );
+        assert_eq!(queue.next_due(), None);
+        assert!(queue.flush_due(start + Duration::from_secs(1)).is_empty());
+
+        queue.queue(ControlSlider::Brightness, 0.5, start + Duration::from_secs(1));
+        queue.queue(ControlSlider::Mic, 0.3, start + Duration::from_secs(1));
+        assert_eq!(
+            queue.flush_all(),
+            vec![
+                json!({"op": "brightness.set", "value": 0.5}),
+                json!({"op": "audio.setMicVol", "value": 30, "seq": 102}),
+            ]
+        );
+        assert_eq!(queue.next_due(), None);
+        assert!(queue.flush_all().is_empty());
+    }
+
+    #[test]
+    fn slider_queue_orders_streams_deterministically_with_sequences() {
+        let start = Instant::now();
+        let mut queue = SliderQueue::new(500);
+        queue.queue(ControlSlider::Stream(2), 0.3, start);
+        queue.queue(ControlSlider::Stream(1), 0.4, start);
+        queue.queue(ControlSlider::Volume, 0.5, start);
+        queue.queue(ControlSlider::Brightness, 0.5, start);
+        queue.queue(ControlSlider::Stream(2), 0.8, start);
+        queue.queue(ControlSlider::Mic, 0.9, start);
+        assert_eq!(
+            queue.flush_due(start + Duration::from_millis(30)),
+            vec![
+                json!({"op": "audio.setStreamVol", "id": 2, "value": 80, "seq": 503}),
+                json!({"op": "audio.setStreamVol", "id": 1, "value": 40, "seq": 501}),
+                json!({"op": "audio.setVol", "value": 50, "seq": 502}),
+                json!({"op": "brightness.set", "value": 0.5}),
+                json!({"op": "audio.setMicVol", "value": 90, "seq": 504}),
+            ]
+        );
+        queue.queue(ControlSlider::Volume, 0.1, start + Duration::from_secs(1));
+        queue.queue(ControlSlider::Mic, 0.2, start + Duration::from_secs(1));
+        assert_eq!(
+            queue.flush_all(),
+            vec![
+                json!({"op": "audio.setVol", "value": 10, "seq": 505}),
+                json!({"op": "audio.setMicVol", "value": 20, "seq": 506}),
+            ]
+        );
     }
 }
