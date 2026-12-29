@@ -554,7 +554,16 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>, tx: mpsc::Sender<Value>) {
     state.poll(&ctx);
 
     loop {
-        let timeout = Duration::from_millis(200);
+        let now = Instant::now();
+        let next_wake = state
+            .wake_until
+            .map(|at| at.saturating_duration_since(now))
+            .unwrap_or(Duration::from_secs(1));
+        let timeout = next_wake
+            .min(state.next_tick.saturating_duration_since(now))
+            .min(state.next_poll.saturating_duration_since(now))
+            .min(Duration::from_secs(1))
+            .max(Duration::from_millis(50));
         match rx.recv_timeout(timeout) {
             Ok(first) => {
                 let mut batch = vec![first];

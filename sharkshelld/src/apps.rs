@@ -1861,7 +1861,12 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
     let mut next_config = Instant::now() + Duration::from_millis(500);
 
     loop {
-        match rx.recv_timeout(Duration::from_millis(100)) {
+        let now = Instant::now();
+        let timeout = next_scan
+            .saturating_duration_since(now)
+            .min(next_config.saturating_duration_since(now))
+            .max(Duration::from_millis(50));
+        match rx.recv_timeout(timeout) {
             Ok(message) => {
                 let op = message
                     .get("op")
@@ -2065,7 +2070,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
             }
         }
         if now >= next_config {
-            next_config = now + Duration::from_millis(500);
+            next_config = now + Duration::from_secs(2);
             if reload_config(&mut state, false) {
                 recompute_results(&mut state);
                 publish_apps(&mut state, &ctx);

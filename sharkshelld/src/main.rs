@@ -819,9 +819,8 @@ fn serve(child: Option<Child>) -> ! {
         thread::spawn(move || net_loop(ctx, net_rx));
     }
     {
-        let ctx = ctx.clone();
         let idle_tx = idle_tx.clone();
-        thread::spawn(move || input_loop(ctx, idle_tx));
+        thread::spawn(move || input_loop(idle_tx));
     }
     {
         let ctx = ctx.clone();
@@ -2281,20 +2280,25 @@ struct InputDevice {
     axes: HashMap<u16, i32>,
 }
 
-fn input_loop(ctx: Ctx, idle_tx: mpsc::Sender<Value>) {
+fn input_loop(idle_tx: mpsc::Sender<Value>) {
     let mut devices: HashMap<PathBuf, InputDevice> = HashMap::new();
     let mut last_emit: Option<Instant> = None;
+    let mut next_scan = Instant::now();
 
     loop {
-        if let Ok(entries) = fs::read_dir("/dev/input") {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let name = entry.file_name().to_string_lossy().to_string();
-                if !name.starts_with("event") || devices.contains_key(&path) {
-                    continue;
-                }
-                if let Some(device) = open_input_device(&path) {
-                    devices.insert(path, device);
+        let now = Instant::now();
+        if devices.is_empty() || now >= next_scan {
+            next_scan = now + Duration::from_secs(2);
+            if let Ok(entries) = fs::read_dir("/dev/input") {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if !name.starts_with("event") || devices.contains_key(&path) {
+                        continue;
+                    }
+                    if let Some(device) = open_joystick(&path) {
+                        devices.insert(path, device);
+                    }
                 }
             }
         }
@@ -2388,7 +2392,6 @@ fn input_loop(ctx: Ctx, idle_tx: mpsc::Sender<Value>) {
                     .unwrap_or(true);
                 if allow {
                     last_emit = Some(now);
-                    ctx.broadcast(&json!({"type": "activity"}));
                     let _ = idle_tx.send(json!({"type": "activity"}));
                 }
             }
@@ -2404,7 +2407,7 @@ fn input_loop(ctx: Ctx, idle_tx: mpsc::Sender<Value>) {
     }
 }
 
-fn open_input_device(path: &Path) -> Option<InputDevice> {
+fn open_joystick(path: &Path) -> Option<InputDevice> {
     let name = CString::new(path.as_os_str().as_bytes()).ok()?;
     let fd = unsafe {
         libc::open(
@@ -2413,6 +2416,35 @@ fn open_input_device(path: &Path) -> Option<InputDevice> {
         )
     };
     if fd < 0 {
+        return None;
+    }
+    let mut keys = [0u8; 96];
+    let mut axes = [0u8; 96];
+    let read_keys = unsafe {
+        libc::ioctl(
+            fd,
+            eviocgbit(EV_KEY as u32, keys.len() as u32),
+            keys.as_mut_ptr(),
+        )
+    } >= 0;
+    let read_axes = unsafe {
+        libc::ioctl(
+            fd,
+            eviocgbit(EV_ABS as u32, axes.len() as u32),
+            axes.as_mut_ptr(),
+        )
+    } >= 0;
+    let joystick = read_keys
+        && (0x120..=0x13f).any(|code| bit_set(&keys, code))
+        && (!read_axes
+            || bit_set(&axes, 0)
+            || bit_set(&axes, 1)
+            || bit_set(&axes, 16)
+            || bit_set(&axes, 17));
+    if !joystick {
+        unsafe {
+            libc::close(fd);
+        }
         return None;
     }
     Some(InputDevice {
@@ -2424,6 +2456,18 @@ fn open_input_device(path: &Path) -> Option<InputDevice> {
 const EV_KEY: u16 = 0x01;
 const EV_ABS: u16 = 0x03;
 const EV_REL: u16 = 0x02;
+
+fn eviocgbit(event_type: u32, length: u32) -> libc::c_ulong {
+    const READ: u32 = 2;
+    ((READ << 30) | (length << 16) | ((b'E' as u32) << 8) | (0x20 + event_type)) as libc::c_ulong
+}
+
+fn bit_set(bits: &[u8], index: u32) -> bool {
+    let byte = (index / 8) as usize;
+    bits.get(byte)
+        .map(|value| value & (1 << (index % 8)) != 0)
+        .unwrap_or(false)
+}
 
 pub fn read_text(path: impl AsRef<Path>) -> String {
     fs::read_to_string(path).unwrap_or_default()

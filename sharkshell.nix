@@ -88,7 +88,6 @@ in {
       XCURSOR_THEME = "Adwaita";
       XCURSOR_SIZE = "24";
     };
-    qt.enable = true;
 
     xdg.portal = {
       enable = true;
@@ -168,14 +167,6 @@ in {
       };
     };
 
-    system.activationScripts.matkosAmoledTheme = lib.stringAfter [ "etc" ] ''
-      mkdir -p /usr/share/icons /usr/share/themes
-      ln -sfn ${pkgs.adwaita-icon-theme}/share/icons/Adwaita /usr/share/icons/Adwaita
-      ln -sfn ${pkgs.adw-gtk3}/share/themes/adw-gtk3 /usr/share/themes/adw-gtk3
-      ln -sfn ${pkgs.adw-gtk3}/share/themes/adw-gtk3-dark /usr/share/themes/adw-gtk3-dark
-    '';
-    systemd.user.targets.nixos-fake-graphical-session.wantedBy = [ "default.target" ];
-
     services.tlp.enable = lib.mkIf cfg.powerProfiles (lib.mkDefault true);
     services.tlp.pd.enable = lib.mkIf cfg.powerProfiles (lib.mkDefault true);
     services.power-profiles-daemon.enable = lib.mkIf cfg.powerProfiles (lib.mkForce false);
@@ -206,7 +197,7 @@ in {
       '';
 
     systemd.tmpfiles.rules = [
-      "d ${home}/.config 0755 ${name} users -"
+      "d ${home}/.config 0755 ${name} ${group} -"
       "L+ ${home}/.config/quickshell - - - - ${pkg.qsConfig}/quickshell"
       "L+ ${home}/.config/matugen - - - - ${pkg.matugenConfig}/matugen"
     ];

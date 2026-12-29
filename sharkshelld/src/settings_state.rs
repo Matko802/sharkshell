@@ -14,6 +14,7 @@ struct StoreState {
     revision: u64,
     last_raw: Option<String>,
     last_published: String,
+    file_stamp: Option<settings::FileStamp>,
 }
 
 static STORE: OnceLock<Mutex<StoreState>> = OnceLock::new();
@@ -27,6 +28,7 @@ fn store() -> &'static Mutex<StoreState> {
             revision: 0,
             last_raw: None,
             last_published: String::new(),
+            file_stamp: None,
         })
     })
 }
@@ -119,6 +121,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
             if settings::set_values(section, &patch) {
                 state.invalid = false;
                 state.last_raw = read_file();
+                state.file_stamp = settings::file_stamp();
                 apply_doc(&mut state, settings::load());
                 ctx.broadcast(&json!({
                     "type": "settings_changed",
@@ -148,6 +151,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
             if settings::set_values(section, &patch) {
                 state.invalid = false;
                 state.last_raw = read_file();
+                state.file_stamp = settings::file_stamp();
                 apply_doc(&mut state, settings::load());
                 ctx.broadcast(&json!({
                     "type": "settings_changed",
@@ -158,6 +162,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
             }
         }
         "settings.store.reload" => {
+            state.file_stamp = settings::file_stamp();
             match read_file() {
                 Some(raw) => {
                     apply_raw(&mut state, &raw);
@@ -177,19 +182,23 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
 
 pub fn run(ctx: Ctx) {
     loop {
+        let stamp = settings::file_stamp();
         {
             let mut state = lock_store();
-            match read_file() {
-                Some(raw) => {
-                    apply_raw(&mut state, &raw);
-                }
-                None => {
-                    if !state.ready {
-                        apply_doc(&mut state, settings::defaults());
+            if stamp != state.file_stamp || !state.ready {
+                state.file_stamp = stamp;
+                match read_file() {
+                    Some(raw) => {
+                        apply_raw(&mut state, &raw);
+                    }
+                    None => {
+                        if !state.ready {
+                            apply_doc(&mut state, settings::defaults());
+                        }
                     }
                 }
+                publish_if_changed(&ctx, &mut state);
             }
-            publish_if_changed(&ctx, &mut state);
         }
         thread::sleep(Duration::from_millis(500));
     }

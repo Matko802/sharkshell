@@ -2005,7 +2005,7 @@ fn apply_rgb_detect(state: &mut LookState, result: Option<Vec<(usize, usize)>>) 
     } else {
         state.rgb_available = false;
         state.rgb_last_signature.clear();
-        state.rgb_next_detect = Instant::now() + Duration::from_secs(5);
+        state.rgb_next_detect = Instant::now() + Duration::from_secs(60);
     }
 }
 
@@ -2525,7 +2525,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
     }
     state.publish_all(&ctx);
     apply_outputs(&ctx, &mut state);
-    state.rgb_next_detect = Instant::now() + Duration::from_secs(5);
+    state.rgb_next_detect = Instant::now() + Duration::from_secs(60);
     spawn_rgb_detect(rgb_tx.clone());
     let mut rgb_detecting = true;
 
@@ -2535,7 +2535,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
         let wait = if state.cover_generating || state.generating || state.prewarm_inflight {
             Duration::from_millis(5)
         } else {
-            Duration::from_millis(100)
+            Duration::from_millis(400)
         };
         match rx.recv_timeout(wait) {
             Ok(first) => {
@@ -3033,7 +3033,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
             && !rgb_detecting
             && now >= state.rgb_next_detect
         {
-            state.rgb_next_detect = now + Duration::from_secs(5);
+            state.rgb_next_detect = now + Duration::from_secs(60);
             spawn_rgb_detect(rgb_tx.clone());
             rgb_detecting = true;
         }

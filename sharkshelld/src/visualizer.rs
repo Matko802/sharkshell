@@ -251,6 +251,6 @@ pub fn run(ctx: Ctx) {
                 publish(&ctx, &mut state);
             }
         }
-        thread::sleep(Duration::from_millis(500));
+        thread::sleep(Duration::from_millis(2000));
     }
 }

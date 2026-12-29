@@ -471,7 +471,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
             }
         };
 
-        match rx.recv_timeout(std::time::Duration::from_millis(150)) {
+        match rx.recv_timeout(std::time::Duration::from_millis(500)) {
             Ok(message) => handle_message(&ctx, &mut state, message),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,

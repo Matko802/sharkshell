@@ -49,7 +49,7 @@ use wayland_client::{Connection, QueueHandle};
 
 const MAX_WIDTH: u32 = 1920;
 const MAX_HEIGHT: u32 = 1080;
-const SETTINGS_INTERVAL: Duration = Duration::from_millis(150);
+const SETTINGS_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_VIDEO_FPS: u32 = 30;
 const FADE_DURATION: Duration = Duration::from_millis(360);
 const CACHE_MAGIC: &[u8; 8] = b"SHKWALL1";
@@ -600,6 +600,11 @@ impl App {
                 self.redraw_all();
             }
             "theme" => self.apply_theme(msg),
+            "settings_changed" | "settings_state" => {
+                if self.refresh_settings() {
+                    self.redraw_all();
+                }
+            }
             "bar_lock" => {
                 if let Some(locked) = msg.get("locked").and_then(Value::as_bool) {
                     self.ui.locked = locked;
@@ -1137,7 +1142,7 @@ impl App {
         let mut delay = if pending_redraw {
             Duration::from_millis(5)
         } else {
-            Duration::from_millis(100)
+            Duration::from_millis(1000)
         };
         if !self.effective_paused() {
             if let Some(media) = self.media.as_ref() {

@@ -24,11 +24,6 @@ let
   departureFont = pkgs.nerd-fonts.departure-mono;
   departureFontFile = "${departureFont}/share/fonts/opentype/NerdFonts/DepartureMono/DepartureMonoNerdFont-Regular.otf";
 
-  lowmem = pkgs.runCommand "sharkshell-lowmem-${version}" {} ''
-    mkdir -p $out/lib
-    ${pkgs.rustc}/bin/rustc --edition 2024 --crate-type cdylib -C opt-level=2 -C panic=abort -C strip=symbols -C linker=${pkgs.stdenv.cc}/bin/cc -o $out/lib/libsharkshell-lowmem.so ${./lowmem.rs}
-  '';
-
   sharkColorsBin = pkgs.runCommand "shark-colors-${version}" { } ''
     mkdir -p $out/bin
     ln -s ${sharkshelld}/bin/shark-colors $out/bin/shark-colors
@@ -63,8 +58,6 @@ let
         --set SHARKSHELL_DAEMON 1 \
         --set SHARKSHELL_TEXT_FONT "${departureFontFile}" \
         --set SHARKSHELL_MATERIAL_ICON_FONT "${qsConfig}/quickshell/fonts/material-icons.ttf" \
-        --prefix LD_PRELOAD : "${lowmem}/lib/libsharkshell-lowmem.so" \
-        --set LOWMEM_PERIOD_MS 1000 \
         --set LIBVA_MESSAGING_LEVEL 1 \
         --set MALLOC_ARENA_MAX 2 \
         --set MALLOC_CONF "narenas:2,tcache_max:4096,dirty_decay_ms:0,muzzy_decay_ms:0" \

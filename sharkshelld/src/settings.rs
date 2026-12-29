@@ -1,12 +1,57 @@
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::SystemTime;
 
 use serde_json::{json, Map, Value};
 
 use crate::{cache_dir, home};
 
 static SETTINGS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static LOAD_CACHE: OnceLock<Mutex<Option<CachedLoad>>> = OnceLock::new();
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    ino: u64,
+    ctime: i64,
+    ctime_nsec: i64,
+}
+
+struct CachedLoad {
+    path: PathBuf,
+    stamp: Option<FileStamp>,
+    value: Option<Value>,
+}
+
+fn stamp_from_metadata(meta: &fs::Metadata) -> FileStamp {
+    FileStamp {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+        ino: meta.ino(),
+        ctime: meta.ctime(),
+        ctime_nsec: meta.ctime_nsec(),
+    }
+}
+
+pub fn file_stamp() -> Option<FileStamp> {
+    fs::metadata(settings_path())
+        .ok()
+        .map(|meta| stamp_from_metadata(&meta))
+}
+
+fn load_cache() -> MutexGuard<'static, Option<CachedLoad>> {
+    LOAD_CACHE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
+fn invalidate_cache() {
+    *load_cache() = None;
+}
 
 fn settings_lock() -> MutexGuard<'static, ()> {
     SETTINGS_LOCK
@@ -213,12 +258,27 @@ pub fn with_defaults(raw: Value) -> Value {
 }
 
 pub fn try_load() -> Option<Value> {
-    let text = fs::read_to_string(settings_path()).ok()?;
-    let raw = parse_jsonc(&text)?;
-    if !raw.is_object() {
-        return None;
+    let path = settings_path();
+    let stamp = fs::metadata(&path).ok().map(|meta| stamp_from_metadata(&meta));
+    if let Some(cached) = load_cache().as_ref() {
+        if cached.path == path && cached.stamp == stamp {
+            return cached.value.clone();
+        }
     }
-    Some(with_defaults(raw))
+    let value = (|| {
+        let text = fs::read_to_string(&path).ok()?;
+        let raw = parse_jsonc(&text)?;
+        if !raw.is_object() {
+            return None;
+        }
+        Some(with_defaults(raw))
+    })();
+    *load_cache() = Some(CachedLoad {
+        path,
+        stamp,
+        value: value.clone(),
+    });
+    value
 }
 
 pub fn load() -> Value {
@@ -366,6 +426,7 @@ fn write_document(doc: &Value) -> bool {
         let _ = fs::remove_file(&tmp);
         return false;
     }
+    invalidate_cache();
     true
 }
 

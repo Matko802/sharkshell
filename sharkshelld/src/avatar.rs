@@ -38,6 +38,6 @@ pub fn run(ctx: Ctx) {
             last = text;
             ctx.publish(state);
         }
-        thread::sleep(Duration::from_millis(150));
+        thread::sleep(Duration::from_millis(1000));
     }
 }
