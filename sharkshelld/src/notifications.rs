@@ -46,6 +46,7 @@ struct NotifState {
 
 static NOTIFS: OnceLock<Mutex<NotifState>> = OnceLock::new();
 static CONNECTION: OnceLock<Connection> = OnceLock::new();
+static CONTEXT: OnceLock<Ctx> = OnceLock::new();
 
 fn state() -> &'static Mutex<NotifState> {
     NOTIFS.get_or_init(|| {
@@ -266,6 +267,91 @@ struct Notifications {
     ctx: Ctx,
 }
 
+#[allow(clippy::too_many_arguments)]
+fn store_notification(
+    ctx: &Ctx,
+    replaces_id: u32,
+    app_name: String,
+    desktop_entry: String,
+    app_icon: String,
+    summary: String,
+    body: String,
+    urgency: i64,
+    expire_timeout: i64,
+    image: String,
+    actions: Vec<(String, String)>,
+) -> u32 {
+    let meaningful = !summary.trim().is_empty()
+        || !body.trim().is_empty()
+        || !image.trim().is_empty();
+    let panels_open = {
+        let ui = ctx.ui.lock().unwrap_or_else(|error| error.into_inner());
+        ui.notif_panels_open()
+    };
+    let mut state = lock_state();
+    let id = if replaces_id > 0 {
+        state.next_id = state.next_id.max(replaces_id.saturating_add(1));
+        replaces_id
+    } else {
+        let value = state.next_id;
+        state.next_id = state.next_id.saturating_add(1);
+        value
+    };
+    if !meaningful {
+        return id;
+    }
+    let notif = Notif {
+        id,
+        app_name,
+        desktop_entry,
+        app_icon,
+        summary,
+        body,
+        urgency,
+        expire_timeout,
+        image,
+        time: stamp(),
+        actions,
+    };
+    remove_center(&mut state, id);
+    remove_popup_entry(&mut state, id);
+    state.center.insert(0, notif.clone());
+    state.revision = state.revision.saturating_add(1);
+    let suppress = panels_open || (state.dnd && urgency != 2);
+    if !suppress {
+        add_popup(&mut state, &notif);
+    }
+    publish(ctx, &mut state);
+    id
+}
+
+pub fn send(
+    app_name: &str,
+    app_icon: &str,
+    summary: &str,
+    body: &str,
+    urgency: i64,
+    expire_timeout: i64,
+) -> bool {
+    let Some(ctx) = CONTEXT.get() else {
+        return false;
+    };
+    store_notification(
+        ctx,
+        0,
+        app_name.to_string(),
+        String::new(),
+        app_icon.to_string(),
+        summary.to_string(),
+        body.to_string(),
+        urgency,
+        expire_timeout,
+        String::new(),
+        Vec::new(),
+    );
+    true
+}
+
 #[interface(name = "org.freedesktop.Notifications")]
 impl Notifications {
     #[allow(clippy::too_many_arguments)]
@@ -291,48 +377,19 @@ impl Notifications {
         };
         let urgency = hint_u8(&hints, "urgency").unwrap_or(1) as i64;
         let parsed_actions = parse_actions(&actions);
-        let meaningful = !summary.trim().is_empty()
-            || !body.trim().is_empty()
-            || !image.trim().is_empty();
-        let panels_open = {
-            let ui = self.ctx.ui.lock().unwrap_or_else(|error| error.into_inner());
-            ui.notif_panels_open()
-        };
-        let mut state = lock_state();
-        let id = if replaces_id > 0 {
-            state.next_id = state.next_id.max(replaces_id.saturating_add(1));
-            replaces_id
-        } else {
-            let value = state.next_id;
-            state.next_id = state.next_id.saturating_add(1);
-            value
-        };
-        if !meaningful {
-            return id;
-        }
-        let notif = Notif {
-            id,
+        store_notification(
+            &self.ctx,
+            replaces_id,
             app_name,
             desktop_entry,
             app_icon,
             summary,
             body,
             urgency,
-            expire_timeout: expire_timeout as i64,
+            expire_timeout as i64,
             image,
-            time: stamp(),
-            actions: parsed_actions,
-        };
-        remove_center(&mut state, id);
-        remove_popup_entry(&mut state, id);
-        state.center.insert(0, notif.clone());
-        state.revision = state.revision.saturating_add(1);
-        let suppress = panels_open || (state.dnd && urgency != 2);
-        if !suppress {
-            add_popup(&mut state, &notif);
-        }
-        publish(&self.ctx, &mut state);
-        id
+            parsed_actions,
+        )
     }
 
     async fn close_notification(
@@ -524,6 +581,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
 }
 
 pub fn run(ctx: Ctx) {
+    let _ = CONTEXT.set(ctx.clone());
     let interface = Notifications { ctx: ctx.clone() };
     let built = zbus::block_on(async {
         zbus::connection::Builder::session()

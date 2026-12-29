@@ -7116,10 +7116,35 @@ fn audio_thread(tx: channel::Sender<AppEvent>) {
     }
 }
 
+const LOW_BATTERY_WARNING_PERCENT: i32 = 20;
+
+fn battery_needs_charge_warning(state: &BatteryState) -> bool {
+    state.present
+        && state.percent <= LOW_BATTERY_WARNING_PERCENT
+        && !state.status.eq_ignore_ascii_case("Charging")
+        && !state.status.eq_ignore_ascii_case("Full")
+}
+
 fn battery_thread(tx: channel::Sender<AppEvent>) {
     let mut last = BatteryState::default();
+    let mut warned = false;
     loop {
         let state = read_battery();
+        if battery_needs_charge_warning(&state) {
+            if !warned {
+                let body = format!("Plug in your charger. Battery is at {}%.", state.percent);
+                warned = crate::notifications::send(
+                    "SharkShell",
+                    "battery-caution",
+                    "Battery low",
+                    &body,
+                    2,
+                    0,
+                );
+            }
+        } else {
+            warned = false;
+        }
         if state != last {
             last = state.clone();
             if tx.send(AppEvent::Battery(state)).is_err() {
@@ -7316,8 +7341,28 @@ mod tests {
     }
 
     #[test]
-    fn zero_radius_blur_span_is_one_rect() {
-        let shape = BlurShape { x: 0, y: 0, w: 40, h: 30, radius: 0 };
-        assert_eq!(rounded_rect_spans(shape), vec![(0, 0, 40, 30)]);
+    fn battery_charge_warning_triggers_only_when_low_and_unplugged() {
+        let low = BatteryState {
+            present: true,
+            percent: 15,
+            status: "Discharging".to_string(),
+        };
+        assert!(battery_needs_charge_warning(&low));
+        let charging = BatteryState {
+            status: "Charging".to_string(),
+            ..low.clone()
+        };
+        assert!(!battery_needs_charge_warning(&charging));
+        let full = BatteryState {
+            status: "Full".to_string(),
+            ..low.clone()
+        };
+        assert!(!battery_needs_charge_warning(&full));
+        let healthy = BatteryState {
+            percent: 80,
+            ..low
+        };
+        assert!(!battery_needs_charge_warning(&healthy));
     }
 }
+

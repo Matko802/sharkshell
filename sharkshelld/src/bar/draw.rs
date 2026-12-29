@@ -820,6 +820,21 @@ impl<'a> Painter<'a> {
         }
     }
 
+    pub(crate) fn draw_battery_indicator(
+        &mut self,
+        x: f32,
+        cy: f32,
+        percent: i32,
+        color: Color,
+    ) {
+        let fonts = self.fonts;
+        let scale = self.scale;
+        let icons = &mut *self.icons;
+        let pix = battery_pixmap(fonts, icons, percent, color, scale);
+        let top = cy - BATTERY_HEIGHT / 2.0;
+        self.draw_pixmap_at(&Rc::new(pix), x, top);
+    }
+
     pub(crate) fn draw_material_icon_rotated(
         &mut self,
         name: &str,
@@ -1217,6 +1232,116 @@ impl<'a> Painter<'a> {
     }
 }
 
+const BATTERY_WIDTH: f32 = 44.0;
+const BATTERY_HEIGHT: f32 = 18.0;
+const BATTERY_BODY_WIDTH: f32 = 40.0;
+const BATTERY_BODY_HEIGHT: f32 = 16.0;
+const BATTERY_BODY_Y: f32 = 1.0;
+const BATTERY_NUB_WIDTH: f32 = 3.0;
+const BATTERY_NUB_HEIGHT: f32 = 8.0;
+const BATTERY_BORDER: f32 = 2.0;
+const BATTERY_FONT_PX: f32 = 10.0;
+
+fn battery_pixmap(
+    fonts: &Fonts,
+    icons: &mut IconCache,
+    percent: i32,
+    color: Color,
+    scale: f32,
+) -> Pixmap {
+    let s = scale.max(0.01);
+    let pw = (BATTERY_WIDTH * s).round().max(1.0) as u32;
+    let ph = (BATTERY_HEIGHT * s).round().max(1.0) as u32;
+    let mut pix = Pixmap::new(pw, ph)
+        .unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+    pix.fill(tiny_skia::Color::TRANSPARENT);
+    let pct = percent.clamp(0, 100);
+    let inner_x = BATTERY_BORDER;
+    let inner_y = BATTERY_BODY_Y + BATTERY_BORDER;
+    let inner_w = BATTERY_BODY_WIDTH - BATTERY_BORDER * 2.0;
+    let inner_h = BATTERY_BODY_HEIGHT - BATTERY_BORDER * 2.0;
+    let fill_w = inner_w * pct as f32 / 100.0;
+    {
+        let mut p = Painter::new_on_existing(pix, s, fonts, icons);
+        p.stroke_rect(
+            0.0,
+            BATTERY_BODY_Y,
+            BATTERY_BODY_WIDTH,
+            BATTERY_BODY_HEIGHT,
+            BATTERY_BORDER,
+            color,
+        );
+        p.fill_rect(
+            BATTERY_BODY_WIDTH + 1.0,
+            (BATTERY_HEIGHT - BATTERY_NUB_HEIGHT) / 2.0,
+            BATTERY_NUB_WIDTH,
+            BATTERY_NUB_HEIGHT,
+            color,
+        );
+        if fill_w > 0.0 {
+            p.fill_rect(inner_x, inner_y, fill_w, inner_h, color);
+        }
+        pix = p.into_pixmap();
+    }
+    let mut mask = Pixmap::new(pw, ph)
+        .unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+    mask.fill(tiny_skia::Color::TRANSPARENT);
+    {
+        let mut p = Painter::new_on_existing(mask, s, fonts, icons);
+        p.draw_text_centered(
+            &pct.to_string(),
+            BATTERY_BODY_WIDTH / 2.0,
+            BATTERY_HEIGHT / 2.0,
+            BATTERY_FONT_PX,
+            Color::rgba(255, 255, 255, 255),
+        );
+        mask = p.into_pixmap();
+    }
+    let fill_x0 = (inner_x * s).round() as i32;
+    let fill_end = if fill_w > 0.0 {
+        fill_x0 + (fill_w * s).round().max(1.0) as i32
+    } else {
+        fill_x0
+    };
+    let inner_y0 = (inner_y * s).round() as i32;
+    let inner_y1 = inner_y0 + (inner_h * s).round().max(1.0) as i32;
+    let mdata = mask.data();
+    let data = pix.data_mut();
+    let ca = color.a as u32;
+    let width = pw as i32;
+    for y in 0..ph as i32 {
+        for x in 0..width {
+            let idx = ((y as usize * pw as usize) + x as usize) * 4;
+            let cov = mdata[idx + 3] as u32;
+            if cov == 0 {
+                continue;
+            }
+            let inside_fill = fill_w > 0.0
+                && x >= fill_x0
+                && x < fill_end
+                && y >= inner_y0
+                && y < inner_y1;
+            if inside_fill {
+                let keep = 255 - cov;
+                for c in 0..4 {
+                    data[idx + c] = ((data[idx + c] as u32 * keep + 127) / 255) as u8;
+                }
+            } else {
+                let sa = (ca * cov + 127) / 255;
+                let inv = 255 - sa;
+                data[idx] = ((color.r as u32 * sa + data[idx] as u32 * inv + 127) / 255) as u8;
+                data[idx + 1] =
+                    ((color.g as u32 * sa + data[idx + 1] as u32 * inv + 127) / 255) as u8;
+                data[idx + 2] =
+                    ((color.b as u32 * sa + data[idx + 2] as u32 * inv + 127) / 255) as u8;
+                data[idx + 3] =
+                    (sa + (data[idx + 3] as u32 * inv + 127) / 255).min(255) as u8;
+            }
+        }
+    }
+    pix
+}
+
 pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width: f32, height: f32, scale: f32, hover: Option<&HitKind>, reuse: Option<Pixmap>) -> (Pixmap, Layout) {
     let pw = (width * scale).round().max(1.0) as u32;
     let ph = (height * scale).round().max(1.0) as u32;
@@ -1358,9 +1483,9 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
     let lang_w = painter.text_width(&language, 12.0);
     let audio_w = 18.0f32;
     let net_w = 18.0f32;
-    let bat_icon = data.battery.icon();
-    let bat_w = if bat_icon.is_some() { 18.0 } else { 0.0 };
-    let bat_spacing = if bat_icon.is_some() { 8.0 } else { 0.0 };
+    let bat_present = data.battery.present;
+    let bat_w = if bat_present { BATTERY_WIDTH } else { 0.0 };
+    let bat_spacing = if bat_present { 8.0 } else { 0.0 };
     let qs_row_w = audio_w + 8.0 + net_w + bat_spacing + bat_w;
     let qs_w = qs_row_w + 14.0;
     let vis_w = if data.vis_visible {
@@ -1472,12 +1597,11 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
                 18.0,
                 net_color,
             );
-            if let Some(icon) = bat_icon.clone() {
-                painter.draw_material_icon(
-                    &icon,
-                    row_x + 18.0 + 8.0 + 18.0 + 8.0 + 9.0,
+            if bat_present {
+                painter.draw_battery_indicator(
+                    row_x + 18.0 + 8.0 + 18.0 + 8.0,
                     tile_cy,
-                    18.0,
+                    data.battery.percent,
                     audio_color,
                 );
             }
@@ -2085,6 +2209,54 @@ mod tests {
         assert!(pix.pixel(267, 10).unwrap().alpha() > 0);
         assert!(pix.pixel(339, 10).unwrap().alpha() > 0);
         assert_eq!(pix.pixel(340, 10).unwrap().alpha(), 0);
+    }
+
+    #[test]
+    fn battery_cuts_percentage_out_of_full_fill() {
+        let (fonts, mut icons) = painter_setup();
+        let pix = battery_pixmap(
+            &fonts,
+            &mut icons,
+            100,
+            Color::rgba(255, 255, 255, 255),
+            1.0,
+        );
+        let mut holes = 0;
+        let mut filled = 0;
+        for y in 3..15 {
+            for x in 3..37 {
+                let alpha = pix.pixel(x, y).unwrap().alpha();
+                if alpha < 128 {
+                    holes += 1;
+                } else if alpha > 200 {
+                    filled += 1;
+                }
+            }
+        }
+        assert!(holes > 0);
+        assert!(filled > 0);
+    }
+
+    #[test]
+    fn battery_draws_unfilled_percentage_in_foreground() {
+        let (fonts, mut icons) = painter_setup();
+        let pix = battery_pixmap(
+            &fonts,
+            &mut icons,
+            50,
+            Color::rgba(255, 255, 255, 255),
+            1.0,
+        );
+        let mut right_text = 0;
+        for y in 3..15 {
+            for x in 21..37 {
+                let pixel = pix.pixel(x, y).unwrap();
+                if pixel.alpha() > 0 && pixel.red() > 0 {
+                    right_text += 1;
+                }
+            }
+        }
+        assert!(right_text > 0);
     }
 
     #[test]
