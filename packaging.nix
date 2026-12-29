@@ -71,7 +71,7 @@ let
         --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [ pkgs.vulkan-loader pkgs.libglvnd ]}:/run/opengl-driver/lib" \
         --set QSG_NO_DEPTH_BUFFER 1 \
         --set QSG_NO_STENCIL_BUFFER 1 \
-        --prefix PATH : "${lib.makeBinPath [ pkgs.imagemagick pkgs.ffmpeg-headless pkgs.networkmanager pkgs.cliphist pkgs.coreutils pkgs.gnugrep pkgs.grim pkgs.xdg-utils pkgs.xclip pkgs.iproute2 pkgs.openrgb-with-all-plugins sharkshelld ]}:$out/bin" \
+        --prefix PATH : "${lib.makeBinPath [ pkgs.imagemagick pkgs.ffmpeg-headless pkgs.networkmanager pkgs.cliphist pkgs.wl-clipboard pkgs.wtype pkgs.libnotify pkgs.coreutils pkgs.gnugrep pkgs.grim pkgs.xdg-utils pkgs.xclip pkgs.iproute2 pkgs.openrgb-with-all-plugins sharkshelld ]}:$out/bin" \
         --prefix XDG_DATA_DIRS : "$out/share" \
         --prefix XDG_DATA_DIRS : "/run/opengl-driver/share" \
         --prefix QT_PLUGIN_PATH : "${pkgs.qt6.qtbase}/${pkgs.qt6.qtbase.qtPluginPrefix}" \
@@ -105,7 +105,7 @@ let
         --set MALLOC_ARENA_MAX 1 \
         --set MALLOC_TRIM_THRESHOLD_ 131072 \
         --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [ pkgs.vulkan-loader pkgs.libglvnd ]}:/run/opengl-driver/lib" \
-        --prefix PATH : "$out/libexec:$out/bin:${lib.makeBinPath [ pkgs.networkmanager pkgs.imagemagick pkgs.ffmpeg-headless pkgs.xclip pkgs.iproute2 pkgs.openrgb-with-all-plugins pkgs.gtk3 pkgs.fontconfig ]}"
+        --prefix PATH : "$out/libexec:$out/bin:${lib.makeBinPath [ pkgs.networkmanager pkgs.imagemagick pkgs.ffmpeg-headless pkgs.cliphist pkgs.wl-clipboard pkgs.xclip pkgs.iproute2 pkgs.openrgb-with-all-plugins pkgs.gtk3 pkgs.fontconfig ]}"
       rm -f "$out/bin/sharkshellctl"
       cp ${sharkshelld}/bin/sharkshellctl "$out/bin/sharkshellctl"
       for n in ${pkgs.lib.concatStringsSep " " ipcNames}; do

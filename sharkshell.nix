@@ -39,7 +39,18 @@ in {
 
     extraPackages = lib.mkOption {
       type = lib.types.listOf lib.types.package;
-      default = [ pkgs.upower pkgs.wtype pkgs.matugen pkgs.tlp ];
+      default = [
+        pkgs.upower
+        pkgs.wtype
+        pkgs.matugen
+        pkgs.tlp
+        pkgs.wl-clipboard
+        pkgs.cliphist
+        pkgs.satty
+        pkgs.xwayland-satellite
+        pkgs.libnotify
+        pkgs.snixembed
+      ];
       description = "Optional companion packages for sharkshell.";
     };
 
