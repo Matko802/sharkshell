@@ -64,8 +64,8 @@ use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use clock_menu::{draw_clock_menu, ClockHit, ClockHub, ClockLayout, ClockOutcome};
 use control_center::{
     apply_slider_drag_delta, drag_passed_threshold, draw_control_center, hit_has_ripple, hit_key,
-    map_action, scan_message, slider_target, ActionOutcome, CardAction, ControlCenter, ControlHit,
-    ControlLayout, ControlSlider, PasswordKey, SliderQueue,
+    map_action, scan_message, slider_target, wheel_slider_target, ActionOutcome, CardAction,
+    ControlCenter, ControlHit, ControlLayout, ControlSlider, PasswordKey, SliderQueue,
 };
 use draw::{
     draw_bar, draw_tray_menu, draw_visualizer_region, tray_menu_card_size, BarData, HitKind,
@@ -3179,7 +3179,7 @@ impl App {
                     let wavy = matches!(id, ControlSlider::Volume | ControlSlider::Mic);
                     let target = slider_target(&self.state, id);
                     let (shown, _) = self.control.slider_values(id, target, now, wavy);
-                    let next = (shown + notches * 0.04).clamp(0.0, 1.0);
+                    let next = wheel_slider_target(shown, -notches);
                     self.control.wheel_slider(id, next, now);
                     self.control_sliders.queue(id, next, now);
                     self.set_control_hover(Some(ControlHit::Slider(id)));

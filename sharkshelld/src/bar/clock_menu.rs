@@ -1554,6 +1554,15 @@ fn snap(v: f32, scale: f32) -> f32 {
     (v * s).round() / s
 }
 
+fn top_row(scale: f32) -> (f32, f32) {
+    let s = scale.max(0.01);
+    (snap(12.0, s), snap(34.0, s))
+}
+
+fn top_tab_background(x: f32, y: f32, height: f32) -> (f32, f32, f32, f32) {
+    (x + 2.0, y, 76.0, height)
+}
+
 fn fade(color: Color, factor: f32) -> Color {
     Color {
         a: (color.a as f32 * factor.clamp(0.0, 1.0)).round() as u8,
@@ -2047,9 +2056,7 @@ fn draw_top_tabs(
     layout: &mut ClockLayout,
 ) {
     let s = scale.max(0.01);
-    let row_y = snap(12.0, s);
-    let tab_y = row_y + 3.0;
-    let tab_h = 28.0;
+    let (row_y, row_h) = top_row(scale);
     for (idx, (label, _)) in TAB_LABELS.iter().enumerate() {
         let x = snap(12.0, s) + idx as f32 * 80.0;
         let active = state.tab == idx;
@@ -2068,15 +2075,9 @@ fn draw_top_tabs(
             DURATION_DEFAULT_EFFECTS,
             Ease::Curve(&CURVE_DEFAULT_EFFECTS),
         );
+        let (bg_x, bg_y, bg_w, bg_h) = top_tab_background(x, row_y, row_h);
         if bg.a > 0 {
-            painter.fill_rrect(
-                x + 2.0,
-                tab_y + 2.0,
-                76.0,
-                24.0,
-                theme.shape_full(),
-                bg,
-            );
+            painter.fill_rrect(bg_x, bg_y, bg_w, bg_h, theme.shape_full(), bg);
         }
         let fg = if active {
             theme.on_secondary_container
@@ -2090,17 +2091,17 @@ fn draw_top_tabs(
                 state,
                 &key,
                 x,
-                tab_y,
+                row_y,
                 80.0,
-                tab_h,
-                (x + 2.0, tab_y + 2.0, 76.0, 24.0, theme.shape_full()),
+                row_h,
+                (bg_x, bg_y, bg_w, bg_h, theme.shape_full()),
                 fg,
                 &hit,
                 now,
             );
         }
-        painter.draw_text_centered(label, x + 40.0, tab_y + 14.0, 12.0, fg);
-        layout.push_hit(x, tab_y, 80.0, tab_h, hit);
+        painter.draw_text_centered(label, x + 40.0, row_y + row_h / 2.0, 12.0, fg);
+        layout.push_hit(x, row_y, 80.0, row_h, hit);
     }
 }
 
@@ -2114,11 +2115,10 @@ fn draw_top_buttons(
     layout: &mut ClockLayout,
 ) {
     let s = scale.max(0.01);
-    let size = snap(34.0, s);
+    let (y, size) = top_row(scale);
     let spacing = snap(4.0, s);
     let total_w = size * 3.0 + spacing * 2.0;
     let x0 = snap(CARD_WIDTH - 12.0, s) - total_w;
-    let y = snap(12.0, s);
     let hits = [ClockHit::Dnd, ClockHit::StayAwake, ClockHit::Settings];
     for (idx, hit) in hits.iter().enumerate() {
         let x = x0 + idx as f32 * (size + spacing);
@@ -3859,6 +3859,18 @@ fn flip_toggle(daemon: &mut DaemonState, hit: &ClockHit) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn top_tabs_match_top_button_height() {
+        for scale in [1.0, 1.25, 1.5] {
+            let (y, height) = top_row(scale);
+            assert_eq!(y, snap(12.0, scale));
+            assert_eq!(height, snap(34.0, scale));
+
+            let (bg_x, bg_y, bg_w, bg_h) = top_tab_background(20.0, y, height);
+            assert_eq!((bg_x, bg_y, bg_w, bg_h), (22.0, y, 76.0, height));
+        }
+    }
 
     #[test]
     fn toggles_update_local_state_immediately() {

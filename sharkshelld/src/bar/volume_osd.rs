@@ -33,7 +33,7 @@ const HIDDEN_SCALE: f32 = 0.94;
 const SLIDER_X: f32 = 64.0;
 const SLIDER_WIDTH: f32 = 242.0;
 const SLIDER_HEIGHT: f32 = 36.0;
-const WHEEL_STEP: f32 = 0.04;
+const WHEEL_STEP: f32 = 0.05;
 const HOLD_RELEASE: f32 = 0.01;
 const WAVE_THRESHOLD: f32 = 0.005;
 
@@ -1311,9 +1311,9 @@ mod tests {
         assert!(!no_click.toggle_mute);
         assert!(!osd.pointer_release(90.0, 28.0, &audio(50, false), start).toggle_mute);
         let out = osd.wheel(true, &audio(50, false), start);
-        assert_eq!(out.set_volume, Some(54));
+        assert_eq!(out.set_volume, Some(55));
         let out = osd.wheel(true, &audio(50, false), start);
-        assert_eq!(out.set_volume, Some(58));
+        assert_eq!(out.set_volume, Some(60));
         let mut wave = shown_osd(t0);
         let change = start + Duration::from_millis(100);
         wave.on_audio(change, &audio(50, false), &audio(60, false), false, false, 0);

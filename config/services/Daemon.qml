@@ -264,24 +264,12 @@ Singleton {
 
   function setIdleEnabled(v) {
     root.idleEnabled = !!v
-    root.send({
-      op: "idle.sync",
-      enabled: root.idleEnabled,
-      stay_awake: root.idleStayAwake,
-      fullscreen_active: root.idleFullscreenActive,
-      locked: root.locked
-    })
+    root.send({ op: "idle.setEnabled", value: root.idleEnabled })
   }
 
   function setIdleFullscreenActive(v) {
     root.idleFullscreenActive = !!v
-    root.send({
-      op: "idle.sync",
-      enabled: root.idleEnabled,
-      stay_awake: root.idleStayAwake,
-      fullscreen_active: root.idleFullscreenActive,
-      locked: root.locked
-    })
+    root.send({ op: "idle.setFullscreen", value: root.idleFullscreenActive })
   }
 
   function setIdleLockTimeout(v) {

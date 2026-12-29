@@ -162,17 +162,20 @@ struct IdleState {
 
 impl IdleState {
     fn load() -> Self {
-        let doc = settings::load();
-        let lock_timeout = settings::get_i64(&doc, "power", "lockTimeout")
+        Self::from_document(&settings::load())
+    }
+
+    fn from_document(doc: &Value) -> Self {
+        let lock_timeout = settings::get_i64(doc, "power", "lockTimeout")
             .map(|v| clamp(v, 0, 1800))
             .unwrap_or(LOCK_DEF);
-        let screen_off_delay = settings::get_i64(&doc, "power", "screenOffDelay")
+        let screen_off_delay = settings::get_i64(doc, "power", "screenOffDelay")
             .map(|v| clamp(v, 0, 1800))
             .unwrap_or(SCREEN_OFF_DEF);
-        let locked_screen_off_delay = settings::get_i64(&doc, "power", "lockedScreenOffDelay")
+        let locked_screen_off_delay = settings::get_i64(doc, "power", "lockedScreenOffDelay")
             .map(|v| clamp(v, -1, 3600))
             .unwrap_or(LOCKED_SCREEN_OFF_DEF);
-        let suspend_timeout = settings::get_i64(&doc, "power", "suspendTimeout")
+        let suspend_timeout = settings::get_i64(doc, "power", "suspendTimeout")
             .map(|v| clamp(v, 0, 3600))
             .unwrap_or(SUSPEND_DEF);
         Self {
@@ -401,6 +404,54 @@ impl IdleState {
         self.publish(ctx);
     }
 
+    fn apply_sync_fields(&mut self, message: &Value) {
+        if let Some(value) = message.get("enabled").and_then(Value::as_bool) {
+            if value != self.enabled {
+                self.enabled = value;
+                if !value {
+                    self.restart_timers();
+                    self.set_screen(false);
+                    self.undim();
+                }
+            }
+        }
+        if let Some(value) = message
+            .get("fullscreen_active")
+            .or_else(|| message.get("fullscreenActive"))
+            .and_then(Value::as_bool)
+        {
+            self.fullscreen = value;
+        }
+        if let Some(value) = message.get("locked").and_then(Value::as_bool) {
+            if value != self.locked {
+                self.locked = value;
+                self.off_seconds = 0;
+                self.screen_off_stage_armed = true;
+                if value {
+                    self.undim();
+                } else {
+                    self.idle_seconds = 0;
+                    self.suspend_seconds = 0;
+                    self.lock_stage_armed = true;
+                    self.set_screen(false);
+                    self.undim();
+                }
+            }
+        }
+        if let Some(value) = message
+            .get("idle")
+            .or_else(|| message.get("is_idle"))
+            .and_then(Value::as_bool)
+        {
+            self.native_idle = value;
+            if !value {
+                self.idle_seconds = 0;
+                self.suspend_seconds = 0;
+                self.off_seconds = 0;
+            }
+        }
+    }
+
     fn tick(&mut self, ctx: &Ctx) {
         if !self.enabled {
             self.idle_seconds = 0;
@@ -626,58 +677,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>, tx: mpsc::Sender<Value>) {
                                 state.publish(&ctx);
                             }
                             "idle.sync" | "idle.set" => {
-                                if let Some(value) = message.get("enabled").and_then(Value::as_bool) {
-                                    if value != state.enabled {
-                                        state.enabled = value;
-                                        if !value {
-                                            state.restart_timers();
-                                            state.set_screen(false);
-                                            state.undim();
-                                        }
-                                    }
-                                }
-                                if let Some(value) = message
-                                    .get("stay_awake")
-                                    .or_else(|| message.get("stayAwake"))
-                                    .and_then(Value::as_bool)
-                                {
-                                    state.stay_awake = value;
-                                }
-                                if let Some(value) = message
-                                    .get("fullscreen_active")
-                                    .or_else(|| message.get("fullscreenActive"))
-                                    .and_then(Value::as_bool)
-                                {
-                                    state.fullscreen = value;
-                                }
-                                if let Some(value) = message.get("locked").and_then(Value::as_bool) {
-                                    if value != state.locked {
-                                        state.locked = value;
-                                        state.off_seconds = 0;
-                                        state.screen_off_stage_armed = true;
-                                        if value {
-                                            state.undim();
-                                        } else {
-                                            state.idle_seconds = 0;
-                                            state.suspend_seconds = 0;
-                                            state.lock_stage_armed = true;
-                                            state.set_screen(false);
-                                            state.undim();
-                                        }
-                                    }
-                                }
-                                if let Some(value) = message
-                                    .get("idle")
-                                    .or_else(|| message.get("is_idle"))
-                                    .and_then(Value::as_bool)
-                                {
-                                    state.native_idle = value;
-                                    if !value {
-                                        state.idle_seconds = 0;
-                                        state.suspend_seconds = 0;
-                                        state.off_seconds = 0;
-                                    }
-                                }
+                                state.apply_sync_fields(&message);
                                 state.check_inhibitors(&ctx);
                             }
                             "idle.setLockTimeout" | "idle.setLock" => {
@@ -871,5 +871,42 @@ fn idle_monitor_once(tx: &mpsc::Sender<Value>) -> Result<(), String> {
         event_queue
             .blocking_dispatch(&mut state)
             .map_err(|err| err.to_string())?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn stay_awake_starts_off_and_is_not_loaded_from_settings() {
+        let empty = IdleState::from_document(&json!({}));
+        assert!(!empty.stay_awake);
+
+        let with_key = IdleState::from_document(&json!({
+            "power": { "stayAwake": true }
+        }));
+        assert!(!with_key.stay_awake);
+    }
+
+    #[test]
+    fn sync_messages_cannot_change_stay_awake() {
+        let mut state = IdleState::from_document(&json!({}));
+        state.apply_sync_fields(&json!({
+            "stay_awake": true,
+            "fullscreen_active": true,
+            "enabled": false
+        }));
+        assert!(!state.stay_awake);
+        assert!(state.fullscreen);
+        assert!(!state.enabled);
+
+        state.stay_awake = true;
+        state.apply_sync_fields(&json!({
+            "stay_awake": false,
+            "stayAwake": false
+        }));
+        assert!(state.stay_awake);
     }
 }

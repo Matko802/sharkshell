@@ -300,10 +300,14 @@ impl<'a> Painter<'a> {
             return;
         }
         let s = self.scale;
-        let x = (x * s + self.offset_x).round();
-        let y = (y * s + self.offset_y).round();
-        let w = (w * s).round().max(1.0);
-        let h = (h * s).round().max(1.0);
+        let x0 = (x * s + self.offset_x).round();
+        let y0 = (y * s + self.offset_y).round();
+        let x1 = ((x + w) * s + self.offset_x).round();
+        let y1 = ((y + h) * s + self.offset_y).round();
+        let x = x0;
+        let y = y0;
+        let w = (x1 - x0).max(1.0);
+        let h = (y1 - y0).max(1.0);
         let r = (radius * s).round().max(0.0).min(w / 2.0).min(h / 2.0);
         if r <= 0.01 {
             self.fill_rect_px(x, y, w, h, color);
@@ -738,6 +742,7 @@ impl<'a> Painter<'a> {
         size: f32,
         color: Color,
         outlined: bool,
+        fixed_left: Option<f32>,
     ) -> bool {
         let font = if outlined {
             self.material_outlined_font()
@@ -763,8 +768,10 @@ impl<'a> Painter<'a> {
         let (ascent, descent) = Self::line_metrics(font, px);
         let baseline =
             (cy * self.scale + self.offset_y + (ascent + descent) / 2.0).round();
-        let left =
-            (cx * self.scale + self.offset_x - metrics.width as f32 / 2.0).round();
+        let left = match fixed_left {
+            Some(left) => (left * self.scale + self.offset_x).round(),
+            None => (cx * self.scale + self.offset_x - metrics.width as f32 / 2.0).round(),
+        };
         let top = (baseline - (metrics.ymin as f32 + metrics.height as f32)).round();
         self.blend_glyph(
             metrics,
@@ -786,6 +793,14 @@ impl<'a> Painter<'a> {
         }
         if let Some(cp) = material_codepoint(name) {
             if let Some(ch) = char::from_u32(cp) {
+                let fixed_left = matches!(
+                    name,
+                    "audio-volume-low"
+                        | "audio-volume-medium"
+                        | "audio-volume-high"
+                        | "audio-volume-muted"
+                )
+                .then(|| cx - size * 0.3);
                 if self.draw_glyph_centered(
                     ch,
                     cx,
@@ -793,6 +808,7 @@ impl<'a> Painter<'a> {
                     size,
                     color,
                     material_icon_outlined(name),
+                    fixed_left,
                 ) {
                     return;
                 }
@@ -940,10 +956,14 @@ impl<'a> Painter<'a> {
             return;
         }
         let s = self.scale;
-        let x = (x * s + self.offset_x).round();
-        let y = (y * s + self.offset_y).round();
-        let w = (w * s).round().max(1.0);
-        let h = (h * s).round().max(1.0);
+        let x0 = (x * s + self.offset_x).round();
+        let y0 = (y * s + self.offset_y).round();
+        let x1 = ((x + w) * s + self.offset_x).round();
+        let y1 = ((y + h) * s + self.offset_y).round();
+        let x = x0;
+        let y = y0;
+        let w = (x1 - x0).max(1.0);
+        let h = (y1 - y0).max(1.0);
         let width = (width * s).round().max(1.0);
         if width >= w || width >= h {
             return;
@@ -2015,6 +2035,56 @@ mod tests {
         let pix = p.into_pixmap();
         assert!(pix.pixel(10, 10).unwrap().alpha() > 0);
         assert_eq!(pix.pixel(0, 0).unwrap().alpha(), 0);
+    }
+
+    #[test]
+    fn volume_icons_keep_the_speaker_anchored() {
+        let (fonts, mut icons) = painter_setup();
+        let mut lefts = Vec::new();
+        for name in [
+            "audio-volume-low",
+            "audio-volume-medium",
+            "audio-volume-high",
+            "audio-volume-muted",
+        ] {
+            let mut pix = Pixmap::new(40, 40).unwrap();
+            pix.fill(tiny_skia::Color::TRANSPARENT);
+            let mut p = Painter::new_on_existing(pix, 1.0, &fonts, &mut icons);
+            p.draw_material_icon(name, 20.0, 20.0, 20.0, Color::rgba(255, 255, 255, 255));
+            let pix = p.into_pixmap();
+            let mut min_x = 40u32;
+            for y in 0..40u32 {
+                for x in 0..40u32 {
+                    if pix.pixel(x, y).unwrap().alpha() > 0 {
+                        min_x = min_x.min(x);
+                    }
+                }
+            }
+            assert!(min_x < 40);
+            lefts.push(min_x);
+        }
+        assert!(lefts.iter().all(|left| *left == lefts[0]), "{lefts:?}");
+    }
+
+    #[test]
+    fn fill_rrect_snaps_the_right_edge() {
+        let mut pix = Pixmap::new(356, 20).unwrap();
+        pix.fill(tiny_skia::Color::TRANSPARENT);
+        let (fonts, mut icons) = painter_setup();
+        let mut p = Painter::new_on_existing(pix, 1.0, &fonts, &mut icons);
+        p.fill_rrect(
+            266.5,
+            0.0,
+            73.5,
+            20.0,
+            0.0,
+            Color::rgba(255, 255, 255, 255),
+        );
+        let pix = p.into_pixmap();
+        assert_eq!(pix.pixel(266, 10).unwrap().alpha(), 0);
+        assert!(pix.pixel(267, 10).unwrap().alpha() > 0);
+        assert!(pix.pixel(339, 10).unwrap().alpha() > 0);
+        assert_eq!(pix.pixel(340, 10).unwrap().alpha(), 0);
     }
 
     #[test]

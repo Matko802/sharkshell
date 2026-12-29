@@ -1034,6 +1034,10 @@ fn slider_message_opt(id: ControlSlider, value: f32, seq: Option<i64>) -> Value 
     }
 }
 
+pub fn wheel_slider_target(shown: f32, notches: f32) -> f32 {
+    (shown + notches * 0.05).clamp(0.0, 1.0)
+}
+
 pub fn slider_target(daemon: &DaemonState, id: ControlSlider) -> f32 {
     let value = match id {
         ControlSlider::Volume => daemon.audio.vol as f32 / 100.0,
@@ -7477,6 +7481,16 @@ mod tests {
         center.update_connecting("", now + Duration::from_millis(260));
         assert!(!center.connecting_redraw_needed(&state, now + Duration::from_millis(260)));
         assert_eq!(center.connecting_next_step_delay(now + Duration::from_millis(260)), None);
+    }
+
+    #[test]
+    fn wheel_slider_target_steps_in_five_percent_increments() {
+        approx(wheel_slider_target(0.5, 1.0), 0.55);
+        approx(wheel_slider_target(0.5, -1.0), 0.45);
+        approx(wheel_slider_target(0.5, 2.0), 0.6);
+        approx(wheel_slider_target(0.0, -1.0), 0.0);
+        approx(wheel_slider_target(1.0, 1.0), 1.0);
+        approx(wheel_slider_target(0.98, 1.0), 1.0);
     }
 
     #[test]
