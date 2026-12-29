@@ -41,6 +41,7 @@ let
     "emojipicker"
     "launcher"
     "settingsmenu"
+    "quicksettings"
     "clipboard"
     "clockmenu"
     "colorpicker"

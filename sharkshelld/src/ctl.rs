@@ -11,6 +11,7 @@ fn spec(name: &str) -> Option<(&'static str, &'static str)> {
         "emojipicker" => Some(("emoji", "toggle")),
         "launcher" => Some(("launcher", "toggle")),
         "settingsmenu" => Some(("settings", "toggle")),
+        "quicksettings" => Some(("control", "toggle")),
         "clipboard" => Some(("clipboard", "toggle")),
         "clockmenu" => Some(("clock", "toggle")),
         "colorpicker" => Some(("colorpicker", "toggle")),

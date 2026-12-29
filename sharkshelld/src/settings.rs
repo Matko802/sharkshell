@@ -242,8 +242,104 @@ fn load_for_write() -> Option<Value> {
     Some(with_defaults(raw))
 }
 
+fn scalar(value: &Value) -> bool {
+    !matches!(value, Value::Object(_) | Value::Array(_))
+}
+
+fn ordered_keys<'a>(map: &'a Map<String, Value>, path: &[&str]) -> Vec<&'a str> {
+    let mut keys: Vec<&'a str> = map.keys().map(String::as_str).collect();
+    if path == ["quickSettings", "tiles"] {
+        keys.sort_by(|left, right| {
+            let rank = |key: &str| match key {
+                "id" => 0,
+                "span" => 1,
+                "slot" => 2,
+                _ => 3,
+            };
+            rank(left).cmp(&rank(right)).then_with(|| left.cmp(right))
+        });
+    } else {
+        keys.sort();
+    }
+    keys
+}
+
+fn indent(out: &mut String, depth: usize) {
+    for _ in 0..depth {
+        out.push_str("  ");
+    }
+}
+
+fn write_value(out: &mut String, value: &Value, depth: usize, path: &[&str]) -> Option<()> {
+    match value {
+        Value::Object(map) => {
+            if map.is_empty() {
+                out.push_str("{}");
+                return Some(());
+            }
+            let keys = ordered_keys(map, path);
+            if depth >= 2 && map.values().all(scalar) {
+                out.push_str("{ ");
+                for (index, key) in keys.iter().enumerate() {
+                    if index > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(&serde_json::to_string(key).ok()?);
+                    out.push_str(": ");
+                    out.push_str(&serde_json::to_string(&map[*key]).ok()?);
+                }
+                out.push_str(" }");
+                return Some(());
+            }
+            out.push_str("{\n");
+            for (index, key) in keys.iter().enumerate() {
+                indent(out, depth + 1);
+                out.push_str(&serde_json::to_string(key).ok()?);
+                out.push_str(": ");
+                let mut child_path = path.to_vec();
+                child_path.push(key);
+                write_value(out, &map[*key], depth + 1, &child_path)?;
+                if index + 1 < keys.len() {
+                    out.push(',');
+                }
+                out.push('\n');
+            }
+            indent(out, depth);
+            out.push('}');
+        }
+        Value::Array(items) => {
+            if items.is_empty() {
+                out.push_str("[]");
+                return Some(());
+            }
+            let mut ordered: Vec<&Value> = items.iter().collect();
+            if path == ["quickSettings", "tiles"] {
+                ordered.sort_by_key(|item| {
+                    item.get("slot")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(i64::MAX)
+                });
+            }
+            out.push_str("[\n");
+            for (index, item) in ordered.iter().enumerate() {
+                indent(out, depth + 1);
+                write_value(out, item, depth + 1, path)?;
+                if index + 1 < ordered.len() {
+                    out.push(',');
+                }
+                out.push('\n');
+            }
+            indent(out, depth);
+            out.push(']');
+        }
+        _ => out.push_str(&serde_json::to_string(value).ok()?),
+    }
+    Some(())
+}
+
 fn serialize(doc: &Value) -> Option<String> {
-    let mut text = serde_json::to_string_pretty(doc).ok()?;
+    let mut text = String::new();
+    write_value(&mut text, doc, 0, &[])?;
     text.push('\n');
     Some(text)
 }
@@ -787,4 +883,53 @@ pub fn migrate_legacy() -> bool {
         let _ = fs::remove_file(legacy);
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serialize_orders_and_compacts_settings() {
+        let doc = json!({
+            "visualizer": { "width": 140, "bars": 32 },
+            "quickSettings": {
+                "tiles": [
+                    { "slot": 4, "span": 2, "id": "dnd" },
+                    { "slot": 0, "span": 2, "id": "wifi" }
+                ]
+            },
+            "appearance": {
+                "wallpaperPosition": { "y": 0.5, "x": 0.5 },
+                "darkMode": true
+            },
+            "desktop": {
+                "iconPositions": { "/b": { "row": 1, "col": 2 } }
+            }
+        });
+        let expected = concat!(
+            "{\n",
+            "  \"appearance\": {\n",
+            "    \"darkMode\": true,\n",
+            "    \"wallpaperPosition\": { \"x\": 0.5, \"y\": 0.5 }\n",
+            "  },\n",
+            "  \"desktop\": {\n",
+            "    \"iconPositions\": {\n",
+            "      \"/b\": { \"col\": 2, \"row\": 1 }\n",
+            "    }\n",
+            "  },\n",
+            "  \"quickSettings\": {\n",
+            "    \"tiles\": [\n",
+            "      { \"id\": \"wifi\", \"span\": 2, \"slot\": 0 },\n",
+            "      { \"id\": \"dnd\", \"span\": 2, \"slot\": 4 }\n",
+            "    ]\n",
+            "  },\n",
+            "  \"visualizer\": {\n",
+            "    \"bars\": 32,\n",
+            "    \"width\": 140\n",
+            "  }\n",
+            "}\n"
+        );
+        assert_eq!(serialize(&doc).as_deref(), Some(expected));
+    }
 }
