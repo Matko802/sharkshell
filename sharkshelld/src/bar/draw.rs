@@ -1232,15 +1232,15 @@ impl<'a> Painter<'a> {
     }
 }
 
-const BATTERY_WIDTH: f32 = 44.0;
-const BATTERY_HEIGHT: f32 = 18.0;
-const BATTERY_BODY_WIDTH: f32 = 40.0;
-const BATTERY_BODY_HEIGHT: f32 = 16.0;
+const BATTERY_WIDTH: f32 = 26.0;
+const BATTERY_HEIGHT: f32 = 13.0;
+const BATTERY_BODY_WIDTH: f32 = 23.0;
+const BATTERY_BODY_HEIGHT: f32 = 11.0;
 const BATTERY_BODY_Y: f32 = 1.0;
-const BATTERY_NUB_WIDTH: f32 = 3.0;
-const BATTERY_NUB_HEIGHT: f32 = 8.0;
-const BATTERY_BORDER: f32 = 2.0;
-const BATTERY_FONT_PX: f32 = 10.0;
+const BATTERY_NUB_WIDTH: f32 = 2.0;
+const BATTERY_NUB_HEIGHT: f32 = 6.0;
+const BATTERY_BORDER: f32 = 1.5;
+const BATTERY_FONT_PX: f32 = 8.0;
 
 fn battery_pixmap(
     fonts: &Fonts,
@@ -2223,8 +2223,8 @@ mod tests {
         );
         let mut holes = 0;
         let mut filled = 0;
-        for y in 3..15 {
-            for x in 3..37 {
+        for y in 4..10 {
+            for x in 3..20 {
                 let alpha = pix.pixel(x, y).unwrap().alpha();
                 if alpha < 128 {
                     holes += 1;
@@ -2248,8 +2248,8 @@ mod tests {
             1.0,
         );
         let mut right_text = 0;
-        for y in 3..15 {
-            for x in 21..37 {
+        for y in 4..10 {
+            for x in 12..20 {
                 let pixel = pix.pixel(x, y).unwrap();
                 if pixel.alpha() > 0 && pixel.red() > 0 {
                     right_text += 1;
