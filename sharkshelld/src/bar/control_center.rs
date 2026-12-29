@@ -2,8 +2,11 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use tiny_skia::Pixmap;
 
-use crate::bar::model::{wifi_icon, Color, DaemonState, WifiNetwork};
+use crate::bar::draw::Painter;
+use crate::bar::icons::{Fonts, IconCache};
+use crate::bar::model::{wifi_icon, Color, DaemonState, Theme, WifiNetwork};
 
 pub const CARD_WIDTH: f32 = 356.0;
 pub const TILE_COLUMNS: usize = 4;
@@ -3046,6 +3049,536 @@ impl ControlLayout {
     }
 }
 
+fn draw_hit_state(
+    painter: &mut Painter<'_>,
+    state: &mut ControlCenter,
+    hit: &ControlHit,
+    rect: Rect,
+    radius: f32,
+    fg: Color,
+    now: Instant,
+) {
+    let key = hit_key(hit);
+    let hovered = state.hover.as_ref() == Some(hit);
+    let pressed = state.pressed.as_ref() == Some(hit);
+    let target = if pressed {
+        blend(fg, 0.12)
+    } else if hovered {
+        blend(fg, 0.08)
+    } else {
+        Color::TRANSPARENT
+    };
+    let state_bg = state.color_anim(
+        &format!("{key}:state"),
+        target,
+        now,
+        DURATION_DEFAULT_EFFECTS,
+        Ease::Curve(&CURVE_DEFAULT_EFFECTS),
+    );
+    if state_bg.a > 0 {
+        painter.fill_rrect(rect.x, rect.y, rect.w, rect.h, radius, state_bg);
+    }
+    if let Some((press_x, press_y, circle_radius, alpha)) =
+        state.ripple(&key, rect.w, rect.h, now, pressed)
+    {
+        painter.fill_circle_clipped(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            radius,
+            rect.x + press_x,
+            rect.y + press_y,
+            circle_radius,
+            blend(fg, alpha),
+        );
+    }
+}
+
+fn draw_round_control(
+    painter: &mut Painter<'_>,
+    state: &mut ControlCenter,
+    hit: &ControlHit,
+    rect: Rect,
+    radius: f32,
+    base_bg: Color,
+    fg: Color,
+    icon: &str,
+    icon_size: f32,
+    rotation: f32,
+    now: Instant,
+) {
+    let key = hit_key(hit);
+    let bg = state.color_anim(
+        &key,
+        base_bg,
+        now,
+        DURATION_FAST_EFFECTS,
+        Ease::Curve(&CURVE_FAST_EFFECTS),
+    );
+    if bg.a > 0 {
+        painter.fill_rrect(rect.x, rect.y, rect.w, rect.h, radius, bg);
+    }
+    draw_hit_state(painter, state, hit, rect, radius, fg, now);
+    let cx = rect.x + rect.w / 2.0;
+    let cy = rect.y + rect.h / 2.0;
+    if rotation.abs() < 0.01 {
+        painter.draw_material_icon(icon, cx, cy, icon_size, fg);
+    } else {
+        painter.draw_material_icon_rotated(icon, cx, cy, icon_size, fg, rotation);
+    }
+}
+
+fn draw_control_header(
+    painter: &mut Painter<'_>,
+    state: &mut ControlCenter,
+    theme: &Theme,
+    layout: &ControlLayout,
+    now: Instant,
+) {
+    let origin_x = layout.margin;
+    let origin_y = layout.content_y;
+    let radius = theme.shape_full();
+    let settings_rect = Rect::new(origin_x, origin_y, 30.0, 30.0);
+    let edit_rect = Rect::new(origin_x + 34.0, origin_y, 30.0, 30.0);
+    let power_rect = Rect::new(
+        origin_x + (layout.content_width - 30.0).max(0.0),
+        origin_y,
+        30.0,
+        30.0,
+    );
+    draw_round_control(
+        painter,
+        state,
+        &ControlHit::Header(HeaderButton::Settings),
+        settings_rect,
+        radius,
+        Color::TRANSPARENT,
+        theme.on_surface,
+        "settings",
+        19.0,
+        0.0,
+        now,
+    );
+    let editing = state.editing;
+    let edit_bg = if editing {
+        theme.primary
+    } else {
+        Color::TRANSPARENT
+    };
+    let edit_fg = if editing {
+        theme.on_primary
+    } else {
+        theme.on_surface
+    };
+    let edit_icon = if editing { "check" } else { "edit" };
+    draw_round_control(
+        painter,
+        state,
+        &ControlHit::Header(HeaderButton::Edit),
+        edit_rect,
+        radius,
+        edit_bg,
+        edit_fg,
+        edit_icon,
+        18.0,
+        0.0,
+        now,
+    );
+    draw_round_control(
+        painter,
+        state,
+        &ControlHit::Header(HeaderButton::Power),
+        power_rect,
+        radius,
+        Color::TRANSPARENT,
+        theme.on_surface,
+        "shutdown",
+        19.0,
+        0.0,
+        now,
+    );
+}
+
+fn draw_slider(
+    painter: &mut Painter<'_>,
+    state: &mut ControlCenter,
+    theme: &Theme,
+    scale: f32,
+    id: ControlSlider,
+    rect: Rect,
+    target: f32,
+    wavy: bool,
+    now: Instant,
+) -> f32 {
+    let (shown, visual) = state.slider_values(id, target, now, wavy);
+    let (wave_amount, wave_phase) = if wavy {
+        state.slider_wave(&slider_key(id), now)
+    } else {
+        (0.0, 0.0)
+    };
+    let s = scale.max(0.01);
+    let height = rect.h.max(1.0);
+    let track_h = even(height / 6.0, s);
+    let handle_w = even(height / 9.0, s);
+    let handle_h = even(height / 2.0, s);
+    let gap = snap(height / 6.0, s);
+    let left = snap(rect.x, s);
+    let right = snap(rect.x + rect.w, s);
+    let width = (right - left).max(0.0);
+    let cy = snap(rect.y + height / 2.0, s);
+    let clamped = if visual.is_finite() {
+        visual.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let center_x = snap(left + clamped * width, s);
+    let handle_x = snap(center_x - handle_w / 2.0, s);
+    let fill = (handle_x - gap - left).max(0.0);
+    let remaining_x = handle_x + handle_w + gap;
+    let remaining_w = (right - remaining_x).max(0.0);
+    let remaining_opacity = ((right - remaining_x).clamp(0.0, 16.0) / 16.0).clamp(0.0, 1.0);
+    if remaining_w > 0.0 && remaining_opacity > 0.0 {
+        let remaining = Color {
+            a: (theme.secondary_container.a as f32 * remaining_opacity)
+                .round()
+                .clamp(0.0, 255.0) as u8,
+            ..theme.secondary_container
+        };
+        painter.fill_rrect(
+            remaining_x,
+            cy - track_h / 2.0,
+            remaining_w,
+            track_h,
+            theme.shape_full(),
+            remaining,
+        );
+    }
+    if fill > 0.0 {
+        if wave_amount >= 0.01 {
+            let pad = track_h / 2.0;
+            let end = fill - pad;
+            let span = width.max(1.0);
+            let amplitude = wave_amount * 2.2;
+            let mut points: Vec<(f32, f32)> = Vec::new();
+            if end <= pad {
+                points.push((left + pad, cy));
+            } else {
+                let step = ((end - pad) / 40.0).clamp(2.0, 4.0);
+                let mut px = pad;
+                while px < end {
+                    let angle = 5.0 * std::f32::consts::TAU * px / span
+                        + wave_phase * std::f32::consts::TAU;
+                    points.push((left + px, cy + amplitude * angle.sin()));
+                    px += step;
+                }
+                let angle = 5.0 * std::f32::consts::TAU * end / span
+                    + wave_phase * std::f32::consts::TAU;
+                points.push((left + end, cy + amplitude * angle.sin()));
+            }
+            if points.len() >= 2 {
+                painter.stroke_polyline(&points, track_h, theme.primary);
+            } else if points.len() == 1 {
+                painter.fill_rrect(
+                    left,
+                    cy - track_h / 2.0,
+                    fill,
+                    track_h,
+                    theme.shape_full(),
+                    theme.primary,
+                );
+            }
+        } else {
+            painter.fill_rrect(
+                left,
+                cy - track_h / 2.0,
+                fill,
+                track_h,
+                theme.shape_full(),
+                theme.primary,
+            );
+        }
+    }
+    painter.fill_rrect(
+        handle_x,
+        cy - handle_h / 2.0,
+        handle_w,
+        handle_h,
+        theme.shape_full(),
+        theme.primary,
+    );
+    shown
+}
+
+fn draw_percentage(
+    painter: &mut Painter<'_>,
+    right: f32,
+    mid_y: f32,
+    value: f32,
+    color: Color,
+) {
+    let percent = (value.clamp(0.0, 1.0) * 100.0).round().max(0.0) as i32;
+    let text = format!("{percent}%");
+    let width = painter.text_width(&text, 14.0);
+    painter.draw_text_left(&text, right - width, mid_y, 14.0, color);
+}
+
+fn draw_audio_rows(
+    painter: &mut Painter<'_>,
+    daemon: &DaemonState,
+    state: &mut ControlCenter,
+    theme: &Theme,
+    layout: &ControlLayout,
+    scale: f32,
+    now: Instant,
+) {
+    let origin_x = layout.margin;
+    let origin_y = layout.content_y;
+    let radius = theme.shape_full();
+    let has_streams = !daemon.audio.streams.is_empty();
+
+    let volume_y = origin_y + layout.volume_y;
+    let volume_muted = daemon.audio.muted || daemon.audio.vol <= 0;
+    let volume_bg = if volume_muted {
+        theme.error_container
+    } else {
+        theme.secondary_container
+    };
+    let volume_fg = if volume_muted {
+        theme.on_error_container
+    } else {
+        theme.on_secondary_container
+    };
+    let volume_icon = stream_icon(daemon.audio.vol as f64 / 100.0, daemon.audio.muted);
+    let volume_button = Rect::new(origin_x, volume_y, 36.0, 36.0);
+    draw_round_control(
+        painter,
+        state,
+        &ControlHit::VolumeMute,
+        volume_button,
+        radius,
+        volume_bg,
+        volume_fg,
+        volume_icon,
+        20.0,
+        0.0,
+        now,
+    );
+    let volume_slider = layout
+        .slider_rect(ControlSlider::Volume)
+        .unwrap_or_else(|| Rect::new(origin_x + 46.0, volume_y, 0.0, 36.0));
+    let volume_shown = draw_slider(
+        painter,
+        state,
+        theme,
+        scale,
+        ControlSlider::Volume,
+        volume_slider,
+        slider_target(daemon, ControlSlider::Volume),
+        true,
+        now,
+    );
+    draw_percentage(
+        painter,
+        volume_slider.x + volume_slider.w + 50.0,
+        volume_y + 18.0,
+        volume_shown,
+        if volume_muted {
+            theme.on_surface_variant
+        } else {
+            theme.primary
+        },
+    );
+    if has_streams {
+        let expand_rect = Rect::new(
+            origin_x + (layout.content_width - 30.0).max(0.0),
+            volume_y + 3.0,
+            30.0,
+            30.0,
+        );
+        let target_rotation = if state.volume_expanded { 180.0 } else { 0.0 };
+        let rotation = state.scalar_anim(
+            "volume:expand:rotation",
+            target_rotation,
+            now,
+            DURATION_FAST_EFFECTS,
+            Ease::Curve(&CURVE_FAST_EFFECTS),
+        );
+        draw_round_control(
+            painter,
+            state,
+            &ControlHit::VolumeExpand,
+            expand_rect,
+            radius,
+            Color::TRANSPARENT,
+            theme.on_surface,
+            "expand_more",
+            20.0,
+            rotation,
+            now,
+        );
+    }
+
+    let mic_y = origin_y + layout.mic_y;
+    let mic_muted = daemon.audio.mic_muted;
+    let mic_bg = if mic_muted {
+        theme.error_container
+    } else {
+        theme.secondary_container
+    };
+    let mic_fg = if mic_muted {
+        theme.on_error_container
+    } else {
+        theme.on_secondary_container
+    };
+    let mic_button = Rect::new(origin_x, mic_y, 36.0, 36.0);
+    draw_round_control(
+        painter,
+        state,
+        &ControlHit::MicMute,
+        mic_button,
+        radius,
+        mic_bg,
+        mic_fg,
+        audio_mic_icon(daemon),
+        20.0,
+        0.0,
+        now,
+    );
+    let mic_slider = layout
+        .slider_rect(ControlSlider::Mic)
+        .unwrap_or_else(|| Rect::new(origin_x + 46.0, mic_y, 0.0, 36.0));
+    let mic_shown = draw_slider(
+        painter,
+        state,
+        theme,
+        scale,
+        ControlSlider::Mic,
+        mic_slider,
+        slider_target(daemon, ControlSlider::Mic),
+        true,
+        now,
+    );
+    draw_percentage(
+        painter,
+        mic_slider.x + mic_slider.w + 50.0,
+        mic_y + 18.0,
+        mic_shown,
+        if mic_muted {
+            theme.on_surface_variant
+        } else {
+            theme.primary
+        },
+    );
+
+    if let Some(brightness_y) = layout.brightness_y {
+        let brightness_row_y = origin_y + brightness_y;
+        let brightness_button = Rect::new(origin_x, brightness_row_y, 36.0, 36.0);
+        painter.fill_rrect(
+            brightness_button.x,
+            brightness_button.y,
+            brightness_button.w,
+            brightness_button.h,
+            radius,
+            theme.secondary_container,
+        );
+        painter.draw_material_icon(
+            brightness_icon(daemon.brightness),
+            brightness_button.x + brightness_button.w / 2.0,
+            brightness_button.y + brightness_button.h / 2.0,
+            20.0,
+            theme.on_secondary_container,
+        );
+        let brightness_slider = layout
+            .slider_rect(ControlSlider::Brightness)
+            .unwrap_or_else(|| Rect::new(origin_x + 46.0, brightness_row_y, 0.0, 36.0));
+        let brightness_shown = draw_slider(
+            painter,
+            state,
+            theme,
+            scale,
+            ControlSlider::Brightness,
+            brightness_slider,
+            slider_target(daemon, ControlSlider::Brightness),
+            false,
+            now,
+        );
+        draw_percentage(
+            painter,
+            brightness_slider.x + brightness_slider.w + 50.0,
+            brightness_row_y + 18.0,
+            brightness_shown,
+            theme.primary,
+        );
+    }
+}
+
+pub fn draw_control_center(
+    daemon: &DaemonState,
+    state: &mut ControlCenter,
+    theme: &Theme,
+    fonts: &Fonts,
+    icons: &mut IconCache,
+    screen_height: f32,
+    scale: f32,
+    now: Instant,
+    reuse: Option<Pixmap>,
+) -> (Pixmap, ControlLayout) {
+    let layout = state.prepare_layout(daemon, screen_height, scale, now);
+    let s = scale.max(0.01);
+    let pw = (layout.card_width * s).round().max(1.0) as u32;
+    let ph = (layout.card_height * s).round().max(1.0) as u32;
+    let mut pixmap = match reuse {
+        Some(pixmap) if pixmap.width() == pw && pixmap.height() == ph => pixmap,
+        _ => Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
+    };
+    pixmap.fill(tiny_skia::Color::TRANSPARENT);
+    let mut painter = Painter::new(pixmap, scale, fonts, icons);
+    let radius = theme.shape_extra_large();
+    let surface = Color {
+        a: (theme.surface_container_low.a as f32 * theme.surface_alpha())
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        ..theme.surface_container_low
+    };
+    painter.fill_rrect(
+        0.0,
+        0.0,
+        layout.card_width,
+        layout.card_height,
+        radius,
+        surface,
+    );
+    painter.stroke_rrect(
+        0.0,
+        0.0,
+        layout.card_width,
+        layout.card_height,
+        radius,
+        1.0 / s,
+        theme.primary,
+    );
+    let card_w_px = pw as f32;
+    let card_h_px = ph as f32;
+    let card_r_px = (radius * s).round().max(0.0);
+    painter.set_clip_rounded(
+        (layout.margin * s).round(),
+        (layout.margin * s).round(),
+        (layout.content_width * s).round().max(1.0),
+        (layout.viewport_height * s).round().max(1.0),
+        1.0,
+        1.0,
+        (card_w_px - 2.0).max(1.0),
+        (card_h_px - 2.0).max(1.0),
+        (card_r_px - 1.0).max(0.0),
+    );
+    draw_control_header(&mut painter, state, theme, &layout, now);
+    draw_audio_rows(&mut painter, daemon, state, theme, &layout, scale, now);
+    painter.clear_clip();
+    let pixmap = painter.into_pixmap();
+    (pixmap, layout)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5502,5 +6035,215 @@ mod tests {
                 json!({"op": "audio.setMicVol", "value": 20, "seq": 506}),
             ]
         );
+    }
+
+    fn pixmap_has_pixels(pixmap: &Pixmap) -> bool {
+        (0..pixmap.height()).any(|y| {
+            (0..pixmap.width()).any(|x| {
+                pixmap
+                    .pixel(x, y)
+                    .map(|pixel| pixel.alpha() > 0)
+                    .unwrap_or(false)
+            })
+        })
+    }
+
+    #[test]
+    fn draw_control_center_renders_card_and_reuses_pixmap() {
+        let now = Instant::now();
+        let mut state = daemon();
+        state.audio.vol = 55;
+        state.audio.mic_vol = 25;
+        state.brightness_available = true;
+        state.brightness = 0.4;
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = Theme::default();
+        let mut center = ControlCenter::default();
+
+        let (first, layout) = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now,
+            None,
+        );
+        assert_eq!(first.width(), (layout.card_width * 1.0).round() as u32);
+        assert_eq!(first.height(), (layout.card_height * 1.0).round() as u32);
+        assert!(pixmap_has_pixels(&first));
+        assert_eq!(first.pixel(0, 0).unwrap().alpha(), 0);
+        assert!(
+            first
+                .pixel(first.width() / 2, first.height() / 2)
+                .unwrap()
+                .alpha()
+                > 0
+        );
+
+        let (second, layout_two) = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now,
+            Some(first),
+        );
+        assert_eq!(
+            second.width(),
+            (layout_two.card_width * 1.0).round() as u32
+        );
+        assert_eq!(
+            second.height(),
+            (layout_two.card_height * 1.0).round() as u32
+        );
+        assert!(pixmap_has_pixels(&second));
+
+        let (scaled, scaled_layout) = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            2.0,
+            now,
+            Some(second),
+        );
+        assert_eq!(
+            scaled.width(),
+            (scaled_layout.card_width * 2.0).round() as u32
+        );
+        assert_eq!(
+            scaled.height(),
+            (scaled_layout.card_height * 2.0).round() as u32
+        );
+        assert!(pixmap_has_pixels(&scaled));
+    }
+
+    #[test]
+    fn draw_control_center_handles_missing_app_and_brightness() {
+        let now = Instant::now();
+        let state = daemon();
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = Theme::default();
+        let mut center = ControlCenter::default();
+        center.volume_expanded = true;
+
+        let (pixmap, layout) = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now,
+            None,
+        );
+        assert_eq!(pixmap.width(), layout.card_width.round() as u32);
+        assert_eq!(pixmap.height(), layout.card_height.round() as u32);
+        assert!(layout.brightness_y.is_none());
+        assert!(pixmap_has_pixels(&pixmap));
+
+        let mut expanded = daemon();
+        expanded.brightness_available = true;
+        expanded.brightness = 0.3;
+        expanded.audio.streams.push(stream(4, "App", 0.5, false));
+        let mut expanded_center = ControlCenter::default();
+        expanded_center.volume_expanded = true;
+        let (expanded_pixmap, expanded_layout) = draw_control_center(
+            &expanded,
+            &mut expanded_center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now + Duration::from_secs(1),
+            None,
+        );
+        assert_eq!(
+            expanded_pixmap.height(),
+            expanded_layout.card_height.round() as u32
+        );
+        assert!(expanded_layout.app_shown);
+        assert!(pixmap_has_pixels(&expanded_pixmap));
+    }
+
+    #[test]
+    fn draw_control_center_slider_rows_match_layout_hits() {
+        let now = Instant::now();
+        let mut state = daemon();
+        state.audio.vol = 65;
+        state.audio.mic_vol = 35;
+        state.brightness_available = true;
+        state.brightness = 0.5;
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = Theme::default();
+        let mut center = ControlCenter::default();
+        let (_pixmap, layout) = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now,
+            None,
+        );
+
+        for (id, y) in [
+            (ControlSlider::Volume, layout.volume_y),
+            (ControlSlider::Mic, layout.mic_y),
+            (
+                ControlSlider::Brightness,
+                layout.brightness_y.expect("brightness row"),
+            ),
+        ] {
+            let rect = layout.slider_rect(id).expect("slider rect");
+            approx(rect.y, layout.margin + y);
+            assert_eq!(rect.h, 36.0);
+            let cx = rect.x + rect.w / 2.0;
+            let cy = rect.y + rect.h / 2.0;
+            assert_eq!(layout.hit_at(cx, cy), Some(ControlHit::Slider(id)));
+            assert_eq!(
+                layout.hit_rect_at(cx, cy),
+                Some((ControlHit::Slider(id), rect))
+            );
+            assert!(layout.slider_fraction(id, rect.x + rect.w * 0.65).is_some());
+        }
+        let header_settings = layout
+            .hit_rect_at(layout.margin + 15.0, layout.margin + 15.0)
+            .expect("settings hit");
+        assert_eq!(
+            header_settings.0,
+            ControlHit::Header(HeaderButton::Settings)
+        );
+        let header_edit = layout
+            .hit_rect_at(layout.margin + 49.0, layout.margin + 15.0)
+            .expect("edit hit");
+        assert_eq!(header_edit.0, ControlHit::Header(HeaderButton::Edit));
+        let header_power = layout
+            .hit_rect_at(
+                layout.margin + layout.content_width - 15.0,
+                layout.margin + 15.0,
+            )
+            .expect("power hit");
+        assert_eq!(header_power.0, ControlHit::Header(HeaderButton::Power));
+
+        state.brightness_available = false;
+        let no_brightness = ControlCenter::default().layout(&state, 900.0, 1.0);
+        assert!(no_brightness.brightness_y.is_none());
+        assert!(no_brightness.slider_rect(ControlSlider::Brightness).is_none());
     }
 }
