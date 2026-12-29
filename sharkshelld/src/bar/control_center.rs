@@ -4382,6 +4382,659 @@ fn draw_unused_tiles(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_eth_toggle(
+    painter: &mut Painter<'_>,
+    state: &mut ControlCenter,
+    theme: &Theme,
+    hit: &ControlHit,
+    rect: Rect,
+    checked: bool,
+    usable: bool,
+    scale: f32,
+    now: Instant,
+    opacity: f32,
+) {
+    let key = hit_key(hit);
+    let bg_target = if !usable {
+        if checked {
+            blend(theme.on_surface, 0.12)
+        } else {
+            blend(theme.surface_container_highest, 0.38)
+        }
+    } else if checked {
+        theme.primary
+    } else {
+        theme.surface_container_highest
+    };
+    let bg = state.color_anim(
+        &format!("{key}:track"),
+        bg_target,
+        now,
+        DURATION_DEFAULT_EFFECTS,
+        Ease::Curve(&CURVE_DEFAULT_EFFECTS),
+    );
+    let radius = (rect.h / 2.0).min(theme.shape_full());
+    painter.fill_rrect(
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        radius,
+        fade(bg, opacity),
+    );
+    let hit_fg = if checked {
+        theme.primary
+    } else {
+        theme.on_surface
+    };
+    draw_hit_state(painter, state, hit, rect, radius, hit_fg, now, opacity);
+    let handle_size = even((rect.h - 4.0).max(0.0), scale).min(rect.w).max(0.0);
+    if handle_size <= 0.0 {
+        return;
+    }
+    let target_x = if checked {
+        rect.w - handle_size - 2.0
+    } else {
+        2.0
+    };
+    let handle_offset = state.scalar_anim(
+        &format!("{key}:handle"),
+        target_x,
+        now,
+        DURATION_FAST_SPATIAL,
+        Ease::Curve(&CURVE_FAST_SPATIAL),
+    );
+    let handle_x = rect.x + handle_offset;
+    let handle_y = rect.y + (rect.h - handle_size) / 2.0;
+    let handle_target = if !usable {
+        if checked {
+            theme.bg
+        } else {
+            fade(theme.on_surface, 0.12)
+        }
+    } else if checked {
+        theme.on_primary
+    } else {
+        theme.outline_role
+    };
+    let handle_color = state.color_anim(
+        &format!("{key}:handle-color"),
+        handle_target,
+        now,
+        DURATION_DEFAULT_EFFECTS,
+        Ease::Curve(&CURVE_DEFAULT_EFFECTS),
+    );
+    painter.fill_rrect(
+        handle_x,
+        handle_y,
+        handle_size,
+        handle_size,
+        (handle_size / 2.0).min(theme.shape_full()),
+        fade(handle_color, opacity),
+    );
+    let icon_size = even((handle_size - 12.0).max(0.0), scale).max(0.0);
+    if icon_size <= 0.0 {
+        return;
+    }
+    let stroke_target = if !usable {
+        if checked {
+            theme.outline_role
+        } else {
+            theme.surface_container
+        }
+    } else if checked {
+        theme.primary
+    } else {
+        theme.surface_container_highest
+    };
+    let stroke_color = state.color_anim(
+        &format!("{key}:icon"),
+        stroke_target,
+        now,
+        DURATION_DEFAULT_EFFECTS,
+        Ease::Curve(&CURVE_DEFAULT_EFFECTS),
+    );
+    let stroke = fade(stroke_color, opacity);
+    if stroke.a == 0 {
+        return;
+    }
+    let icon_x = handle_x + handle_size / 2.0 - icon_size / 2.0;
+    let icon_y = handle_y + handle_size / 2.0 - icon_size / 2.0;
+    let w = icon_size;
+    let h = icon_size;
+    let pressed = state.pressed.as_ref() == Some(hit);
+    if pressed {
+        painter.stroke_polyline(
+            &[
+                (icon_x + w * 0.2, icon_y + h / 2.0),
+                (icon_x + w * 0.8, icon_y + h / 2.0),
+            ],
+            2.4,
+            stroke,
+        );
+    } else if checked {
+        painter.stroke_polyline(
+            &[
+                (icon_x + w * 0.15, icon_y + h * 0.5),
+                (icon_x + w * 0.4, icon_y + h * 0.7),
+                (icon_x + w * 0.85, icon_y + h * 0.15),
+            ],
+            2.4,
+            stroke,
+        );
+    } else {
+        painter.stroke_polyline(
+            &[
+                (icon_x + w * 0.15, icon_y + h * 0.15),
+                (icon_x + w * 0.85, icon_y + h * 0.85),
+            ],
+            2.4,
+            stroke,
+        );
+        painter.stroke_polyline(
+            &[
+                (icon_x + w * 0.15, icon_y + h * 0.85),
+                (icon_x + w * 0.85, icon_y + h * 0.15),
+            ],
+            2.4,
+            stroke,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_network_row(
+    painter: &mut Painter<'_>,
+    daemon: &DaemonState,
+    state: &mut ControlCenter,
+    theme: &Theme,
+    network: &WifiNetwork,
+    row: Rect,
+    now: Instant,
+    opacity: f32,
+) {
+    let ssid = network.ssid.as_str();
+    let active = network_row_is_active(daemon, network);
+    let connecting = daemon.net_connecting == ssid;
+    let needs_password = network_row_needs_password(daemon, network);
+    let on = fade(theme.on_surface, opacity);
+    let muted = fade(theme.on_surface_variant, opacity);
+    let accent = fade(theme.primary, opacity);
+    let radius = (row.h / 2.0).min(theme.shape_full());
+    let hit = ControlHit::NetworkRow(ssid.to_string());
+    let key = hit_key(&hit);
+    let highlighted = state.hover.as_ref() == Some(&hit) || state.pressed.as_ref() == Some(&hit);
+    let track_target = if highlighted {
+        theme.secondary_container
+    } else {
+        Color::TRANSPARENT
+    };
+    let track = fade(
+        state.color_anim(
+            &format!("{key}:track"),
+            track_target,
+            now,
+            DURATION_FAST_EFFECTS,
+            Ease::Curve(&CURVE_FAST_EFFECTS),
+        ),
+        opacity,
+    );
+    if track.a > 0 {
+        painter.fill_rrect(row.x, row.y, row.w, row.h, radius, track);
+    }
+    let pressed = state.pressed.as_ref() == Some(&hit);
+    if let Some((press_x, press_y, circle_radius, alpha)) =
+        state.ripple(&key, row.w, row.h, now, pressed)
+    {
+        painter.fill_circle_clipped(
+            row.x,
+            row.y,
+            row.w,
+            row.h,
+            radius,
+            row.x + press_x,
+            row.y + press_y,
+            circle_radius,
+            fade(blend(theme.on_surface, alpha), opacity),
+        );
+    }
+    let mid_y = row.y + row.h / 2.0;
+    let signal = if connecting {
+        wifi_icon((state.connecting_step * 25) as i32)
+    } else {
+        wifi_icon(network.sig)
+    };
+    painter.draw_material_icon(
+        signal,
+        row.x + 16.0,
+        mid_y,
+        14.0,
+        if active || connecting { accent } else { muted },
+    );
+    let right_edge = row.x + row.w - 6.0;
+    let mut cursor = right_edge;
+    let known = daemon.net_known_ssids.iter().any(|item| item == ssid);
+    if known {
+        let forget_rect = Rect::new(right_edge - 22.0, row.y + 3.0, 22.0, 22.0);
+        draw_round_control(
+            painter,
+            state,
+            &ControlHit::NetworkForget(ssid.to_string()),
+            forget_rect,
+            (forget_rect.w / 2.0).min(theme.shape_full()),
+            Color::TRANSPARENT,
+            muted,
+            "trash",
+            13.0,
+            0.0,
+            now,
+            opacity,
+        );
+        cursor = forget_rect.x - 8.0;
+    }
+    if active || needs_password {
+        let status_x = cursor - 14.0;
+        let status_icon = if active { "check" } else { "wifi-lock" };
+        painter.draw_material_icon(
+            status_icon,
+            status_x + 7.0,
+            mid_y,
+            13.0,
+            if active { accent } else { muted },
+        );
+        cursor = status_x - 8.0;
+    }
+    let label_x = row.x + 32.0;
+    let label_width = (cursor - label_x).max(0.0);
+    if label_width > 0.0 {
+        painter.draw_text_elided(
+            ssid,
+            label_x,
+            mid_y,
+            12.0,
+            if active || connecting { on } else { muted },
+            label_width,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_network(
+    painter: &mut Painter<'_>,
+    daemon: &DaemonState,
+    state: &mut ControlCenter,
+    theme: &Theme,
+    layout: &ControlLayout,
+    scale: f32,
+    card_w_px: f32,
+    card_h_px: f32,
+    card_r_px: f32,
+    now: Instant,
+) {
+    let Some(net_top) = layout.net_y else {
+        return;
+    };
+    if layout.net_height <= 0.5 {
+        return;
+    }
+    let opacity = state.panel_opacity("net", now);
+    if opacity <= 0.001 {
+        return;
+    }
+    let Some(plan) = layout.net_plan.as_ref() else {
+        return;
+    };
+    let origin_x = layout.margin;
+    let origin_y = layout.content_y;
+    let inner_x = origin_x + 10.0;
+    let inner_width = (layout.content_width - 20.0).max(0.0);
+    let inner_right = inner_x + inner_width;
+    let y = origin_y + net_top;
+    set_content_clip(
+        painter,
+        layout,
+        card_w_px,
+        card_h_px,
+        card_r_px,
+        scale,
+        y,
+        y + layout.net_height,
+    );
+    painter.fill_rrect(
+        origin_x,
+        y,
+        layout.content_width,
+        plan.card_h,
+        theme.shape_extra_large(),
+        fade(theme.surface_container_highest, opacity),
+    );
+    let on = fade(theme.on_surface, opacity);
+    let muted = fade(theme.on_surface_variant, opacity);
+    let accent = fade(theme.primary, opacity);
+    let accent_fg = fade(theme.on_primary, opacity);
+    let error = fade(theme.error, opacity);
+    let track = fade(theme.secondary_container, opacity);
+    let header_y = origin_y + plan.header_y;
+    let header_mid = header_y + 13.0;
+    let network_width = painter.draw_text_left("Network", inner_x, header_mid, 12.0, on);
+    let close_rect = Rect::new(inner_x + inner_width - 26.0, header_y, 26.0, 26.0);
+    draw_round_control(
+        painter,
+        state,
+        &ControlHit::NetworkClose,
+        close_rect,
+        13.0_f32.min(theme.shape_full()),
+        Color::TRANSPARENT,
+        theme.on_surface,
+        "pan-up",
+        16.0,
+        0.0,
+        now,
+        opacity,
+    );
+    let mut controls_left = close_rect.x;
+    if daemon.net_wifi_present {
+        let refresh_rect = Rect::new(close_rect.x - 6.0 - 26.0, header_y, 26.0, 26.0);
+        draw_round_control(
+            painter,
+            state,
+            &ControlHit::NetworkRefresh,
+            refresh_rect,
+            13.0_f32.min(theme.shape_full()),
+            Color::TRANSPARENT,
+            theme.on_surface,
+            "refresh",
+            16.0,
+            0.0,
+            now,
+            opacity,
+        );
+        controls_left = refresh_rect.x;
+    }
+    let mut status_right = controls_left - 6.0;
+    if !daemon.net_last_error.is_empty() {
+        let error_width = painter
+            .text_width(&daemon.net_last_error, 10.0)
+            .min(100.0)
+            .max(0.0);
+        let error_x = (status_right - error_width).max(inner_x);
+        let available = (status_right - error_x).max(0.0);
+        if available > 0.0 {
+            painter.draw_text_elided(
+                &daemon.net_last_error,
+                error_x,
+                header_mid,
+                10.0,
+                error,
+                available,
+            );
+        }
+        status_right = error_x - 6.0;
+    }
+    let status_text = if !daemon.net_connecting.is_empty() {
+        format!("connecting to {}", daemon.net_connecting)
+    } else if daemon.net_scanning {
+        "scanning".to_string()
+    } else {
+        String::new()
+    };
+    if !status_text.is_empty() {
+        let status_x = inner_x + network_width + 6.0;
+        let status_width = (status_right - status_x).min(130.0).max(0.0);
+        if status_width > 0.0 {
+            painter.draw_text_elided(
+                &status_text,
+                status_x,
+                header_mid,
+                11.0,
+                muted,
+                status_width,
+            );
+        }
+    }
+    if let Some(label_y) = plan.eth_label_y {
+        painter.draw_text_left(
+            "Ethernet",
+            inner_x,
+            origin_y + label_y + LABEL_HEIGHTS / 2.0,
+            11.0,
+            muted,
+        );
+    }
+    for (index, device) in daemon.net_eth.iter().enumerate() {
+        let Some(row_top) = plan.eth_row_ys.get(index).copied() else {
+            continue;
+        };
+        let row_y = origin_y + row_top;
+        let row_rect = Rect::new(inner_x, row_y, inner_width, 34.0);
+        let row_radius = (row_rect.h / 2.0).min(theme.shape_full());
+        painter.fill_rrect(
+            row_rect.x,
+            row_rect.y,
+            row_rect.w,
+            row_rect.h,
+            row_radius,
+            fade(blend(theme.on_surface, 0.04), opacity),
+        );
+        let active = eth_checked(daemon, &device.name);
+        let usable = eth_usable(&device.state);
+        let state_label = if active {
+            "Connected"
+        } else if device.state == "unavailable" {
+            "Unavailable"
+        } else if device.state == "unmanaged" {
+            "Unmanaged"
+        } else {
+            "Disconnected"
+        };
+        let mid_y = row_y + row_rect.h / 2.0;
+        painter.draw_material_icon(
+            "network-wired",
+            inner_x + 10.0 + 7.5,
+            mid_y,
+            15.0,
+            if active { accent } else { muted },
+        );
+        let text_x = inner_x + 10.0 + 15.0 + 8.0;
+        let text_width = (inner_right - 4.0 - 52.0 - 8.0 - text_x).max(0.0);
+        if text_width > 0.0 {
+            painter.draw_text_elided(
+                &device.name,
+                text_x,
+                row_y + 11.5,
+                12.0,
+                on,
+                text_width,
+            );
+            painter.draw_text_elided(
+                state_label,
+                text_x,
+                row_y + 24.5,
+                10.0,
+                muted,
+                text_width,
+            );
+        }
+        let toggle_rect = Rect::new(inner_right - 4.0 - 52.0, row_y + 2.0, 52.0, 30.0);
+        draw_eth_toggle(
+            painter,
+            state,
+            theme,
+            &ControlHit::EthernetToggle(device.name.clone()),
+            toggle_rect,
+            active,
+            usable,
+            scale,
+            now,
+            opacity,
+        );
+    }
+    if let Some(label_y) = plan.wifi_label_y {
+        painter.draw_text_left(
+            "Wi-Fi",
+            inner_x,
+            origin_y + label_y + LABEL_HEIGHTS / 2.0,
+            11.0,
+            muted,
+        );
+    }
+    if let Some(prompt_top) = plan.prompt_y {
+        let label_top = origin_y + prompt_top;
+        let label = format!("Password for {}", state.password_for);
+        painter.draw_text_elided(
+            &label,
+            inner_x,
+            label_top + LABEL_HEIGHTS / 2.0,
+            11.0,
+            on,
+            inner_width,
+        );
+        let input_y = label_top + LABEL_HEIGHTS + 6.0;
+        let input_rect = Rect::new(inner_x, input_y, inner_width, 30.0);
+        let input_radius = (input_rect.h / 2.0).min(theme.shape_full());
+        painter.fill_rrect(
+            input_rect.x,
+            input_rect.y,
+            input_rect.w,
+            input_rect.h,
+            input_radius,
+            track,
+        );
+        let border = state.color_anim(
+            &format!("{}:focus", hit_key(&ControlHit::PasswordInput)),
+            theme.primary,
+            now,
+            DURATION_DEFAULT_EFFECTS,
+            Ease::Curve(&CURVE_DEFAULT_EFFECTS),
+        );
+        painter.stroke_rrect(
+            input_rect.x,
+            input_rect.y,
+            input_rect.w,
+            input_rect.h,
+            input_radius,
+            1.5,
+            fade(border, opacity),
+        );
+        let masked = "•".repeat(state.password_input.chars().count());
+        let input_text_width = (input_rect.w - 24.0).max(0.0);
+        if !masked.is_empty() && input_text_width > 0.0 {
+            painter.draw_text_elided(
+                &masked,
+                input_rect.x + 12.0,
+                input_rect.y + input_rect.h / 2.0,
+                12.0,
+                on,
+                input_text_width,
+            );
+        }
+        let buttons_y = input_rect.y + input_rect.h + 6.0;
+        let cancel_rect = Rect::new(inner_x + inner_width - 148.0, buttons_y, 64.0, 28.0);
+        let button_radius = (cancel_rect.h / 2.0).min(theme.shape_full());
+        draw_hit_state(
+            painter,
+            state,
+            &ControlHit::PasswordCancel,
+            cancel_rect,
+            button_radius,
+            theme.primary,
+            now,
+            opacity,
+        );
+        painter.draw_text_centered(
+            "Cancel",
+            cancel_rect.x + cancel_rect.w / 2.0,
+            cancel_rect.y + cancel_rect.h / 2.0,
+            12.0,
+            accent,
+        );
+        let connect_rect = Rect::new(inner_x + inner_width - 76.0, buttons_y, 76.0, 28.0);
+        painter.fill_rrect(
+            connect_rect.x,
+            connect_rect.y,
+            connect_rect.w,
+            connect_rect.h,
+            button_radius,
+            accent,
+        );
+        draw_hit_state(
+            painter,
+            state,
+            &ControlHit::PasswordConnect,
+            connect_rect,
+            button_radius,
+            theme.on_primary,
+            now,
+            opacity,
+        );
+        painter.draw_text_centered(
+            "Connect",
+            connect_rect.x + connect_rect.w / 2.0,
+            connect_rect.y + connect_rect.h / 2.0,
+            12.0,
+            accent_fg,
+        );
+    }
+    if let Some(list_top) = plan.list_y {
+        let list_top = origin_y + list_top;
+        let list_x = inner_x;
+        let list_width = inner_width;
+        let s = scale.max(0.01);
+        let clip_top = list_top
+            .max(y)
+            .max(layout.margin);
+        let clip_bottom = (list_top + plan.list_h)
+            .min(y + layout.net_height)
+            .min(layout.margin + layout.viewport_height);
+        if clip_bottom > clip_top {
+            painter.set_clip_rounded(
+                (list_x * s).round(),
+                (clip_top * s).round(),
+                (list_width * s).round().max(1.0),
+                ((clip_bottom - clip_top) * s).round().max(1.0),
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            );
+            for (index, network) in daemon.net_networks.iter().enumerate() {
+                let row_y = list_top + index as f32 * 30.0 - layout.net_scroll;
+                if row_y + 28.0 <= clip_top || row_y >= clip_bottom {
+                    continue;
+                }
+                let row = Rect::new(list_x, row_y, list_width, 28.0);
+                draw_network_row(painter, daemon, state, theme, network, row, now, opacity);
+            }
+        }
+    }
+    if let Some(empty_top) = plan.empty_y {
+        let text = if daemon.net_scanning {
+            "Scanning..."
+        } else {
+            "No networks found"
+        };
+        painter.draw_text_centered(
+            text,
+            inner_x + inner_width / 2.0,
+            origin_y + empty_top + LABEL_HEIGHTS / 2.0,
+            11.0,
+            muted,
+        );
+    }
+    set_content_clip(
+        painter,
+        layout,
+        card_w_px,
+        card_h_px,
+        card_r_px,
+        scale,
+        f32::NEG_INFINITY,
+        f32::INFINITY,
+    );
+}
+
 pub fn draw_control_center(
     daemon: &DaemonState,
     state: &mut ControlCenter,
@@ -4394,6 +5047,7 @@ pub fn draw_control_center(
     reuse: Option<Pixmap>,
 ) -> (Pixmap, ControlLayout) {
     let layout = state.prepare_layout(daemon, screen_height, scale, now);
+    state.update_connecting(&daemon.net_connecting, now);
     state.update_tile_transitions(daemon, &layout, now);
     let s = scale.max(0.01);
     let pw = (layout.card_width * s).round().max(1.0) as u32;
@@ -4457,6 +5111,18 @@ pub fn draw_control_center(
     );
     draw_tile_grid(&mut painter, state, theme, &layout, scale, now);
     draw_unused_tiles(
+        &mut painter,
+        daemon,
+        state,
+        theme,
+        &layout,
+        scale,
+        card_w_px,
+        card_h_px,
+        card_r_px,
+        now,
+    );
+    draw_network(
         &mut painter,
         daemon,
         state,
@@ -7365,6 +8031,373 @@ mod tests {
         );
         assert!(center.exiting_tiles.is_empty());
         assert!(!center.animating(exit_done));
+    }
+
+    fn region_has_color(
+        pixmap: &Pixmap,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        color: Color,
+    ) -> bool {
+        let x0 = x.max(0.0).floor() as u32;
+        let y0 = y.max(0.0).floor() as u32;
+        let x1 = ((x + w).ceil() as u32).min(pixmap.width());
+        let y1 = ((y + h).ceil() as u32).min(pixmap.height());
+        (y0..y1).any(|py| {
+            (x0..x1).any(|px| {
+                pixmap
+                    .pixel(px, py)
+                    .map(|pixel| {
+                        pixel.alpha() == 255
+                            && pixel.red() == color.r
+                            && pixel.green() == color.g
+                            && pixel.blue() == color.b
+                    })
+                    .unwrap_or(false)
+            })
+        })
+    }
+
+    #[test]
+    fn draw_control_center_draws_ethernet_network_panel() {
+        let now = Instant::now();
+        let mut state = daemon();
+        state.net_eth = vec![
+            eth("eth0", "connected"),
+            eth("eth1", "disconnected"),
+        ];
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = Theme::default();
+        let mut center = ControlCenter::default();
+        center.net_expanded = true;
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now,
+            None,
+        );
+        let (pixmap, layout) = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now + DURATION_PANEL_HEIGHT,
+            None,
+        );
+        assert!(layout.net_shown);
+        assert!(layout.net_height > 0.0);
+        let net_top = layout.net_y.expect("network panel top");
+        let panel_right = layout.margin + layout.content_width - 5.0;
+        let panel_mid = layout.content_y + net_top + layout.net_height / 2.0;
+        assert_pixel_color(
+            &pixmap,
+            panel_right,
+            panel_mid,
+            theme.surface_container_highest,
+        );
+        let plan = layout.net_plan.as_ref().expect("network plan");
+        let inner_x = layout.margin + 10.0;
+        let inner_width = layout.content_width - 20.0;
+        let toggle_x = inner_x + inner_width - 4.0 - 52.0;
+        let row_y = layout.content_y + plan.eth_row_ys[0];
+        assert_pixel_color(
+            &pixmap,
+            toggle_x + 10.0,
+            row_y + 2.0 + 15.0,
+            theme.primary,
+        );
+        assert_pixel_color(
+            &pixmap,
+            toggle_x + 27.0,
+            row_y + 2.0 + 15.0,
+            theme.on_primary,
+        );
+        let second_y = layout.content_y + plan.eth_row_ys[1];
+        assert_pixel_color(
+            &pixmap,
+            toggle_x + 6.0,
+            second_y + 2.0 + 15.0,
+            theme.outline_role,
+        );
+        assert!(region_has_color(
+            &pixmap,
+            inner_x,
+            row_y,
+            inner_width,
+            34.0,
+            theme.on_surface,
+        ));
+    }
+
+    #[test]
+    fn draw_control_center_draws_wifi_rows_and_actions() {
+        let now = Instant::now();
+        let mut state = daemon();
+        state.net_wifi_present = true;
+        state.net_radio = "enabled".to_string();
+        state.net_networks = vec![
+            wifi("Home", 60, true, true),
+            wifi("Guest", 40, true, false),
+            wifi("Open", 20, false, false),
+        ];
+        state.net_known_ssids = vec!["Home".to_string(), "Open".to_string()];
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = Theme::default();
+        let mut center = ControlCenter::default();
+        center.net_expanded = true;
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now,
+            None,
+        );
+        let (pixmap, layout) = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now + DURATION_PANEL_HEIGHT,
+            None,
+        );
+        assert!(layout.net_shown);
+        let list = layout.net_list_rect.expect("network list rect");
+        assert!(list.h > 0.0);
+        assert!(region_has_color(
+            &pixmap,
+            list.x,
+            list.y,
+            list.w,
+            list.h,
+            theme.primary,
+        ));
+        assert!(region_has_color(
+            &pixmap,
+            list.x,
+            list.y,
+            list.w,
+            list.h,
+            theme.on_surface_variant,
+        ));
+        assert!(pixmap_has_pixels(&pixmap));
+    }
+
+    #[test]
+    fn draw_control_center_draws_password_prompt_and_buttons() {
+        let now = Instant::now();
+        let mut state = daemon();
+        state.net_wifi_present = true;
+        state.net_radio = "enabled".to_string();
+        state.net_networks = vec![wifi("Home", 60, true, false)];
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = Theme::default();
+        let mut center = ControlCenter::default();
+        center.net_expanded = true;
+        center.password_for = "Home".to_string();
+        center.password_input = "secret".to_string();
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now,
+            None,
+        );
+        let (pixmap, layout) = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now + DURATION_PANEL_HEIGHT,
+            None,
+        );
+        let plan = layout.net_plan.as_ref().expect("network plan");
+        let prompt_y = plan.prompt_y.expect("password prompt");
+        let inner_x = layout.margin + 10.0;
+        let inner_width = layout.content_width - 20.0;
+        let input_y = layout.content_y + prompt_y + LABEL_HEIGHTS + 6.0;
+        assert_pixel_color(
+            &pixmap,
+            inner_x + inner_width - 5.0,
+            input_y + 15.0,
+            theme.secondary_container,
+        );
+        let connect_x = inner_x + inner_width - 76.0;
+        let connect_y = input_y + 30.0 + 6.0;
+        assert_pixel_color(
+            &pixmap,
+            connect_x + 20.0,
+            connect_y + 4.0,
+            theme.primary,
+        );
+        assert!(pixmap_has_pixels(&pixmap));
+    }
+
+    #[test]
+    fn draw_control_center_draws_network_status_and_advances_connecting_step() {
+        let now = Instant::now();
+        let mut state = daemon();
+        state.net_wifi_present = true;
+        state.net_radio = "enabled".to_string();
+        state.net_scanning = true;
+        state.net_last_error = "Connection failed".to_string();
+        state.net_connecting = "Home".to_string();
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = Theme::default();
+        let mut center = ControlCenter::default();
+        center.net_expanded = true;
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now,
+            None,
+        );
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now + DURATION_PANEL_HEIGHT,
+            None,
+        );
+        assert_eq!(center.connecting_step, 0);
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now + Duration::from_millis(250),
+            None,
+        );
+        assert_eq!(center.connecting_step, 1);
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now + Duration::from_millis(500),
+            None,
+        );
+        assert_eq!(center.connecting_step, 2);
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now + Duration::from_millis(1250),
+            None,
+        );
+        assert_eq!(center.connecting_step, 0);
+        state.net_connecting.clear();
+        state.net_scanning = false;
+        let (pixmap, mut layout) = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now + Duration::from_millis(1500),
+            None,
+        );
+        assert_eq!(center.connecting_step, 0);
+        assert_eq!(layout.net_plan.as_mut().map(|plan| plan.card_h.is_finite()), Some(true));
+        assert!(pixmap_has_pixels(&pixmap));
+    }
+
+    #[test]
+    fn draw_control_center_clips_scrolled_network_list() {
+        let now = Instant::now();
+        let mut state = daemon();
+        state.net_wifi_present = true;
+        state.net_radio = "enabled".to_string();
+        state.net_networks = (0..10)
+            .map(|index| wifi(&format!("Net{index}"), 50, false, false))
+            .collect();
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = Theme::default();
+        let mut center = ControlCenter::default();
+        center.net_expanded = true;
+        center.net_scroll = 60.0;
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now,
+            None,
+        );
+        let (pixmap, layout) = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now + DURATION_PANEL_HEIGHT,
+            None,
+        );
+        assert!(layout.net_scroll > 0.0);
+        let list = layout.net_list_rect.expect("network list rect");
+        assert!(region_has_color(
+            &pixmap,
+            list.x,
+            list.y,
+            list.w,
+            list.h,
+            theme.on_surface_variant,
+        ));
+        assert!(pixmap_has_pixels(&pixmap));
     }
 
     #[test]
