@@ -2085,6 +2085,26 @@ impl ControlCenter {
         self.connecting_step
     }
 
+    pub fn connecting_redraw_needed(&self, daemon: &DaemonState, now: Instant) -> bool {
+        if daemon.net_connecting != self.connecting_ssid {
+            return true;
+        }
+        if self.connecting_ssid.is_empty() {
+            return false;
+        }
+        let elapsed = now.saturating_duration_since(self.connecting_since).as_millis() as u64;
+        ((elapsed / 250) % 5) as usize != self.connecting_step
+    }
+
+    pub fn connecting_next_step_delay(&self, now: Instant) -> Option<Duration> {
+        if self.connecting_ssid.is_empty() {
+            return None;
+        }
+        let elapsed = now.saturating_duration_since(self.connecting_since).as_millis() as u64;
+        let remaining = 250 - (elapsed % 250);
+        Some(Duration::from_millis(remaining.max(1)))
+    }
+
     fn update_tile_transitions(
         &mut self,
         daemon: &DaemonState,
@@ -7183,6 +7203,40 @@ mod tests {
         assert!(center.connecting_animating(&state));
         state.net_connecting.clear();
         assert!(!center.connecting_animating(&state));
+    }
+
+    #[test]
+    fn connecting_redraw_needed_tracks_boundaries_and_clears() {
+        let mut center = ControlCenter::default();
+        let mut state = daemon();
+        let now = Instant::now();
+        state.net_connecting = "Home".to_string();
+        assert!(center.connecting_redraw_needed(&state, now));
+        center.update_connecting("Home", now);
+        assert!(!center.connecting_redraw_needed(&state, now));
+        assert!(!center.connecting_redraw_needed(&state, now + Duration::from_millis(249)));
+        assert_eq!(
+            center.connecting_next_step_delay(now),
+            Some(Duration::from_millis(250))
+        );
+        assert_eq!(
+            center.connecting_next_step_delay(now + Duration::from_millis(100)),
+            Some(Duration::from_millis(150))
+        );
+        assert!(center.connecting_redraw_needed(&state, now + Duration::from_millis(250)));
+        center.update_connecting("Home", now + Duration::from_millis(250));
+        assert!(!center.connecting_redraw_needed(&state, now + Duration::from_millis(250)));
+        assert_eq!(
+            center.connecting_next_step_delay(now + Duration::from_millis(250)),
+            Some(Duration::from_millis(250))
+        );
+        state.net_connecting = "Office".to_string();
+        assert!(center.connecting_redraw_needed(&state, now + Duration::from_millis(260)));
+        state.net_connecting.clear();
+        assert!(center.connecting_redraw_needed(&state, now + Duration::from_millis(260)));
+        center.update_connecting("", now + Duration::from_millis(260));
+        assert!(!center.connecting_redraw_needed(&state, now + Duration::from_millis(260)));
+        assert_eq!(center.connecting_next_step_delay(now + Duration::from_millis(260)), None);
     }
 
     #[test]

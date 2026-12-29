@@ -62,7 +62,9 @@ use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use clock_menu::{draw_clock_menu, ClockHit, ClockHub, ClockLayout, ClockOutcome};
-use control_center::{ControlCenter, ControlHit, ControlLayout, PasswordKey};
+use control_center::{
+    draw_control_center, scan_message, ControlCenter, ControlHit, ControlLayout, PasswordKey,
+};
 use draw::{
     draw_bar, draw_tray_menu, draw_visualizer_region, tray_menu_card_size, BarData, HitKind,
     Layout, TrayEntry, TrayMenuData, TrayMenuLayout,
@@ -429,6 +431,7 @@ struct ControlSurface {
     open_pending: bool,
     closing: bool,
     anim_active_last: bool,
+    net_panel_open: bool,
     applied_input: Option<(bool, i32, i32, i32, i32, u32, u32)>,
 }
 
@@ -909,6 +912,7 @@ struct App {
     control_surface: Option<ControlSurface>,
     control_backdrop: Option<TrayMenuBackdrop>,
     control_last_scan: Instant,
+    control_scan_active: bool,
     volume_osd: VolumeOsd,
     volume_surfaces: Vec<VolumeSurface>,
     toasts: toast::ToastManager,
@@ -978,6 +982,7 @@ impl App {
             control_surface: None,
             control_backdrop: None,
             control_last_scan: Instant::now(),
+            control_scan_active: false,
             volume_osd: VolumeOsd::new(Instant::now()),
             volume_surfaces: Vec::new(),
             toasts: toast::ToastManager::new(),
@@ -2461,12 +2466,14 @@ impl App {
             open_pending: true,
             closing: false,
             anim_active_last: false,
+            net_panel_open: false,
             applied_input: None,
         });
         if let Some(surface) = self.control_surface.as_mut() {
             surface.fresh_open();
         }
-        self.control_last_scan = Instant::now();
+        let now = Instant::now();
+        self.request_control_scan(now);
         self.redraw_control();
     }
 
@@ -2476,9 +2483,20 @@ impl App {
         self.control.set_active(false);
         self.control.cancel_tile_drag();
         self.control.password_cancel();
+        self.control_scan_active = false;
         self.cursor_icon = CursorIcon::Default;
         unsafe {
             libc::malloc_trim(0);
+        }
+    }
+
+    fn request_control_scan(&mut self, now: Instant) {
+        self.control_last_scan = now;
+        if let Some(message) = scan_message(&self.state) {
+            send_daemon(message);
+            self.control_scan_active = true;
+        } else {
+            self.control_scan_active = false;
         }
     }
 
@@ -2596,7 +2614,10 @@ impl App {
         if let Some(surface) = self.control_surface.as_mut() {
             surface.begin_pending_open(now);
         }
+        let content_active =
+            self.control.animating(now) || self.control.connecting_animating(&self.state);
         let reuse_cache = allow_cache
+            && !content_active
             && self.control_surface.as_ref().map_or(false, |s| {
                 s.card_cache.is_some() && s.cache_clean
             });
@@ -2615,20 +2636,23 @@ impl App {
                 .and_then(|info| info.logical_size)
                 .map(|(_, h)| h.max(1) as f32)
                 .unwrap_or(900.0);
-            let layout = self.control.layout(&self.state, screen_h, scale);
-            self.control.scroll = layout.scroll;
-            self.control.net_scroll = layout.net_scroll;
             let reuse = self
                 .control_surface
                 .as_mut()
                 .and_then(|s| s.card_cache.take());
-            let pw = (layout.card_width * scale).round().max(1.0) as u32;
-            let ph = (layout.card_height * scale).round().max(1.0) as u32;
-            let mut pixmap = match reuse {
-                Some(pix) if pix.width() == pw && pix.height() == ph => pix,
-                _ => Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
-            };
-            pixmap.fill(tiny_skia::Color::TRANSPARENT);
+            let (pixmap, layout) = draw_control_center(
+                &self.state,
+                &mut self.control,
+                &self.state.theme,
+                &self.fonts,
+                &mut self.icons,
+                screen_h,
+                scale,
+                now,
+                reuse,
+            );
+            self.control.scroll = layout.scroll;
+            self.control.net_scroll = layout.net_scroll;
             (Some(pixmap), layout)
         };
         let offset = self
@@ -2656,6 +2680,8 @@ impl App {
         } else {
             None
         };
+        let cache_clean =
+            !(self.control.animating(now) || self.control.connecting_animating(&self.state));
         self.update_control_blur(blur_shape);
         let Some(surface) = self.control_surface.as_mut() else {
             return false;
@@ -2663,8 +2689,8 @@ impl App {
         surface.layout = layout;
         if let Some(card_pix) = rendered {
             surface.card_cache = Some(card_pix);
-            surface.cache_clean = true;
         }
+        surface.cache_clean = cache_clean;
         let old_rect = surface.buffer_dirty[index];
         let card_px_x = (card_x * scale).round() as i32;
         let card_px_y = (card_y * scale).round() as i32;
@@ -4003,6 +4029,8 @@ impl App {
         let mut settings_animating = false;
         let mut clock_animating = false;
         let mut control_animating = false;
+        let mut control_scan_delay: Option<Duration> = None;
+        let mut control_connect_delay: Option<Duration> = None;
         if self.settings_surface.is_some() {
             if self.settings.state.advance_tab_repeat(now) {
                 match self.settings.state.tab {
@@ -4135,10 +4163,41 @@ impl App {
                     control_animating = self.control_surface.is_some();
                 }
             } else {
-                let active = self
+                let net_open = self.control.net_expanded;
+                let net_opened = self.control_surface.as_mut().map_or(false, |surface| {
+                    let opened = !surface.net_panel_open && net_open;
+                    surface.net_panel_open = net_open;
+                    opened
+                });
+                if net_opened {
+                    self.request_control_scan(now);
+                }
+                if let Some(message) = scan_message(&self.state) {
+                    if !self.control_scan_active {
+                        self.control_scan_active = true;
+                        send_daemon(message.clone());
+                        self.control_last_scan = now;
+                    } else if now.saturating_duration_since(self.control_last_scan)
+                        >= Duration::from_secs(15)
+                    {
+                        send_daemon(message);
+                        self.control_last_scan = now;
+                    }
+                    control_scan_delay = Some(
+                        (self.control_last_scan + Duration::from_secs(15))
+                            .saturating_duration_since(now)
+                            .max(Duration::from_millis(1)),
+                    );
+                } else {
+                    self.control_scan_active = false;
+                }
+                let spatial_active = self
                     .control_surface
                     .as_ref()
                     .map_or(false, |s| s.open_pending || s.card_animating(now));
+                let content_active = self.control.animating(now);
+                let connecting_due = self.control.connecting_redraw_needed(&self.state, now);
+                let active = spatial_active || content_active || connecting_due;
                 let mut skipped = false;
                 if active
                     || self
@@ -4150,15 +4209,19 @@ impl App {
                         skipped = true;
                     }
                 }
-                let still = self
+                let still_spatial = self
                     .control_surface
                     .as_ref()
                     .map_or(false, |s| s.open_pending || s.card_animating(now));
+                let still_content = self.control.animating(now);
                 if let Some(surface) = self.control_surface.as_mut() {
-                    surface.anim_active_last = still || skipped;
+                    surface.anim_active_last = still_spatial || still_content || skipped;
                 }
-                if active || still || skipped {
+                if spatial_active || content_active || still_spatial || still_content || skipped {
                     control_animating = self.control_surface.is_some();
+                }
+                if self.control_surface.is_some() && self.control.connecting_animating(&self.state) {
+                    control_connect_delay = self.control.connecting_next_step_delay(now);
                 }
             }
         }
@@ -4374,6 +4437,12 @@ impl App {
         }
         if control_animating {
             delay = delay.min(frame_delay());
+        }
+        if let Some(scan_delay) = control_scan_delay {
+            delay = delay.min(scan_delay);
+        }
+        if let Some(connect_delay) = control_connect_delay {
+            delay = delay.min(connect_delay.max(Duration::from_millis(1)));
         }
         if volume_active {
             delay = delay.min(frame_delay());
