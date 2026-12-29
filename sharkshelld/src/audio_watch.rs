@@ -1572,6 +1572,9 @@ unsafe extern "C" fn on_registry_global(
             return;
         }
         if type_bytes == DEVICE_TYPE.to_bytes() {
+            if dict_string(props, b"media.class").as_deref() != Some("Audio/Device") {
+                return;
+            }
             if !watcher.devices.contains_key(&id) {
                 watcher.devices.insert(
                     id,
