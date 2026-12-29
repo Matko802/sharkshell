@@ -63,8 +63,9 @@ use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use clock_menu::{draw_clock_menu, ClockHit, ClockHub, ClockLayout, ClockOutcome};
 use control_center::{
-    drag_passed_threshold, draw_control_center, hit_key, scan_message, ActionOutcome,
-    ControlCenter, ControlHit, ControlLayout, PasswordKey,
+    apply_slider_drag_delta, drag_passed_threshold, draw_control_center, hit_key, map_action,
+    scan_message, slider_target, ActionOutcome, CardAction, ControlCenter, ControlHit,
+    ControlLayout, ControlSlider, PasswordKey, SliderQueue,
 };
 use draw::{
     draw_bar, draw_tray_menu, draw_visualizer_region, tray_menu_card_size, BarData, HitKind,
@@ -100,6 +101,15 @@ fn control_surface_size(dpr: f32, screen_height: f32) -> (u32, u32) {
     let width = (card_width + snap_px(8.0, dpr) + 2.0).ceil().max(1.0) as u32;
     let height = (control_max_card_height(screen_height) + 12.0).ceil().max(1.0) as u32;
     (width, height)
+}
+
+fn control_sequence_seed() -> i64 {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let max_ms = i64::MAX as u128 / 1000;
+    (ms.min(max_ms) as i64 * 1000).max(1)
 }
 
 fn socket_path() -> PathBuf {
@@ -912,6 +922,7 @@ struct App {
     control: ControlCenter,
     control_surface: Option<ControlSurface>,
     control_backdrop: Option<TrayMenuBackdrop>,
+    control_sliders: SliderQueue,
     control_last_scan: Instant,
     control_scan_active: bool,
     volume_osd: VolumeOsd,
@@ -982,6 +993,7 @@ impl App {
             control: ControlCenter::default(),
             control_surface: None,
             control_backdrop: None,
+            control_sliders: SliderQueue::new(control_sequence_seed()),
             control_last_scan: Instant::now(),
             control_scan_active: false,
             volume_osd: VolumeOsd::new(Instant::now()),
@@ -1342,8 +1354,10 @@ impl App {
 
     fn apply_volume_outcome(&mut self, qh: &QueueHandle<App>, outcome: VolumeOutcome) {
         if outcome.slider_delta != 0 {
-            self.state.control_slider_drags =
-                (self.state.control_slider_drags + outcome.slider_delta).max(0);
+            self.state.control_slider_drags = apply_slider_drag_delta(
+                self.state.control_slider_drags,
+                outcome.slider_delta,
+            );
         }
         for message in outcome_messages(&outcome) {
             send_daemon(message);
@@ -2364,6 +2378,9 @@ impl App {
         let Some(output) = self.pick_settings_output(screen) else {
             return;
         };
+        if self.control_surface.is_some() || self.control_backdrop.is_some() {
+            self.finish_close_control_center();
+        }
         if !self.toasts.cards().is_empty()
             || !self.toast_surfaces.is_empty()
             || !self.state.notif_popups.is_empty()
@@ -2484,6 +2501,15 @@ impl App {
         self.control.set_active(false);
         self.control.cancel_tile_drag();
         self.control.password_cancel();
+        self.control.pressed = None;
+        self.control.press_pos = None;
+        self.control.hover = None;
+        self.control.clear_ripples();
+        let now = Instant::now();
+        self.finish_control_slider_drag(now, true);
+        for message in self.control_sliders.flush_all() {
+            send_daemon(message);
+        }
         self.control_scan_active = false;
         self.cursor_icon = CursorIcon::Default;
         unsafe {
@@ -2525,6 +2551,48 @@ impl App {
         self.redraw_control();
     }
 
+    fn control_slider_delta(&mut self, delta: i64) {
+        if delta == 0 {
+            return;
+        }
+        self.state.control_slider_drags =
+            apply_slider_drag_delta(self.state.control_slider_drags, delta);
+        let outcome = map_action(CardAction::SliderDrag { delta }, &self.state, None);
+        for message in outcome.messages {
+            send_daemon(message);
+        }
+        if outcome.spawn_power {
+            spawn_ipc("power", "toggle");
+        }
+    }
+
+    fn flush_control_sliders(&mut self, now: Instant) -> Option<Duration> {
+        for message in self.control_sliders.flush_due(now) {
+            send_daemon(message);
+        }
+        self.control_sliders.next_due().map(|deadline| {
+            deadline
+                .saturating_duration_since(now)
+                .max(Duration::from_millis(1))
+        })
+    }
+
+    fn finish_control_slider_drag(&mut self, now: Instant, cancel: bool) -> bool {
+        let Some(id) = self.control.slider_dragging else {
+            return false;
+        };
+        let value = self.control.slider_drag_value.clamp(0.0, 1.0);
+        self.control_sliders.queue(id, value, now);
+        if cancel {
+            self.control.cancel_slider_drag(now);
+        } else {
+            let target = slider_target(&self.state, id);
+            self.control.end_slider_drag(id, target, now);
+        }
+        self.control_slider_delta(-1);
+        true
+    }
+
     fn close_control_center(&mut self, notify: bool) {
         if self.control_surface.is_none() {
             self.control_backdrop = None;
@@ -2538,6 +2606,7 @@ impl App {
             return;
         }
         let now = Instant::now();
+        self.finish_control_slider_drag(now, true);
         if let Some(surface) = self.control_surface.as_mut() {
             surface.start_close(now);
         }
@@ -2895,6 +2964,20 @@ impl App {
                 if let Some(surface) = self.control_surface.as_mut() {
                     surface.pointer = (x, y);
                 }
+                if let Some(id) = self.control.slider_dragging {
+                    if let Some(value) = layout.slider_fraction(id, cx) {
+                        let before = self.control.slider_drag_value;
+                        self.control.update_slider_drag(value);
+                        if (self.control.slider_drag_value - before).abs() > 0.0001 {
+                            let now = Instant::now();
+                            self.control_sliders
+                                .queue(id, self.control.slider_drag_value, now);
+                            self.redraw_control();
+                        }
+                    }
+                    self.set_cursor_icon(conn, CursorIcon::Pointer, force);
+                    return;
+                }
                 if self.control.drag_tile.is_some() {
                     let before = (
                         self.control.drag_pointer,
@@ -2954,6 +3037,8 @@ impl App {
                 self.set_cursor_icon(conn, cursor, force);
             }
             PointerEventKind::Leave { .. } => {
+                let now = Instant::now();
+                let had_slider = self.finish_control_slider_drag(now, true);
                 let had_drag = self.control.drag_tile.is_some();
                 if had_drag {
                     self.control.cancel_tile_drag();
@@ -2971,7 +3056,13 @@ impl App {
                     surface.hover = None;
                     surface.pointer = (-1.0, -1.0);
                 }
-                if had_hover || had_pressed || had_press_pos || had_drag || had_ripples {
+                if had_hover
+                    || had_pressed
+                    || had_press_pos
+                    || had_drag
+                    || had_ripples
+                    || had_slider
+                {
                     self.redraw_control();
                 }
                 self.set_cursor_icon(conn, CursorIcon::Default, true);
@@ -2990,7 +3081,18 @@ impl App {
                 let Some((hit, rect)) = layout.hit_rect_at(cx, cy) else {
                     return;
                 };
-                if matches!(&hit, ControlHit::Slider(_)) {
+                if let ControlHit::Slider(id) = hit {
+                    if let Some(value) = layout.slider_fraction(id, cx) {
+                        let now = Instant::now();
+                        self.set_control_hover(Some(ControlHit::Slider(id)));
+                        self.control.pressed = Some(ControlHit::Slider(id));
+                        self.control.press_pos = Some((cx, cy));
+                        self.control.begin_slider_drag(id, value, now);
+                        self.control_sliders
+                            .queue(id, self.control.slider_drag_value, now);
+                        self.control_slider_delta(1);
+                        self.redraw_control();
+                    }
                     return;
                 }
                 self.control.pressed = Some(hit.clone());
@@ -3007,6 +3109,21 @@ impl App {
                 self.redraw_control();
             }
             PointerEventKind::Release { .. } => {
+                if self.control.slider_dragging.is_some() {
+                    let now = Instant::now();
+                    if inside {
+                        if let Some(id) = self.control.slider_dragging {
+                            if let Some(value) = layout.slider_fraction(id, cx) {
+                                self.control.update_slider_drag(value);
+                            }
+                        }
+                    }
+                    self.finish_control_slider_drag(now, false);
+                    self.control.pressed = None;
+                    self.control.press_pos = None;
+                    self.redraw_control();
+                    return;
+                }
                 let pressed = self.control.pressed.take();
                 self.control.press_pos = None;
                 if closing {
@@ -3055,6 +3172,18 @@ impl App {
                     0.0
                 };
                 if notches == 0.0 {
+                    return;
+                }
+                if let Some(ControlHit::Slider(id)) = layout.hit_at(cx, cy) {
+                    let now = Instant::now();
+                    let wavy = matches!(id, ControlSlider::Volume | ControlSlider::Mic);
+                    let target = slider_target(&self.state, id);
+                    let (shown, _) = self.control.slider_values(id, target, now, wavy);
+                    let next = (shown + notches * 0.04).clamp(0.0, 1.0);
+                    self.control.wheel_slider(id, next, now);
+                    self.control_sliders.queue(id, next, now);
+                    self.set_control_hover(Some(ControlHit::Slider(id)));
+                    self.redraw_control();
                     return;
                 }
                 let mut scrolled = false;
@@ -4160,6 +4289,7 @@ impl App {
         }
         let tick_start = Instant::now();
         let now = tick_start;
+        let control_slider_delay = self.flush_control_sliders(now);
         let frame_delay = || {
             Duration::from_millis(16)
                 .saturating_sub(tick_start.elapsed())
@@ -4589,6 +4719,9 @@ impl App {
         }
         if let Some(connect_delay) = control_connect_delay {
             delay = delay.min(connect_delay.max(Duration::from_millis(1)));
+        }
+        if let Some(slider_delay) = control_slider_delay {
+            delay = delay.min(slider_delay);
         }
         if volume_active {
             delay = delay.min(frame_delay());

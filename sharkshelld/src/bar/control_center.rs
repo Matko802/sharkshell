@@ -1014,6 +1014,10 @@ struct PendingSlider {
     seq: Option<i64>,
 }
 
+pub fn apply_slider_drag_delta(current: i64, delta: i64) -> i64 {
+    current.saturating_add(delta).max(0)
+}
+
 #[derive(Clone, Debug)]
 pub struct SliderQueue {
     next_seq: i64,
@@ -1263,8 +1267,8 @@ pub struct ControlCenter {
     pub connecting_step: usize,
     connecting_ssid: String,
     connecting_since: Instant,
-    slider_dragging: Option<ControlSlider>,
-    slider_drag_value: f32,
+    pub slider_dragging: Option<ControlSlider>,
+    pub slider_drag_value: f32,
     slider_held: HashMap<String, (f32, Instant)>,
     slider_anims: HashMap<String, ScalarAnim>,
     slider_waves: HashMap<String, SliderWaveAnim>,
@@ -1938,7 +1942,6 @@ impl ControlCenter {
         }
     }
 
-    #[allow(dead_code)]
     pub fn cancel_slider_drag(&mut self, now: Instant) {
         let Some(id) = self.slider_dragging.take() else {
             return;
@@ -1950,7 +1953,6 @@ impl ControlCenter {
         }
     }
 
-    #[allow(dead_code)]
     pub fn wheel_slider(&mut self, id: ControlSlider, next: f32, now: Instant) {
         let key = slider_key(id);
         let next = next.clamp(0.0, 1.0);
@@ -7661,6 +7663,37 @@ mod tests {
                 json!({"op": "audio.setMicVol", "value": 20, "seq": 506}),
             ]
         );
+    }
+
+    #[test]
+    fn slider_queue_keeps_final_value_and_monotonic_sequences() {
+        let start = Instant::now();
+        let mut queue = SliderQueue::new(900);
+        queue.queue(ControlSlider::Volume, 0.2, start);
+        queue.queue(ControlSlider::Volume, 0.4, start + Duration::from_millis(5));
+        queue.queue(ControlSlider::Volume, 0.8, start + Duration::from_millis(10));
+        queue.queue(ControlSlider::Brightness, 0.5, start + Duration::from_millis(12));
+        assert_eq!(
+            queue.flush_due(start + Duration::from_millis(30)),
+            vec![
+                json!({"op": "audio.setVol", "value": 80, "seq": 902}),
+                json!({"op": "brightness.set", "value": 0.5}),
+            ]
+        );
+        queue.queue(ControlSlider::Volume, 0.9, start + Duration::from_millis(40));
+        assert_eq!(
+            queue.flush_all(),
+            vec![json!({"op": "audio.setVol", "value": 90, "seq": 903})]
+        );
+    }
+
+    #[test]
+    fn slider_drag_counter_clamps_at_zero_and_saturates() {
+        assert_eq!(apply_slider_drag_delta(0, -1), 0);
+        assert_eq!(apply_slider_drag_delta(2, -1), 1);
+        assert_eq!(apply_slider_drag_delta(0, 1), 1);
+        assert_eq!(apply_slider_drag_delta(i64::MAX, 1), i64::MAX);
+        assert_eq!(apply_slider_drag_delta(i64::MIN, -1), 0);
     }
 
     fn pixmap_has_pixels(pixmap: &Pixmap) -> bool {
