@@ -13,20 +13,15 @@ pub const TILE_COLUMNS: usize = 4;
 pub const TILE_GAP: f32 = 10.0;
 pub const DRAG_THRESHOLD_SQ: f32 = 36.0;
 const LABEL_HEIGHTS: f32 = 14.0;
-#[allow(dead_code)]
 const CURVE_FAST_SPATIAL: [f32; 6] = [0.42, 1.67, 0.21, 0.9, 1.0, 1.0];
 const CURVE_DEFAULT_SPATIAL: [f32; 6] = [0.38, 1.21, 0.22, 1.0, 1.0, 1.0];
-#[allow(dead_code)]
 const CURVE_SLOW_EFFECTS: [f32; 6] = [0.34, 0.88, 0.34, 1.0, 1.0, 1.0];
-#[allow(dead_code)]
 const CURVE_DEFAULT_EFFECTS: [f32; 6] = [0.34, 0.8, 0.34, 1.0, 1.0, 1.0];
 const CURVE_FAST_EFFECTS: [f32; 6] = [0.31, 0.94, 0.34, 1.0, 1.0, 1.0];
-#[allow(dead_code)]
 const CURVE_STANDARD: [f32; 6] = [0.2, 0.0, 0.0, 1.0, 1.0, 1.0];
 const DURATION_FAST_SPATIAL: Duration = Duration::from_millis(350);
 const DURATION_DEFAULT_SPATIAL: Duration = Duration::from_millis(500);
 const DURATION_FAST_EFFECTS: Duration = Duration::from_millis(150);
-#[allow(dead_code)]
 const DURATION_DEFAULT_EFFECTS: Duration = Duration::from_millis(200);
 const DURATION_SLOW_EFFECTS: Duration = Duration::from_millis(300);
 const DURATION_PANEL_HEIGHT: Duration = Duration::from_millis(170);
@@ -224,6 +219,66 @@ fn fade(color: Color, opacity: f32) -> Color {
     }
 }
 
+fn control_radius(theme: &Theme, w: f32, h: f32) -> f32 {
+    theme.shape_full().min(w.min(h) / 2.0).max(0.0)
+}
+fn qt_darker(color: Color, factor: f32) -> Color {
+    if factor <= 0.0 {
+        return Color::TRANSPARENT;
+    }
+    let r = color.r as f32 / 255.0;
+    let g = color.g as f32 / 255.0;
+    let b = color.b as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    if max <= 0.0 {
+        return Color {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: color.a,
+        };
+    }
+    let mut hue = if delta <= 0.0 {
+        0.0
+    } else if (max - r).abs() < 1e-6 {
+        60.0 * (((g - b) / delta) % 6.0)
+    } else if (max - g).abs() < 1e-6 {
+        60.0 * ((b - r) / delta + 2.0)
+    } else {
+        60.0 * ((r - g) / delta + 4.0)
+    };
+    if hue < 0.0 {
+        hue += 360.0;
+    }
+    let saturation = if max > 0.0 { delta / max } else { 0.0 };
+    let value = (max / factor).clamp(0.0, 1.0);
+    let c = value * saturation;
+    let x = c * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
+    let m = value - c;
+    let (r2, g2, b2) = if hue < 60.0 {
+        (c, x, 0.0)
+    } else if hue < 120.0 {
+        (x, c, 0.0)
+    } else if hue < 180.0 {
+        (0.0, c, x)
+    } else if hue < 240.0 {
+        (0.0, x, c)
+    } else if hue < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    Color {
+        r: ((r2 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        g: ((g2 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        b: ((b2 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        a: color.a,
+    }
+}
+
+
 fn rect_close(a: Rect, b: Rect) -> bool {
     (a.x - b.x).abs() < 0.01
         && (a.y - b.y).abs() < 0.01
@@ -259,6 +314,25 @@ pub(crate) fn slider_key(id: ControlSlider) -> String {
         ControlSlider::Brightness => "slider:brightness".to_string(),
         ControlSlider::Stream(id) => format!("slider:stream:{id}"),
     }
+}
+
+pub fn hit_has_ripple(hit: &ControlHit) -> bool {
+    matches!(
+        hit,
+        ControlHit::Header(_)
+            | ControlHit::VolumeMute
+            | ControlHit::VolumeExpand
+            | ControlHit::MicMute
+            | ControlHit::StreamMute(_)
+            | ControlHit::TileCircle(_)
+            | ControlHit::TileBody(_)
+            | ControlHit::TileRemove(_)
+            | ControlHit::TileResize(_)
+            | ControlHit::UnusedTile(_)
+            | ControlHit::NetworkClose
+            | ControlHit::NetworkRefresh
+            | ControlHit::NetworkForget(_)
+    )
 }
 
 pub(crate) fn hit_key(hit: &ControlHit) -> String {
@@ -3174,10 +3248,29 @@ impl ControlLayout {
     }
 }
 
-fn draw_hit_state(
+fn animated_label_color(
+    state: &mut ControlCenter,
+    key: &str,
+    color: Color,
+    now: Instant,
+    opacity: f32,
+) -> Color {
+    let animated = state.color_anim(
+        key,
+        color,
+        now,
+        DURATION_FAST_EFFECTS,
+        Ease::Curve(&CURVE_FAST_EFFECTS),
+    );
+    fade(animated, opacity)
+}
+
+fn draw_state_layer(
     painter: &mut Painter<'_>,
     state: &mut ControlCenter,
     hit: &ControlHit,
+    base_w: f32,
+    base_h: f32,
     rect: Rect,
     radius: f32,
     fg: Color,
@@ -3187,41 +3280,50 @@ fn draw_hit_state(
     let key = hit_key(hit);
     let hovered = state.hover.as_ref() == Some(hit);
     let pressed = state.pressed.as_ref() == Some(hit);
-    let target = if pressed {
-        blend(fg, 0.12)
-    } else if hovered {
-        blend(fg, 0.08)
-    } else {
-        Color::TRANSPARENT
-    };
-    let state_bg = state.color_anim(
-        &format!("{key}:state"),
-        target,
+    let fg_anim = state.color_anim(
+        &format!("{key}:state-color"),
+        fg,
         now,
-        DURATION_DEFAULT_EFFECTS,
-        Ease::Curve(&CURVE_DEFAULT_EFFECTS),
+        DURATION_SLOW_EFFECTS,
+        Ease::Curve(&CURVE_SLOW_EFFECTS),
     );
-    let state_bg = fade(state_bg, opacity);
+    let state_target = if hovered || pressed { 0.08 } else { 0.0 };
+    let state_opacity = state
+        .scalar_anim(
+            &format!("{key}:state-opacity"),
+            state_target,
+            now,
+            DURATION_DEFAULT_EFFECTS,
+            Ease::Curve(&CURVE_DEFAULT_EFFECTS),
+        )
+        .clamp(0.0, 1.0);
+    let state_bg = fade(blend(fg_anim, state_opacity), opacity);
     if state_bg.a > 0 {
         painter.fill_rrect(rect.x, rect.y, rect.w, rect.h, radius, state_bg);
     }
     if let Some((press_x, press_y, circle_radius, alpha)) =
-        state.ripple(&key, rect.w, rect.h, now, pressed)
+        state.ripple(&key, base_w, base_h, now, pressed)
     {
-        painter.fill_circle_clipped(
+        let sx = if base_w > 0.0 { rect.w / base_w } else { 1.0 };
+        let sy = if base_h > 0.0 { rect.h / base_h } else { 1.0 };
+        let scale = ((sx * sy).max(0.0)).sqrt().max(0.0001);
+        let end_radius = ripple_end_radius(press_x, press_y, base_w, base_h);
+        painter.fill_ripple_circle_clipped(
             rect.x,
             rect.y,
             rect.w,
             rect.h,
             radius,
-            rect.x + press_x,
-            rect.y + press_y,
-            circle_radius,
-            fade(blend(fg, alpha), opacity),
+            rect.x + press_x * sx,
+            rect.y + press_y * sy,
+            circle_radius * scale,
+            end_radius * scale,
+            fade(blend(fg_anim, alpha), opacity),
         );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_round_control(
     painter: &mut Painter<'_>,
     state: &mut ControlCenter,
@@ -3233,10 +3335,35 @@ fn draw_round_control(
     icon: &str,
     icon_size: f32,
     rotation: f32,
+    revealed: bool,
     now: Instant,
     opacity: f32,
 ) {
     let key = hit_key(hit);
+    let pressed = state.pressed.as_ref() == Some(hit);
+    let reveal_opacity = state
+        .scalar_anim(
+            &format!("{key}:reveal-opacity"),
+            if revealed { 1.0 } else { 0.0 },
+            now,
+            DURATION_FAST_EFFECTS,
+            Ease::Curve(&CURVE_FAST_EFFECTS),
+        )
+        .clamp(0.0, 1.0);
+    let scale_target =
+        (if revealed { 1.0 } else { 0.6 }) * (if pressed { 0.93 } else { 1.0 });
+    let button_scale = state
+        .scalar_anim(
+            &format!("{key}:scale"),
+            scale_target,
+            now,
+            DURATION_FAST_SPATIAL,
+            Ease::Curve(&CURVE_FAST_SPATIAL),
+        )
+        .max(0.0001);
+    let visual = scaled_rect(rect, button_scale);
+    let visual_radius = radius * button_scale;
+    let total_opacity = opacity * reveal_opacity;
     let bg = state.color_anim(
         &key,
         base_bg,
@@ -3244,18 +3371,40 @@ fn draw_round_control(
         DURATION_FAST_EFFECTS,
         Ease::Curve(&CURVE_FAST_EFFECTS),
     );
-    let bg = fade(bg, opacity);
+    let bg = fade(bg, total_opacity);
     if bg.a > 0 {
-        painter.fill_rrect(rect.x, rect.y, rect.w, rect.h, radius, bg);
+        painter.fill_rrect(
+            visual.x,
+            visual.y,
+            visual.w,
+            visual.h,
+            visual_radius,
+            bg,
+        );
     }
-    draw_hit_state(painter, state, hit, rect, radius, fg, now, opacity);
-    let cx = rect.x + rect.w / 2.0;
-    let cy = rect.y + rect.h / 2.0;
-    let icon_color = fade(fg, opacity);
+    draw_state_layer(
+        painter,
+        state,
+        hit,
+        rect.w,
+        rect.h,
+        visual,
+        visual_radius,
+        fg,
+        now,
+        total_opacity,
+    );
+    if total_opacity <= 0.001 {
+        return;
+    }
+    let cx = visual.x + visual.w / 2.0;
+    let cy = visual.y + visual.h / 2.0;
+    let icon_color = fade(fg, total_opacity);
+    let icon_px = icon_size * button_scale;
     if rotation.abs() < 0.01 {
-        painter.draw_material_icon(icon, cx, cy, icon_size, icon_color);
+        painter.draw_material_icon(icon, cx, cy, icon_px, icon_color);
     } else {
-        painter.draw_material_icon_rotated(icon, cx, cy, icon_size, icon_color, rotation);
+        painter.draw_material_icon_rotated(icon, cx, cy, icon_px, icon_color, rotation);
     }
 }
 
@@ -3268,7 +3417,7 @@ fn draw_control_header(
 ) {
     let origin_x = layout.margin;
     let origin_y = layout.content_y;
-    let radius = theme.shape_full();
+    let radius = control_radius(theme, 30.0, 30.0);
     let settings_rect = Rect::new(origin_x, origin_y, 30.0, 30.0);
     let edit_rect = Rect::new(origin_x + 34.0, origin_y, 30.0, 30.0);
     let power_rect = Rect::new(
@@ -3288,6 +3437,7 @@ fn draw_control_header(
         "settings",
         19.0,
         0.0,
+        true,
         now,
         1.0,
     );
@@ -3314,6 +3464,7 @@ fn draw_control_header(
         edit_icon,
         18.0,
         0.0,
+        true,
         now,
         1.0,
     );
@@ -3328,6 +3479,7 @@ fn draw_control_header(
         "shutdown",
         19.0,
         0.0,
+        true,
         now,
         1.0,
     );
@@ -3351,7 +3503,24 @@ fn draw_slider(
     } else {
         (0.0, 0.0)
     };
-    let primary = fade(theme.primary, opacity);
+    let key = slider_key(id);
+    let primary = fade(
+        state.color_anim(
+            &format!("{key}:primary"),
+            theme.primary,
+            now,
+            DURATION_SLOW_EFFECTS,
+            Ease::Curve(&CURVE_SLOW_EFFECTS),
+        ),
+        opacity,
+    );
+    let remaining_color = state.color_anim(
+        &format!("{key}:remaining"),
+        theme.secondary_container,
+        now,
+        DURATION_SLOW_EFFECTS,
+        Ease::Curve(&CURVE_SLOW_EFFECTS),
+    );
     let s = scale.max(0.01);
     let height = rect.h.max(1.0);
     let track_h = even(height / 6.0, s);
@@ -3374,18 +3543,13 @@ fn draw_slider(
     let remaining_w = (right - remaining_x).max(0.0);
     let remaining_opacity = ((right - remaining_x).clamp(0.0, 16.0) / 16.0).clamp(0.0, 1.0);
     if remaining_w > 0.0 && remaining_opacity > 0.0 {
-        let remaining = Color {
-            a: (theme.secondary_container.a as f32 * remaining_opacity * opacity)
-                .round()
-                .clamp(0.0, 255.0) as u8,
-            ..theme.secondary_container
-        };
+        let remaining = fade(remaining_color, remaining_opacity * opacity);
         painter.fill_rrect(
             remaining_x,
             cy - track_h / 2.0,
             remaining_w,
             track_h,
-            theme.shape_full(),
+            control_radius(theme, remaining_w, track_h),
             remaining,
         );
     }
@@ -3412,14 +3576,14 @@ fn draw_slider(
                 points.push((left + end, cy + amplitude * angle.sin()));
             }
             if points.len() >= 2 {
-                painter.stroke_polyline(&points, track_h, primary);
+                painter.stroke_polyline_caps(&points, track_h, primary, theme.shape_full() > 0.0);
             } else if points.len() == 1 {
                 painter.fill_rrect(
                     left,
                     cy - track_h / 2.0,
                     fill,
                     track_h,
-                    theme.shape_full(),
+                    control_radius(theme, fill, track_h),
                     primary,
                 );
             }
@@ -3429,7 +3593,7 @@ fn draw_slider(
                 cy - track_h / 2.0,
                 fill,
                 track_h,
-                theme.shape_full(),
+                control_radius(theme, fill, track_h),
                 primary,
             );
         }
@@ -3439,7 +3603,7 @@ fn draw_slider(
         cy - handle_h / 2.0,
         handle_w,
         handle_h,
-        theme.shape_full(),
+        control_radius(theme, handle_w, handle_h),
         primary,
     );
     shown
@@ -3469,7 +3633,8 @@ fn draw_audio_rows(
 ) {
     let origin_x = layout.margin;
     let origin_y = layout.content_y;
-    let radius = theme.shape_full();
+    let row_radius = control_radius(theme, 36.0, 36.0);
+    let expand_radius = control_radius(theme, 30.0, 30.0);
     let has_streams = !daemon.audio.streams.is_empty();
 
     let volume_y = origin_y + layout.volume_y;
@@ -3491,12 +3656,13 @@ fn draw_audio_rows(
         state,
         &ControlHit::VolumeMute,
         volume_button,
-        radius,
+        row_radius,
         volume_bg,
         volume_fg,
         volume_icon,
         20.0,
         0.0,
+        true,
         now,
         1.0,
     );
@@ -3546,12 +3712,13 @@ fn draw_audio_rows(
             state,
             &ControlHit::VolumeExpand,
             expand_rect,
-            radius,
+            expand_radius,
             Color::TRANSPARENT,
             theme.on_surface,
             "expand_more",
             20.0,
             rotation,
+            true,
             now,
             1.0,
         );
@@ -3575,12 +3742,13 @@ fn draw_audio_rows(
         state,
         &ControlHit::MicMute,
         mic_button,
-        radius,
+        row_radius,
         mic_bg,
         mic_fg,
         audio_mic_icon(daemon),
         20.0,
         0.0,
+        true,
         now,
         1.0,
     );
@@ -3619,7 +3787,7 @@ fn draw_audio_rows(
             brightness_button.y,
             brightness_button.w,
             brightness_button.h,
-            radius,
+            row_radius,
             theme.secondary_container,
         );
         painter.draw_material_icon(
@@ -3750,17 +3918,30 @@ fn draw_app_volume(
     let inner_width = (layout.content_width - 20.0).max(0.0);
     let muted = fade(theme.on_surface_variant, opacity);
     let accent = fade(theme.primary, opacity);
-    let on = fade(theme.on_surface, opacity);
     let header_mid = y + 10.0 + LABEL_HEIGHTS / 2.0;
-    painter.draw_text_left("Application volume", inner_x, header_mid, 11.0, muted);
+    let header_color = animated_label_color(
+        state,
+        "app:header:label",
+        theme.on_surface_variant,
+        now,
+        opacity,
+    );
+    painter.draw_text_left("Application volume", inner_x, header_mid, 11.0, header_color);
     if streams.is_empty() {
         let empty_mid = y + 10.0 + LABEL_HEIGHTS + 8.0 + LABEL_HEIGHTS / 2.0;
+        let empty_color = animated_label_color(
+            state,
+            "app:empty:label",
+            theme.on_surface_variant,
+            now,
+            opacity,
+        );
         painter.draw_text_centered(
             "No applications playing audio",
             inner_x + inner_width / 2.0,
             empty_mid,
             11.0,
-            muted,
+            empty_color,
         );
     } else {
         let row_start = y + 10.0 + LABEL_HEIGHTS + 8.0;
@@ -3783,12 +3964,13 @@ fn draw_app_volume(
                 state,
                 &ControlHit::StreamMute(stream.id),
                 button_rect,
-                theme.shape_full(),
+                control_radius(theme, 34.0, 34.0),
                 button_bg,
                 button_fg,
                 stream_icon(stream.level, stream.muted),
                 18.0,
                 0.0,
+                true,
                 now,
                 opacity,
             );
@@ -3800,12 +3982,23 @@ fn draw_app_volume(
                 stream.name.as_str()
             };
             if middle_width > 0.0 {
+                let name_color = animated_label_color(
+                    state,
+                    &format!("stream:{}:label", stream.id),
+                    if muted_stream {
+                        theme.on_surface_variant
+                    } else {
+                        theme.on_surface
+                    },
+                    now,
+                    opacity,
+                );
                 painter.draw_text_elided(
                     name,
                     middle_x,
                     row_y + 7.0,
                     11.0,
-                    if muted_stream { muted } else { on },
+                    name_color,
                     middle_width,
                 );
             }
@@ -3918,9 +4111,7 @@ fn draw_tile_snapshot(
     }
     let total_zoom = zoom * state_scale;
     let visual = scaled_rect(rect, total_zoom);
-    let radius = (theme.shape_full().min(rect.w.min(rect.h) / 2.0) * total_zoom)
-        .min(visual.w / 2.0)
-        .min(visual.h / 2.0);
+    let radius = control_radius(theme, rect.w, rect.h) * total_zoom;
     let bg_target = if snapshot.checked {
         theme.primary
     } else {
@@ -3943,10 +4134,12 @@ fn draw_tile_snapshot(
         } else {
             theme.on_surface
         };
-        draw_hit_state(
+        draw_state_layer(
             painter,
             state,
             &ControlHit::TileBody(id),
+            rect.w,
+            rect.h,
             visual,
             radius,
             body_fg,
@@ -3982,7 +4175,8 @@ fn draw_tile_snapshot(
                 circle_size,
             );
             let circle_visual = map_rect(circle_base);
-            let circle_radius = circle_visual.w.min(circle_visual.h) / 2.0;
+            let circle_radius =
+                control_radius(theme, circle_base.w, circle_base.h) * total_zoom;
             let circle_target = if snapshot.checked {
                 theme.on_primary
             } else {
@@ -4012,10 +4206,12 @@ fn draw_tile_snapshot(
                 } else {
                     theme.on_surface
                 };
-                draw_hit_state(
+                draw_state_layer(
                     painter,
                     state,
                     &ControlHit::TileCircle(id),
+                    circle_base.w,
+                    circle_base.h,
                     circle_visual,
                     circle_radius,
                     circle_fg,
@@ -4078,53 +4274,49 @@ fn draw_tile_snapshot(
             opacity,
         );
     }
-    if editing && !dragging {
-        let remove_rect = map_rect(Rect::new(rect.x, rect.y, 22.0, 22.0));
-        let remove_radius = (theme.shape_full() * total_zoom)
-            .min(remove_rect.w / 2.0)
-            .min(remove_rect.h / 2.0);
-        draw_round_control(
-            painter,
-            state,
-            &ControlHit::TileRemove(id),
-            remove_rect,
-            remove_radius,
-            theme.secondary_container,
-            theme.on_secondary_container,
-            "remove",
-            13.0 * total_zoom,
-            0.0,
-            now,
-            opacity,
-        );
-        let resize_rect = map_rect(Rect::new(
-            rect.x + rect.w - 22.0,
-            rect.y + rect.h - 22.0,
-            22.0,
-            22.0,
-        ));
-        let resize_radius = (theme.shape_full() * total_zoom)
-            .min(resize_rect.w / 2.0)
-            .min(resize_rect.h / 2.0);
-        draw_round_control(
-            painter,
-            state,
-            &ControlHit::TileResize(id),
-            resize_rect,
-            resize_radius,
-            theme.secondary_container,
-            theme.on_secondary_container,
-            if wide {
-                "collapse_content"
-            } else {
-                "expand_content"
-            },
-            13.0 * total_zoom,
-            0.0,
-            now,
-            opacity,
-        );
-    }
+    let revealed = editing && !dragging;
+    let edit_radius = control_radius(theme, 22.0, 22.0) * total_zoom;
+    let remove_rect = map_rect(Rect::new(rect.x, rect.y, 22.0, 22.0));
+    draw_round_control(
+        painter,
+        state,
+        &ControlHit::TileRemove(id),
+        remove_rect,
+        edit_radius,
+        theme.secondary_container,
+        theme.on_secondary_container,
+        "remove",
+        13.0 * total_zoom,
+        0.0,
+        revealed,
+        now,
+        opacity,
+    );
+    let resize_rect = map_rect(Rect::new(
+        rect.x + rect.w - 22.0,
+        rect.y + rect.h - 22.0,
+        22.0,
+        22.0,
+    ));
+    draw_round_control(
+        painter,
+        state,
+        &ControlHit::TileResize(id),
+        resize_rect,
+        edit_radius,
+        theme.secondary_container,
+        theme.on_secondary_container,
+        if wide {
+            "collapse_content"
+        } else {
+            "expand_content"
+        },
+        13.0 * total_zoom,
+        0.0,
+        revealed,
+        now,
+        opacity,
+    );
 }
 
 fn draw_current_tile(
@@ -4203,9 +4395,7 @@ fn draw_tile_grid(
                     Ease::Curve(&CURVE_FAST_SPATIAL),
                 );
                 let visual = scaled_rect(rect, zoom);
-                let radius = (theme.shape_full().min(rect.w.min(rect.h) / 2.0) * zoom)
-                    .min(visual.w / 2.0)
-                    .min(visual.h / 2.0);
+                let radius = control_radius(theme, rect.w, rect.h) * zoom;
                 let color = fade(theme.outline_variant_role, 0.55 * opacity);
                 painter.stroke_rrect(
                     visual.x,
@@ -4257,7 +4447,7 @@ fn draw_tile_grid(
         draw_current_tile(painter, state, theme, snapshot, layout, now);
     }
     if let Some(rect) = layout.drag_target_rect {
-        let radius = theme.shape_full().min(rect.w.min(rect.h) / 2.0);
+        let radius = control_radius(theme, rect.w, rect.h);
         painter.stroke_rrect(
             rect.x,
             rect.y,
@@ -4328,32 +4518,52 @@ fn draw_unused_tiles(
             Ease::Curve(&CURVE_FAST_SPATIAL),
         );
         let visual = scaled_rect(base_rect, zoom);
-        draw_round_control(
+        let radius = control_radius(theme, slot_size, slot_size) * zoom;
+        let bg = fade(theme.surface_container_highest, opacity);
+        if bg.a > 0 {
+            painter.fill_rrect(visual.x, visual.y, visual.w, visual.h, radius, bg);
+        }
+        draw_state_layer(
             painter,
             state,
             &ControlHit::UnusedTile(*id),
+            base_rect.w,
+            base_rect.h,
             visual,
-            theme.shape_full().min(slot_size / 2.0),
-            theme.surface_container_highest,
+            radius,
             theme.on_surface,
-            tile_icon(*id, daemon),
-            22.0,
-            0.0,
             now,
             opacity,
         );
+        let icon_color = fade(theme.on_surface, opacity);
+        if icon_color.a > 0 {
+            painter.draw_material_icon(
+                tile_icon(*id, daemon),
+                visual.x + visual.w / 2.0,
+                visual.y + visual.h / 2.0,
+                22.0 * zoom,
+                icon_color,
+            );
+        }
         let label = tile_label(*id, daemon);
         let text = if painter.text_width(label, 10.0) > slot_size {
             painter.truncate_elided(label, 10.0, slot_size)
         } else {
             label.to_string()
         };
+        let label_color = animated_label_color(
+            state,
+            &format!("unused:{}:label", id.as_str()),
+            theme.on_surface_variant,
+            now,
+            opacity,
+        );
         painter.draw_text_centered(
             &text,
             x + slot_size / 2.0,
             button_y + slot_size + 4.0 + 6.0,
             10.0,
-            fade(theme.on_surface_variant, opacity),
+            label_color,
         );
     }
     set_content_clip(
@@ -4366,6 +4576,20 @@ fn draw_unused_tiles(
         f32::NEG_INFINITY,
         f32::INFINITY,
     );
+}
+
+fn eth_toggle_stroke(pressed: bool, checked: bool) -> [(f32, f32); 4] {
+    if pressed {
+        if checked {
+            [(0.2, 0.5), (0.4, 0.5), (0.4, 0.5), (0.8, 0.5)]
+        } else {
+            [(0.2, 0.5), (0.8, 0.5), (0.2, 0.5), (0.8, 0.5)]
+        }
+    } else if checked {
+        [(0.15, 0.5), (0.4, 0.7), (0.4, 0.7), (0.85, 0.2)]
+    } else {
+        [(0.15, 0.15), (0.85, 0.85), (0.15, 0.85), (0.85, 0.15)]
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4397,10 +4621,10 @@ fn draw_eth_toggle(
         &format!("{key}:track"),
         bg_target,
         now,
-        DURATION_DEFAULT_EFFECTS,
-        Ease::Curve(&CURVE_DEFAULT_EFFECTS),
+        DURATION_SLOW_EFFECTS,
+        Ease::Curve(&CURVE_SLOW_EFFECTS),
     );
-    let radius = (rect.h / 2.0).min(theme.shape_full());
+    let radius = control_radius(theme, rect.w, rect.h);
     painter.fill_rrect(
         rect.x,
         rect.y,
@@ -4409,12 +4633,6 @@ fn draw_eth_toggle(
         radius,
         fade(bg, opacity),
     );
-    let hit_fg = if checked {
-        theme.primary
-    } else {
-        theme.on_surface
-    };
-    draw_hit_state(painter, state, hit, rect, radius, hit_fg, now, opacity);
     let handle_size = even((rect.h - 4.0).max(0.0), scale).min(rect.w).max(0.0);
     if handle_size <= 0.0 {
         return;
@@ -4433,11 +4651,12 @@ fn draw_eth_toggle(
     );
     let handle_x = rect.x + handle_offset;
     let handle_y = rect.y + (rect.h - handle_size) / 2.0;
+    let handle_radius = control_radius(theme, handle_size, handle_size);
     let handle_target = if !usable {
         if checked {
-            theme.bg
+            theme.surface
         } else {
-            fade(theme.on_surface, 0.12)
+            blend(theme.on_surface, 0.12)
         }
     } else if checked {
         theme.on_primary
@@ -4448,17 +4667,55 @@ fn draw_eth_toggle(
         &format!("{key}:handle-color"),
         handle_target,
         now,
-        DURATION_DEFAULT_EFFECTS,
-        Ease::Curve(&CURVE_DEFAULT_EFFECTS),
+        DURATION_SLOW_EFFECTS,
+        Ease::Curve(&CURVE_SLOW_EFFECTS),
     );
     painter.fill_rrect(
         handle_x,
         handle_y,
         handle_size,
         handle_size,
-        (handle_size / 2.0).min(theme.shape_full()),
+        handle_radius,
         fade(handle_color, opacity),
     );
+    let pressed = usable && state.pressed.as_ref() == Some(hit);
+    let hovered = usable && state.hover.as_ref() == Some(hit);
+    let overlay_target = if pressed {
+        0.1
+    } else if hovered {
+        0.08
+    } else {
+        0.0
+    };
+    let overlay_opacity = state.scalar_anim(
+        &format!("{key}:overlay"),
+        overlay_target,
+        now,
+        DURATION_DEFAULT_EFFECTS,
+        Ease::Curve(&CURVE_DEFAULT_EFFECTS),
+    );
+    if overlay_opacity > 0.001 {
+        let overlay_target = if checked {
+            theme.primary
+        } else {
+            theme.on_surface
+        };
+        let overlay_color = state.color_anim(
+            &format!("{key}:overlay-color"),
+            overlay_target,
+            now,
+            DURATION_SLOW_EFFECTS,
+            Ease::Curve(&CURVE_SLOW_EFFECTS),
+        );
+        painter.fill_rrect(
+            handle_x,
+            handle_y,
+            handle_size,
+            handle_size,
+            handle_radius,
+            fade(blend(overlay_color, overlay_opacity), opacity),
+        );
+    }
     let icon_size = even((handle_size - 12.0).max(0.0), scale).max(0.0);
     if icon_size <= 0.0 {
         return;
@@ -4478,55 +4735,58 @@ fn draw_eth_toggle(
         &format!("{key}:icon"),
         stroke_target,
         now,
-        DURATION_DEFAULT_EFFECTS,
-        Ease::Curve(&CURVE_DEFAULT_EFFECTS),
+        DURATION_SLOW_EFFECTS,
+        Ease::Curve(&CURVE_SLOW_EFFECTS),
     );
     let stroke = fade(stroke_color, opacity);
     if stroke.a == 0 {
         return;
     }
-    let icon_x = handle_x + handle_size / 2.0 - icon_size / 2.0;
-    let icon_y = handle_y + handle_size / 2.0 - icon_size / 2.0;
     let w = icon_size;
     let h = icon_size;
-    let pressed = state.pressed.as_ref() == Some(hit);
-    if pressed {
-        painter.stroke_polyline(
-            &[
-                (icon_x + w * 0.2, icon_y + h / 2.0),
-                (icon_x + w * 0.8, icon_y + h / 2.0),
-            ],
-            2.4,
-            stroke,
+    let [start1, end1, start2, end2] = eth_toggle_stroke(pressed, checked);
+    let mut point = |name: &str, (fx, fy): (f32, f32)| -> (f32, f32) {
+        let x = state.scalar_anim(
+            &format!("{key}:stroke:{name}:x"),
+            fx * w,
+            now,
+            DURATION_FAST_SPATIAL,
+            Ease::Curve(&CURVE_FAST_SPATIAL),
         );
-    } else if checked {
-        painter.stroke_polyline(
-            &[
-                (icon_x + w * 0.15, icon_y + h * 0.5),
-                (icon_x + w * 0.4, icon_y + h * 0.7),
-                (icon_x + w * 0.85, icon_y + h * 0.15),
-            ],
-            2.4,
-            stroke,
+        let y = state.scalar_anim(
+            &format!("{key}:stroke:{name}:y"),
+            fy * h,
+            now,
+            DURATION_FAST_SPATIAL,
+            Ease::Curve(&CURVE_FAST_SPATIAL),
         );
-    } else {
-        painter.stroke_polyline(
-            &[
-                (icon_x + w * 0.15, icon_y + h * 0.15),
-                (icon_x + w * 0.85, icon_y + h * 0.85),
-            ],
-            2.4,
-            stroke,
-        );
-        painter.stroke_polyline(
-            &[
-                (icon_x + w * 0.15, icon_y + h * 0.85),
-                (icon_x + w * 0.85, icon_y + h * 0.15),
-            ],
-            2.4,
-            stroke,
-        );
-    }
+        (x, y)
+    };
+    let start1 = point("start1", start1);
+    let end1 = point("end1", end1);
+    let start2 = point("start2", start2);
+    let end2 = point("end2", end2);
+    let icon_x = handle_x + handle_size / 2.0 - icon_size / 2.0;
+    let icon_y = handle_y + handle_size / 2.0 - icon_size / 2.0;
+    let round_cap = theme.shape_full() > 0.0;
+    painter.stroke_polyline_caps(
+        &[
+            (icon_x + start1.0, icon_y + start1.1),
+            (icon_x + end1.0, icon_y + end1.1),
+        ],
+        2.4,
+        stroke,
+        round_cap,
+    );
+    painter.stroke_polyline_caps(
+        &[
+            (icon_x + start2.0, icon_y + start2.1),
+            (icon_x + end2.0, icon_y + end2.1),
+        ],
+        2.4,
+        stroke,
+        round_cap,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4544,45 +4804,20 @@ fn draw_network_row(
     let active = network_row_is_active(daemon, network);
     let connecting = daemon.net_connecting == ssid;
     let needs_password = network_row_needs_password(daemon, network);
-    let on = fade(theme.on_surface, opacity);
     let muted = fade(theme.on_surface_variant, opacity);
     let accent = fade(theme.primary, opacity);
-    let radius = (row.h / 2.0).min(theme.shape_full());
+    let radius = control_radius(theme, row.w, row.h);
     let hit = ControlHit::NetworkRow(ssid.to_string());
     let key = hit_key(&hit);
     let highlighted = state.hover.as_ref() == Some(&hit) || state.pressed.as_ref() == Some(&hit);
-    let track_target = if highlighted {
-        theme.secondary_container
-    } else {
-        Color::TRANSPARENT
-    };
-    let track = fade(
-        state.color_anim(
-            &format!("{key}:track"),
-            track_target,
-            now,
-            DURATION_FAST_EFFECTS,
-            Ease::Curve(&CURVE_FAST_EFFECTS),
-        ),
-        opacity,
-    );
-    if track.a > 0 {
-        painter.fill_rrect(row.x, row.y, row.w, row.h, radius, track);
-    }
-    let pressed = state.pressed.as_ref() == Some(&hit);
-    if let Some((press_x, press_y, circle_radius, alpha)) =
-        state.ripple(&key, row.w, row.h, now, pressed)
-    {
-        painter.fill_circle_clipped(
+    if highlighted {
+        painter.fill_rrect(
             row.x,
             row.y,
             row.w,
             row.h,
             radius,
-            row.x + press_x,
-            row.y + press_y,
-            circle_radius,
-            fade(blend(theme.on_surface, alpha), opacity),
+            fade(theme.secondary_container, opacity),
         );
     }
     let mid_y = row.y + row.h / 2.0;
@@ -4608,12 +4843,13 @@ fn draw_network_row(
             state,
             &ControlHit::NetworkForget(ssid.to_string()),
             forget_rect,
-            (forget_rect.w / 2.0).min(theme.shape_full()),
+            control_radius(theme, 22.0, 22.0),
             Color::TRANSPARENT,
             muted,
             "trash",
             13.0,
             0.0,
+            true,
             now,
             opacity,
         );
@@ -4634,12 +4870,23 @@ fn draw_network_row(
     let label_x = row.x + 32.0;
     let label_width = (cursor - label_x).max(0.0);
     if label_width > 0.0 {
+        let label_color = state.color_anim(
+            &format!("{key}:label"),
+            if active || connecting {
+                theme.on_surface
+            } else {
+                theme.on_surface_variant
+            },
+            now,
+            DURATION_FAST_EFFECTS,
+            Ease::Curve(&CURVE_FAST_EFFECTS),
+        );
         painter.draw_text_elided(
             ssid,
             label_x,
             mid_y,
             12.0,
-            if active || connecting { on } else { muted },
+            fade(label_color, opacity),
             label_width,
         );
     }
@@ -4698,24 +4945,25 @@ fn draw_network(
     let on = fade(theme.on_surface, opacity);
     let muted = fade(theme.on_surface_variant, opacity);
     let accent = fade(theme.primary, opacity);
-    let accent_fg = fade(theme.on_primary, opacity);
-    let error = fade(theme.error, opacity);
     let track = fade(theme.secondary_container, opacity);
     let header_y = origin_y + plan.header_y;
     let header_mid = header_y + 13.0;
-    let network_width = painter.draw_text_left("Network", inner_x, header_mid, 12.0, on);
+    let title_color =
+        animated_label_color(state, "net:header:title", theme.on_surface, now, opacity);
+    let network_width = painter.draw_text_left("Network", inner_x, header_mid, 12.0, title_color);
     let close_rect = Rect::new(inner_x + inner_width - 26.0, header_y, 26.0, 26.0);
     draw_round_control(
         painter,
         state,
         &ControlHit::NetworkClose,
         close_rect,
-        13.0_f32.min(theme.shape_full()),
+        control_radius(theme, 26.0, 26.0),
         Color::TRANSPARENT,
         theme.on_surface,
         "pan-up",
         16.0,
         0.0,
+        true,
         now,
         opacity,
     );
@@ -4727,12 +4975,13 @@ fn draw_network(
             state,
             &ControlHit::NetworkRefresh,
             refresh_rect,
-            13.0_f32.min(theme.shape_full()),
+            control_radius(theme, 26.0, 26.0),
             Color::TRANSPARENT,
             theme.on_surface,
             "refresh",
             16.0,
             0.0,
+            true,
             now,
             opacity,
         );
@@ -4747,12 +4996,14 @@ fn draw_network(
         let error_x = (status_right - error_width).max(inner_x);
         let available = (status_right - error_x).max(0.0);
         if available > 0.0 {
+            let error_color =
+                animated_label_color(state, "net:header:error", theme.error, now, opacity);
             painter.draw_text_elided(
                 &daemon.net_last_error,
                 error_x,
                 header_mid,
                 10.0,
-                error,
+                error_color,
                 available,
             );
         }
@@ -4769,23 +5020,37 @@ fn draw_network(
         let status_x = inner_x + network_width + 6.0;
         let status_width = (status_right - status_x).min(130.0).max(0.0);
         if status_width > 0.0 {
+            let status_color = animated_label_color(
+                state,
+                "net:header:status",
+                theme.on_surface_variant,
+                now,
+                opacity,
+            );
             painter.draw_text_elided(
                 &status_text,
                 status_x,
                 header_mid,
                 11.0,
-                muted,
+                status_color,
                 status_width,
             );
         }
     }
     if let Some(label_y) = plan.eth_label_y {
+        let eth_title_color = animated_label_color(
+            state,
+            "net:eth:label",
+            theme.on_surface_variant,
+            now,
+            opacity,
+        );
         painter.draw_text_left(
             "Ethernet",
             inner_x,
             origin_y + label_y + LABEL_HEIGHTS / 2.0,
             11.0,
-            muted,
+            eth_title_color,
         );
     }
     for (index, device) in daemon.net_eth.iter().enumerate() {
@@ -4794,7 +5059,7 @@ fn draw_network(
         };
         let row_y = origin_y + row_top;
         let row_rect = Rect::new(inner_x, row_y, inner_width, 34.0);
-        let row_radius = (row_rect.h / 2.0).min(theme.shape_full());
+        let row_radius = control_radius(theme, row_rect.w, row_rect.h);
         painter.fill_rrect(
             row_rect.x,
             row_rect.y,
@@ -4825,12 +5090,26 @@ fn draw_network(
         let text_x = inner_x + 10.0 + 15.0 + 8.0;
         let text_width = (inner_right - 4.0 - 52.0 - 8.0 - text_x).max(0.0);
         if text_width > 0.0 {
+            let name_color = animated_label_color(
+                state,
+                &format!("net:eth:{}:name", device.name),
+                theme.on_surface,
+                now,
+                opacity,
+            );
+            let state_color = animated_label_color(
+                state,
+                &format!("net:eth:{}:state", device.name),
+                theme.on_surface_variant,
+                now,
+                opacity,
+            );
             painter.draw_text_elided(
                 &device.name,
                 text_x,
                 row_y + 11.5,
                 12.0,
-                on,
+                name_color,
                 text_width,
             );
             painter.draw_text_elided(
@@ -4838,7 +5117,7 @@ fn draw_network(
                 text_x,
                 row_y + 24.5,
                 10.0,
-                muted,
+                state_color,
                 text_width,
             );
         }
@@ -4857,28 +5136,42 @@ fn draw_network(
         );
     }
     if let Some(label_y) = plan.wifi_label_y {
+        let wifi_title_color = animated_label_color(
+            state,
+            "net:wifi:label",
+            theme.on_surface_variant,
+            now,
+            opacity,
+        );
         painter.draw_text_left(
             "Wi-Fi",
             inner_x,
             origin_y + label_y + LABEL_HEIGHTS / 2.0,
             11.0,
-            muted,
+            wifi_title_color,
         );
     }
     if let Some(prompt_top) = plan.prompt_y {
         let label_top = origin_y + prompt_top;
         let label = format!("Password for {}", state.password_for);
+        let prompt_color = animated_label_color(
+            state,
+            "net:pw:label",
+            theme.on_surface,
+            now,
+            opacity,
+        );
         painter.draw_text_elided(
             &label,
             inner_x,
             label_top + LABEL_HEIGHTS / 2.0,
             11.0,
-            on,
+            prompt_color,
             inner_width,
         );
         let input_y = label_top + LABEL_HEIGHTS + 6.0;
         let input_rect = Rect::new(inner_x, input_y, inner_width, 30.0);
-        let input_radius = (input_rect.h / 2.0).min(theme.shape_full());
+        let input_radius = control_radius(theme, input_rect.w, input_rect.h);
         painter.fill_rrect(
             input_rect.x,
             input_rect.y,
@@ -4887,13 +5180,6 @@ fn draw_network(
             input_radius,
             track,
         );
-        let border = state.color_anim(
-            &format!("{}:focus", hit_key(&ControlHit::PasswordInput)),
-            theme.primary,
-            now,
-            DURATION_DEFAULT_EFFECTS,
-            Ease::Curve(&CURVE_DEFAULT_EFFECTS),
-        );
         painter.stroke_rrect(
             input_rect.x,
             input_rect.y,
@@ -4901,7 +5187,7 @@ fn draw_network(
             input_rect.h,
             input_radius,
             1.5,
-            fade(border, opacity),
+            accent,
         );
         let masked = "•".repeat(state.password_input.chars().count());
         let input_text_width = (input_rect.w - 24.0).max(0.0);
@@ -4917,13 +5203,20 @@ fn draw_network(
         }
         let buttons_y = input_rect.y + input_rect.h + 6.0;
         let cancel_rect = Rect::new(inner_x + inner_width - 148.0, buttons_y, 64.0, 28.0);
-        let button_radius = (cancel_rect.h / 2.0).min(theme.shape_full());
-        draw_hit_state(
-            painter,
+        let button_radius = control_radius(theme, cancel_rect.w, cancel_rect.h);
+        if state.pressed.as_ref() == Some(&ControlHit::PasswordCancel) {
+            painter.fill_rrect(
+                cancel_rect.x,
+                cancel_rect.y,
+                cancel_rect.w,
+                cancel_rect.h,
+                button_radius,
+                track,
+            );
+        }
+        let cancel_label = animated_label_color(
             state,
-            &ControlHit::PasswordCancel,
-            cancel_rect,
-            button_radius,
+            "net:pw:cancel:label",
             theme.primary,
             now,
             opacity,
@@ -4933,23 +5226,26 @@ fn draw_network(
             cancel_rect.x + cancel_rect.w / 2.0,
             cancel_rect.y + cancel_rect.h / 2.0,
             12.0,
-            accent,
+            cancel_label,
         );
         let connect_rect = Rect::new(inner_x + inner_width - 76.0, buttons_y, 76.0, 28.0);
+        let connect_pressed = state.pressed.as_ref() == Some(&ControlHit::PasswordConnect);
+        let connect_fill = if connect_pressed {
+            qt_darker(theme.primary, 1.15)
+        } else {
+            theme.primary
+        };
         painter.fill_rrect(
             connect_rect.x,
             connect_rect.y,
             connect_rect.w,
             connect_rect.h,
             button_radius,
-            accent,
+            fade(connect_fill, opacity),
         );
-        draw_hit_state(
-            painter,
+        let connect_label = animated_label_color(
             state,
-            &ControlHit::PasswordConnect,
-            connect_rect,
-            button_radius,
+            "net:pw:connect:label",
             theme.on_primary,
             now,
             opacity,
@@ -4959,7 +5255,7 @@ fn draw_network(
             connect_rect.x + connect_rect.w / 2.0,
             connect_rect.y + connect_rect.h / 2.0,
             12.0,
-            accent_fg,
+            connect_label,
         );
     }
     if let Some(list_top) = plan.list_y {
@@ -5001,12 +5297,19 @@ fn draw_network(
         } else {
             "No networks found"
         };
+        let empty_color = animated_label_color(
+            state,
+            "net:empty:label",
+            theme.on_surface_variant,
+            now,
+            opacity,
+        );
         painter.draw_text_centered(
             text,
             inner_x + inner_width / 2.0,
             origin_y + empty_top + LABEL_HEIGHTS / 2.0,
             11.0,
-            muted,
+            empty_color,
         );
     }
     set_content_clip(
@@ -5805,7 +6108,8 @@ mod tests {
         }
         for name in names {
             assert!(
-                material_codepoint(name).is_some(),
+                material_codepoint(name).is_some()
+                    || crate::bar::icons::material_symbol_path(name).is_some(),
                 "missing control center icon: {name}"
             );
         }
@@ -8465,5 +8769,591 @@ mod tests {
         approx(dx, layout.tile_step);
         approx(dy, 0.0);
         assert!(pixmap_has_pixels(&pixmap));
+    }
+
+    #[test]
+    fn control_radius_tracks_corner_radius_setting() {
+        let mut theme = Theme::default();
+        for corner in [0.0, 4.0, 16.0, 32.0] {
+            theme.corner = corner;
+            let shape_full = theme.shape_full();
+            for (w, h) in [(30.0_f32, 30.0_f32), (52.0, 30.0), (73.5, 73.5), (120.0, 34.0), (120.0, 120.0)] {
+                let expected = shape_full.min(w.min(h) / 2.0).max(0.0);
+                approx(control_radius(&theme, w, h), expected);
+            }
+        }
+        theme.corner = 0.0;
+        approx(control_radius(&theme, 120.0, 120.0), 0.0);
+        theme.corner = 4.0;
+        approx(control_radius(&theme, 120.0, 120.0), 8.0);
+        theme.corner = 16.0;
+        approx(control_radius(&theme, 120.0, 120.0), 32.0);
+        theme.corner = 32.0;
+        approx(control_radius(&theme, 120.0, 120.0), 60.0);
+
+        let now = Instant::now();
+        let state = daemon();
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut center = ControlCenter::default();
+        let mut square_theme = Theme::default();
+        square_theme.corner = 0.0;
+        let (square, _) = draw_control_center(
+            &state,
+            &mut center,
+            &square_theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now,
+            None,
+        );
+        assert!(square.pixel(0, 0).unwrap().alpha() > 0);
+        let mut center_round = ControlCenter::default();
+        let round_theme = Theme::default();
+        let (round, _) = draw_control_center(
+            &state,
+            &mut center_round,
+            &round_theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            now,
+            None,
+        );
+        assert_eq!(round.pixel(0, 0).unwrap().alpha(), 0);
+    }
+
+    #[test]
+    fn qt_darker_darkens_hsv_value_and_preserves_alpha() {
+        let red = Color::rgba(255, 0, 0, 100);
+        let dark_red = qt_darker(red, 2.0);
+        assert_eq!((dark_red.r, dark_red.g, dark_red.b, dark_red.a), (128, 0, 0, 100));
+
+        let gray = Color::rgba(200, 200, 200, 255);
+        let dark_gray = qt_darker(gray, 1.25);
+        assert_eq!(
+            (dark_gray.r, dark_gray.g, dark_gray.b, dark_gray.a),
+            (160, 160, 160, 255)
+        );
+
+        let black = Color::rgba(0, 0, 0, 200);
+        let dark_black = qt_darker(black, 1.15);
+        assert_eq!(
+            (dark_black.r, dark_black.g, dark_black.b, dark_black.a),
+            (0, 0, 0, 200)
+        );
+
+        let primary = Color::rgba(203, 196, 203, 255);
+        let darker = qt_darker(primary, 1.15);
+        assert!(darker.r < primary.r);
+        assert!(darker.g < primary.g);
+        assert!(darker.b < primary.b);
+        assert_eq!(darker.a, 255);
+        assert_eq!(qt_darker(primary, 0.0), Color::TRANSPARENT);
+    }
+
+    #[test]
+    fn round_control_press_release_scale_and_state_layer_timing() {
+        let now = Instant::now();
+        let state = daemon();
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = Theme::default();
+        let mut center = ControlCenter::default();
+        let hit = ControlHit::Header(HeaderButton::Settings);
+        let key = hit_key(&hit);
+
+        let _ = draw_control_center(&state, &mut center, &theme, &fonts, &mut icons, 900.0, 1.0, now, None);
+        approx(center.scalar_anims[&format!("{key}:scale")].to, 1.0);
+        approx(center.scalar_anims[&format!("{key}:state-opacity")].to, 0.0);
+
+        let press_at = now + Duration::from_millis(10);
+        center.hover = Some(hit.clone());
+        center.pressed = Some(hit.clone());
+        center.start_ripple(&key, 5.0, 5.0, press_at);
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            press_at,
+            None,
+        );
+        let scale = &center.scalar_anims[&format!("{key}:scale")];
+        approx(scale.to, 0.93);
+        assert_eq!(scale.duration, DURATION_FAST_SPATIAL);
+        approx(scale.eval(press_at), 1.0);
+        approx(scale.eval(press_at + DURATION_FAST_SPATIAL), 0.93);
+        let opacity = &center.scalar_anims[&format!("{key}:state-opacity")];
+        approx(opacity.to, 0.08);
+        assert_eq!(opacity.duration, DURATION_DEFAULT_EFFECTS);
+        approx(opacity.eval(press_at + DURATION_DEFAULT_EFFECTS), 0.08);
+        let state_color = &center.color_anims[&format!("{key}:state-color")];
+        assert_eq!(state_color.duration, DURATION_SLOW_EFFECTS);
+        let (_, _, _, alpha) = center.ripple(&key, 30.0, 30.0, press_at, true).unwrap();
+        approx(alpha, 0.1);
+        assert!(center.animating(press_at));
+
+        let release_at = press_at + DURATION_FAST_SPATIAL;
+        center.hover = None;
+        center.pressed = None;
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            release_at,
+            None,
+        );
+        let scale = &center.scalar_anims[&format!("{key}:scale")];
+        approx(scale.to, 1.0);
+        approx(scale.eval(release_at), 0.93);
+        approx(scale.eval(release_at + DURATION_FAST_SPATIAL), 1.0);
+    }
+
+    #[test]
+    fn round_control_reveal_animates_from_hidden_state() {
+        let now = Instant::now();
+        let state = daemon();
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = Theme::default();
+        let mut center = ControlCenter::default();
+        let _ = draw_control_center(&state, &mut center, &theme, &fonts, &mut icons, 900.0, 1.0, now, None);
+        for hit in [
+            ControlHit::TileRemove(TileId::Bluetooth),
+            ControlHit::TileResize(TileId::Bluetooth),
+        ] {
+            let key = hit_key(&hit);
+            approx(center.scalar_anims[&format!("{key}:reveal-opacity")].to, 0.0);
+            approx(center.scalar_anims[&format!("{key}:scale")].to, 0.6);
+        }
+
+        let edit_at = now + Duration::from_millis(10);
+        center.editing = true;
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            edit_at,
+            None,
+        );
+        for hit in [
+            ControlHit::TileRemove(TileId::Bluetooth),
+            ControlHit::TileResize(TileId::Bluetooth),
+        ] {
+            let key = hit_key(&hit);
+            let opacity = &center.scalar_anims[&format!("{key}:reveal-opacity")];
+            approx(opacity.from, 0.0);
+            approx(opacity.to, 1.0);
+            assert_eq!(opacity.duration, DURATION_FAST_EFFECTS);
+            approx(opacity.eval(edit_at + DURATION_FAST_EFFECTS), 1.0);
+            let scale = &center.scalar_anims[&format!("{key}:scale")];
+            approx(scale.from, 0.6);
+            approx(scale.to, 1.0);
+            assert_eq!(scale.duration, DURATION_FAST_SPATIAL);
+            approx(scale.eval(edit_at + DURATION_FAST_SPATIAL), 1.0);
+        }
+        assert!(center.animating(edit_at));
+    }
+
+    #[test]
+    fn unused_tile_press_scale_stays_at_0_95() {
+        let now = Instant::now();
+        let state = daemon();
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = Theme::default();
+        let mut center = ControlCenter::default();
+        center.editing = true;
+        let _ = draw_control_center(&state, &mut center, &theme, &fonts, &mut icons, 900.0, 1.0, now, None);
+        let settle = now + DURATION_PANEL_HEIGHT;
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            settle,
+            None,
+        );
+        approx(center.scalar_anims["unused:dnd:scale"].to, 1.0);
+
+        let press_at = settle + Duration::from_millis(10);
+        center.pressed = Some(ControlHit::UnusedTile(TileId::Dnd));
+        let _ = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            press_at,
+            None,
+        );
+        let scale = &center.scalar_anims["unused:dnd:scale"];
+        approx(scale.to, 0.95);
+        assert_eq!(scale.duration, DURATION_FAST_SPATIAL);
+        approx(scale.eval(press_at + DURATION_FAST_SPATIAL), 0.95);
+    }
+
+    #[test]
+    fn ripple_fade_starts_only_after_expansion_or_release() {
+        let mut center = ControlCenter::default();
+        let start = Instant::now();
+        center.start_ripple("held", 5.0, 5.0, start);
+        let (_, _, radius, alpha) = center.ripple("held", 30.0, 30.0, start, true).unwrap();
+        approx(radius, 0.0);
+        approx(alpha, 0.1);
+        let end_radius = ripple_end_radius(5.0, 5.0, 30.0, 30.0);
+        let (_, _, mid_radius, mid_alpha) =
+            center.ripple("held", 30.0, 30.0, start + DURATION_RIPPLE / 2, true).unwrap();
+        assert!(mid_radius > 0.0 && mid_radius < end_radius);
+        approx(mid_alpha, 0.1);
+        let (_, _, full_radius, full_alpha) =
+            center.ripple("held", 30.0, 30.0, start + DURATION_RIPPLE, true).unwrap();
+        approx(full_radius, end_radius);
+        approx(full_alpha, 0.1);
+        assert!(center.ripples["held"].fade_start.is_none());
+
+        center.start_ripple("early", 5.0, 5.0, start);
+        let (_, _, _, early_alpha) =
+            center.ripple("early", 30.0, 30.0, start + Duration::from_millis(100), false).unwrap();
+        approx(early_alpha, 0.1);
+        assert!(center.ripples["early"].fade_start.is_none());
+        let _ = center.ripple("early", 30.0, 30.0, start + Duration::from_millis(200), false);
+        assert!(center.ripples["early"].fade_start.is_none());
+
+        let fade_start = start + DURATION_RIPPLE;
+        let (_, _, fade_radius, fade_alpha) =
+            center.ripple("early", 30.0, 30.0, fade_start, false).unwrap();
+        approx(fade_radius, end_radius);
+        approx(fade_alpha, 0.1);
+        assert_eq!(center.ripples["early"].fade_start, Some(fade_start));
+        let (_, _, _, fading_alpha) = center
+            .ripple("early", 30.0, 30.0, fade_start + DURATION_SLOW_EFFECTS / 2, false)
+            .unwrap();
+        assert!(fading_alpha > 0.0 && fading_alpha < 0.1);
+        assert!(center
+            .ripple("early", 30.0, 30.0, fade_start + DURATION_SLOW_EFFECTS, false)
+            .is_none());
+        assert!(!center.ripples.contains_key("early"));
+    }
+
+    #[test]
+    fn eth_toggle_stroke_matches_qml_endpoints() {
+        let check = eth_toggle_stroke(false, true);
+        approx(check[0].0, 0.15);
+        approx(check[0].1, 0.5);
+        approx(check[1].0, 0.4);
+        approx(check[1].1, 0.7);
+        approx(check[2].0, 0.4);
+        approx(check[2].1, 0.7);
+        approx(check[3].0, 0.85);
+        approx(check[3].1, 0.2);
+
+        let cross = eth_toggle_stroke(false, false);
+        approx(cross[0].0, 0.15);
+        approx(cross[0].1, 0.15);
+        approx(cross[1].0, 0.85);
+        approx(cross[1].1, 0.85);
+        approx(cross[2].0, 0.15);
+        approx(cross[2].1, 0.85);
+        approx(cross[3].0, 0.85);
+        approx(cross[3].1, 0.15);
+
+        let pressed_check = eth_toggle_stroke(true, true);
+        approx(pressed_check[0].0, 0.2);
+        approx(pressed_check[0].1, 0.5);
+        approx(pressed_check[1].0, 0.4);
+        approx(pressed_check[1].1, 0.5);
+        approx(pressed_check[2].0, 0.4);
+        approx(pressed_check[2].1, 0.5);
+        approx(pressed_check[3].0, 0.8);
+        approx(pressed_check[3].1, 0.5);
+
+        let pressed_cross = eth_toggle_stroke(true, false);
+        approx(pressed_cross[0].0, 0.2);
+        approx(pressed_cross[1].0, 0.8);
+        approx(pressed_cross[2].0, 0.2);
+        approx(pressed_cross[3].0, 0.8);
+        approx(pressed_cross[0].1, 0.5);
+        approx(pressed_cross[3].1, 0.5);
+    }
+
+    #[test]
+    fn eth_toggle_colors_animate_slow_effects_and_overlay_only_handle() {
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = Theme::default();
+        let hit = ControlHit::EthernetToggle("eth0".to_string());
+        assert!(!hit_has_ripple(&hit));
+        let start = Instant::now();
+        let rect = Rect::new(0.0, 0.0, 52.0, 30.0);
+
+        let mut center = ControlCenter::default();
+        let pixmap = {
+            let mut painter = Painter::new(Pixmap::new(52, 30).unwrap(), 1.0, &fonts, &mut icons);
+            draw_eth_toggle(&mut painter, &mut center, &theme, &hit, rect, true, true, 1.0, start, 1.0);
+            painter.into_pixmap()
+        };
+        assert_pixel_color(&pixmap, 10.0, 15.0, theme.primary);
+        assert_pixel_color(&pixmap, 26.0, 15.0, theme.on_primary);
+
+        center.hover = Some(hit.clone());
+        let hover_start = start + Duration::from_millis(10);
+        {
+            let mut painter = Painter::new(Pixmap::new(52, 30).unwrap(), 1.0, &fonts, &mut icons);
+            draw_eth_toggle(&mut painter, &mut center, &theme, &hit, rect, true, true, 1.0, hover_start, 1.0);
+        }
+        let hover_settle = hover_start + DURATION_DEFAULT_EFFECTS;
+        let pixmap = {
+            let mut painter = Painter::new(Pixmap::new(52, 30).unwrap(), 1.0, &fonts, &mut icons);
+            draw_eth_toggle(&mut painter, &mut center, &theme, &hit, rect, true, true, 1.0, hover_settle, 1.0);
+            painter.into_pixmap()
+        };
+        assert_pixel_color(&pixmap, 10.0, 15.0, theme.primary);
+        let handle_pixel = pixmap.pixel(26, 15).unwrap();
+        assert_eq!(handle_pixel.alpha(), 255);
+        assert_ne!(
+            (handle_pixel.red(), handle_pixel.green(), handle_pixel.blue()),
+            (theme.on_primary.r, theme.on_primary.g, theme.on_primary.b),
+            "hover overlay should tint the handle only"
+        );
+        assert!(center.ripples.is_empty());
+
+        let overlay = &center.scalar_anims["eth:eth0:overlay"];
+        approx(overlay.to, 0.08);
+        assert_eq!(overlay.duration, DURATION_DEFAULT_EFFECTS);
+
+        center.hover = None;
+        let change_at = hover_settle + Duration::from_millis(10);
+        {
+            let mut painter = Painter::new(Pixmap::new(52, 30).unwrap(), 1.0, &fonts, &mut icons);
+            draw_eth_toggle(&mut painter, &mut center, &theme, &hit, rect, false, true, 1.0, change_at, 1.0);
+        }
+        for key in ["eth:eth0:track", "eth:eth0:handle-color", "eth:eth0:icon"] {
+            let anim = &center.color_anims[key];
+            assert_eq!(anim.duration, DURATION_SLOW_EFFECTS);
+            assert_ne!(anim.from, anim.to);
+            assert!(anim.active(change_at + Duration::from_millis(150)));
+            assert!(!anim.active(change_at + DURATION_SLOW_EFFECTS));
+        }
+        let handle = &center.scalar_anims["eth:eth0:handle"];
+        assert_eq!(handle.duration, DURATION_FAST_SPATIAL);
+        for key in [
+            "eth:eth0:stroke:start1:x",
+            "eth:eth0:stroke:end1:y",
+            "eth:eth0:stroke:start2:x",
+            "eth:eth0:stroke:end2:y",
+        ] {
+            assert_eq!(
+                center.scalar_anims[key].duration,
+                DURATION_FAST_SPATIAL,
+                "{key}"
+            );
+        }
+        assert!(center.animating(change_at));
+    }
+
+    #[test]
+    fn eth_toggle_disabled_colors_match_qml_tokens() {
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = Theme::default();
+        let hit = ControlHit::EthernetToggle("eth0".to_string());
+        let rect = Rect::new(0.0, 0.0, 52.0, 30.0);
+        let now = Instant::now();
+
+        let mut center = ControlCenter::default();
+        let pixmap = Pixmap::new(52, 30).unwrap();
+        let mut painter = Painter::new(pixmap, 1.0, &fonts, &mut icons);
+        draw_eth_toggle(&mut painter, &mut center, &theme, &hit, rect, true, false, 1.0, now, 1.0);
+        assert_eq!(
+            center.color_anims["eth:eth0:track"].to,
+            blend(theme.on_surface, 0.12)
+        );
+        assert_eq!(center.color_anims["eth:eth0:handle-color"].to, theme.surface);
+        assert_eq!(center.color_anims["eth:eth0:icon"].to, theme.outline_role);
+
+        let mut center = ControlCenter::default();
+        let pixmap = Pixmap::new(52, 30).unwrap();
+        let mut painter = Painter::new(pixmap, 1.0, &fonts, &mut icons);
+        draw_eth_toggle(&mut painter, &mut center, &theme, &hit, rect, false, false, 1.0, now, 1.0);
+        assert_eq!(
+            center.color_anims["eth:eth0:track"].to,
+            blend(theme.surface_container_highest, 0.38)
+        );
+        assert_eq!(
+            center.color_anims["eth:eth0:handle-color"].to,
+            blend(theme.on_surface, 0.12)
+        );
+        assert_eq!(center.color_anims["eth:eth0:icon"].to, theme.surface_container);
+    }
+
+    #[test]
+    fn network_row_hover_is_immediate_and_label_color_animates() {
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = Theme::default();
+        let state = daemon();
+        let mut network = wifi("Open", 50, false, false);
+        let hit = ControlHit::NetworkRow("Open".to_string());
+        assert!(!hit_has_ripple(&hit));
+        let mut center = ControlCenter::default();
+        let row = Rect::new(0.0, 0.0, 300.0, 28.0);
+        let now = Instant::now();
+
+        let pixmap = Pixmap::new(300, 28).unwrap();
+        let mut painter = Painter::new(pixmap, 1.0, &fonts, &mut icons);
+        draw_network_row(&mut painter, &state, &mut center, &theme, &network, row, now, 1.0);
+        let baseline = painter.into_pixmap();
+        assert_eq!(baseline.pixel(292, 14).unwrap().alpha(), 0);
+        let label_key = "network:row:Open:label";
+        let label = &center.color_anims[label_key];
+        assert_eq!(label.to, theme.on_surface_variant);
+        assert_eq!(label.duration, DURATION_FAST_EFFECTS);
+
+        center.hover = Some(hit);
+        let pixmap = Pixmap::new(300, 28).unwrap();
+        let mut painter = Painter::new(pixmap, 1.0, &fonts, &mut icons);
+        draw_network_row(&mut painter, &state, &mut center, &theme, &network, row, now, 1.0);
+        let hovered = painter.into_pixmap();
+        assert_pixel_color(&hovered, 292.0, 14.0, theme.secondary_container);
+        assert!(!center.color_anims.contains_key("network:row:Open"));
+
+        center.hover = None;
+        network.active = true;
+        let change_at = now + Duration::from_millis(10);
+        let pixmap = Pixmap::new(300, 28).unwrap();
+        let mut painter = Painter::new(pixmap, 1.0, &fonts, &mut icons);
+        draw_network_row(&mut painter, &state, &mut center, &theme, &network, row, change_at, 1.0);
+        let _ = painter.into_pixmap();
+        let label = &center.color_anims[label_key];
+        assert_eq!(label.to, theme.on_surface);
+        assert_eq!(label.duration, DURATION_FAST_EFFECTS);
+        assert_ne!(label.from, label.to);
+        assert!(label.active(change_at + Duration::from_millis(149)));
+        assert!(!label.active(change_at + DURATION_FAST_EFFECTS));
+    }
+
+    #[test]
+    fn password_buttons_use_immediate_pressed_fills_without_ripple() {
+        assert!(!hit_has_ripple(&ControlHit::PasswordCancel));
+        assert!(!hit_has_ripple(&ControlHit::PasswordConnect));
+        let now = Instant::now();
+        let mut state = daemon();
+        state.net_wifi_present = true;
+        state.net_radio = "enabled".to_string();
+        state.net_networks = vec![wifi("Home", 60, true, false)];
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = Theme::default();
+        let mut center = ControlCenter::default();
+        center.net_expanded = true;
+        center.password_for = "Home".to_string();
+        center.password_input = "secret".to_string();
+        let _ = draw_control_center(&state, &mut center, &theme, &fonts, &mut icons, 900.0, 1.0, now, None);
+        let settle = now + DURATION_PANEL_HEIGHT;
+        let (pixmap, layout) = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            settle,
+            None,
+        );
+        let plan = layout.net_plan.as_ref().expect("network plan");
+        let prompt_y = plan.prompt_y.expect("password prompt");
+        let inner_x = layout.margin + 10.0;
+        let inner_width = layout.content_width - 20.0;
+        let input_y = layout.content_y + prompt_y + LABEL_HEIGHTS + 6.0;
+        let buttons_y = input_y + 30.0 + 6.0;
+        let cancel_x = inner_x + inner_width - 148.0;
+        let connect_x = inner_x + inner_width - 76.0;
+        assert_pixel_color(
+            &pixmap,
+            cancel_x + 6.0,
+            buttons_y + 14.0,
+            theme.surface_container_highest,
+        );
+        assert_pixel_color(
+            &pixmap,
+            connect_x + 6.0,
+            buttons_y + 14.0,
+            theme.primary,
+        );
+
+        let cancel_at = settle + Duration::from_millis(10);
+        center.pressed = Some(ControlHit::PasswordCancel);
+        let (pixmap, _) = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            cancel_at,
+            None,
+        );
+        assert_pixel_color(
+            &pixmap,
+            cancel_x + 6.0,
+            buttons_y + 14.0,
+            theme.secondary_container,
+        );
+        assert_pixel_color(
+            &pixmap,
+            connect_x + 6.0,
+            buttons_y + 14.0,
+            theme.primary,
+        );
+
+        let connect_at = cancel_at + Duration::from_millis(10);
+        center.pressed = Some(ControlHit::PasswordConnect);
+        let (pixmap, _) = draw_control_center(
+            &state,
+            &mut center,
+            &theme,
+            &fonts,
+            &mut icons,
+            900.0,
+            1.0,
+            connect_at,
+            None,
+        );
+        assert_pixel_color(
+            &pixmap,
+            cancel_x + 6.0,
+            buttons_y + 14.0,
+            theme.surface_container_highest,
+        );
+        assert_pixel_color(
+            &pixmap,
+            connect_x + 6.0,
+            buttons_y + 14.0,
+            qt_darker(theme.primary, 1.15),
+        );
+        assert!(center.ripples.is_empty());
     }
 }

@@ -55,6 +55,7 @@ pub struct Theme {
     pub border_strong: Color,
     pub muted: Color,
     pub muted2: Color,
+    pub surface: Color,
     pub surface_container_low: Color,
     pub surface_container: Color,
     pub surface_container_high: Color,
@@ -89,6 +90,7 @@ impl Default for Theme {
             border_strong: Color::rgba(0x88, 0x88, 0x88, 255),
             muted: Color::rgba(0x88, 0x88, 0x88, 255),
             muted2: Color::rgba(0x88, 0x88, 0x88, 255),
+            surface: Color::rgba(0x14, 0x13, 0x13, 255),
             surface_container_low: Color::rgba(0x1c, 0x1b, 0x1c, 255),
             surface_container: Color::rgba(0x20, 0x1f, 0x20, 255),
             surface_container_high: Color::rgba(0x2b, 0x2a, 0x2a, 255),
@@ -102,7 +104,7 @@ impl Default for Theme {
             secondary: Color::rgba(0xca, 0xc5, 0xc8, 255),
             secondary_container: Color::rgba(0x4d, 0x4b, 0x4d, 255),
             on_secondary_container: Color::rgba(0xec, 0xe6, 0xe9, 255),
-            error: Color::rgba(0xff, 0x55, 0x55, 255),
+            error: Color::rgba(0xff, 0xb4, 0xab, 255),
             error_container: Color::rgba(0x93, 0x00, 0x0a, 255),
             on_error_container: Color::rgba(0xff, 0xda, 0xd6, 255),
             tertiary: Color::rgba(0x7d, 0xd2, 0xc9, 255),
@@ -1191,6 +1193,7 @@ impl DaemonState {
         self.theme.border_strong = Color::from_hex(&role("outline", "#888888"), 1.0);
         self.theme.muted = Color::from_hex(&role("on_surface_variant", "#888888"), 1.0);
         self.theme.muted2 = Color::from_hex(&role("outline", "#888888"), 1.0);
+        self.theme.surface = Color::from_hex(&role("surface", "#141313"), 1.0);
         self.theme.surface_container_low =
             Color::from_hex(&role("surface_container_low", "#1c1b1c"), 1.0);
         self.theme.surface_container =
@@ -1212,7 +1215,7 @@ impl DaemonState {
             Color::from_hex(&role("secondary_container", "#4d4b4d"), 1.0);
         self.theme.on_secondary_container =
             Color::from_hex(&role("on_secondary_container", "#ece6e9"), 1.0);
-        self.theme.error = Color::from_hex("#ff5555", 1.0);
+        self.theme.error = Color::from_hex(&role("error", "#ffb4ab"), 1.0);
         self.theme.error_container =
             Color::from_hex(&role("error_container", "#93000a"), 1.0);
         self.theme.on_error_container =
@@ -1682,15 +1685,27 @@ mod tests {
     #[test]
     fn theme_parses_error_container_roles() {
         let mut state = DaemonState::default();
+        assert_eq!(state.theme.surface, Color::from_hex("#141313", 1.0));
+        assert_eq!(state.theme.error, Color::from_hex("#ffb4ab", 1.0));
         assert!(state.apply_message(&json!({
             "type": "theme",
             "roles": {
+                "surface": "#010203",
+                "error": "#112233",
                 "error_container": "#123456",
                 "on_error_container": "#abcdef"
             }
         })));
+        assert_eq!(state.theme.surface, Color::from_hex("#010203", 1.0));
+        assert_eq!(state.theme.error, Color::from_hex("#112233", 1.0));
         assert_eq!(state.theme.error_container, Color::from_hex("#123456", 1.0));
         assert_eq!(state.theme.on_error_container, Color::from_hex("#abcdef", 1.0));
+        state.apply_message(&json!({
+            "type": "theme",
+            "roles": {}
+        }));
+        assert_eq!(state.theme.surface, Color::from_hex("#141313", 1.0));
+        assert_eq!(state.theme.error, Color::from_hex("#ffb4ab", 1.0));
     }
 
     #[test]

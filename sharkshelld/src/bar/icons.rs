@@ -9,8 +9,23 @@ use std::rc::Rc;
 use fontdue::{Font, FontSettings, Metrics};
 use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
+use crate::bar::model::Color;
+
 const MATERIAL_FONT_BYTES: &[u8] = include_bytes!("../../fonts/material-icons.ttf");
 const MATERIAL_OUTLINED_FONT_BYTES: &[u8] = include_bytes!("../../fonts/material-icons-outlined.otf");
+
+const SYMBOL_PATHS: &[(&str, &str)] = &[
+    ("remove", "M6 13q-0.425 0 -0.713 -0.287T5 12q0 -0.425 0.287 -0.713T6 11h12q0.425 0 0.713 0.287T19 12q0 0.425 -0.287 0.713T18 13H6Z"),
+    ("collapse_content", "M9 15H6q-0.425 0 -0.713 -0.287T5 14q0 -0.425 0.287 -0.713T6 13h4q0.425 0 0.713 0.287T11 14v4q0 0.425 -0.287 0.713T10 19q-0.425 0 -0.713 -0.287T9 18v-3Zm6 -6h3q0.425 0 0.713 0.287T19 10q0 0.425 -0.287 0.713T18 11H14q-0.425 0 -0.713 -0.287T13 10v-4q0 -0.425 0.287 -0.713T14 5q0.425 0 0.713 0.287T15 6v3Z"),
+    ("expand_content", "M7 17h3q0.425 0 0.713 0.287T11 18q0 0.425 -0.287 0.713T10 19H6q-0.425 0 -0.713 -0.287T5 18v-4q0 -0.425 0.287 -0.713T6 13q0.425 0 0.713 0.287T7 14v3Zm10 -10H14q-0.425 0 -0.713 -0.287T13 6q0 -0.425 0.287 -0.713T14 5h4q0.425 0 0.713 0.287T19 6v4q0 0.425 -0.287 0.713T18 11q-0.425 0 -0.713 -0.287T17 10v-3Z"),
+];
+
+pub fn material_symbol_path(name: &str) -> Option<&'static str> {
+    SYMBOL_PATHS
+        .iter()
+        .find(|(key, _)| *key == name)
+        .map(|(_, path)| *path)
+}
 
 pub(crate) struct CachedGlyph {
     pub(crate) metrics: Metrics,
@@ -240,9 +255,6 @@ pub fn material_codepoint(name: &str) -> Option<u32> {
         "refresh" => 0xE5D5,
         "pan-up" => 0xE5CE,
         "trash" => 0xE872,
-        "remove" => 0xE15B,
-        "expand_content" => 0xE56B,
-        "collapse_content" => 0xEB2D,
         "brightness-low" => 0xE1C6,
         "brightness-high" => 0xE1AC,
         "mic-muted" => 0xE02B,
@@ -296,6 +308,7 @@ pub struct TrayIconSource {
 
 pub struct IconCache {
     by_name: HashMap<(String, u32, String), Option<Rc<Pixmap>>>,
+    symbols: HashMap<(String, u32, u32), Option<Rc<Pixmap>>>,
     by_path: HashMap<(String, u32), Option<Rc<Pixmap>>>,
     theme_index: HashMap<String, HashMap<String, PathBuf>>,
     desktop_icon: HashMap<String, Option<String>>,
@@ -306,6 +319,7 @@ impl IconCache {
     pub fn new(theme_name: String) -> Self {
         IconCache {
             by_name: HashMap::new(),
+            symbols: HashMap::new(),
             by_path: HashMap::new(),
             theme_index: HashMap::new(),
             desktop_icon: HashMap::new(),
@@ -324,8 +338,33 @@ impl IconCache {
     pub fn clear(&mut self) {
         self.by_name.clear();
         self.by_name.shrink_to_fit();
+        self.symbols.clear();
+        self.symbols.shrink_to_fit();
         self.by_path.clear();
         self.by_path.shrink_to_fit();
+    }
+
+    pub fn symbol_pixmap(&mut self, name: &str, px: u32, color: Color) -> Option<Rc<Pixmap>> {
+        if px == 0 || color.a == 0 {
+            return None;
+        }
+        let packed = ((color.r as u32) << 24)
+            | ((color.g as u32) << 16)
+            | ((color.b as u32) << 8)
+            | color.a as u32;
+        let key = (name.to_string(), px, packed);
+        if let Some(cached) = self.symbols.get(&key) {
+            return cached.clone();
+        }
+        let rendered = render_symbol(name, px, color).map(Rc::new);
+        if rendered.is_some() {
+            if self.symbols.len() >= 256 {
+                self.symbols.clear();
+                self.symbols.shrink_to_fit();
+            }
+            self.symbols.insert(key, rendered.clone());
+        }
+        rendered
     }
 
     pub fn themed_pixmap(&mut self, name: &str, px: u32) -> Option<Rc<Pixmap>> {
@@ -691,6 +730,19 @@ fn render_icon_file(path: &Path, px: u32) -> Option<Pixmap> {
     })
 }
 
+fn render_symbol(name: &str, px: u32, color: Color) -> Option<Pixmap> {
+    let path = material_symbol_path(name)?;
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\"><path fill=\"#{:02x}{:02x}{:02x}\" fill-opacity=\"{:.5}\" d=\"{}\"/></svg>",
+        color.r,
+        color.g,
+        color.b,
+        color.a as f32 / 255.0,
+        path
+    );
+    render_svg(svg.as_bytes(), px)
+}
+
 fn render_svg(data: &[u8], px: u32) -> Option<Pixmap> {
     let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default()).ok()?;
     let size = tree.size();
@@ -841,19 +893,48 @@ mod tests {
             "wifi-lock",
             "pan-up",
             "trash",
-            "remove",
-            "expand_content",
-            "collapse_content",
         ] {
             let ch = char::from_u32(material_codepoint(name).unwrap()).unwrap();
             let glyph = fonts.glyph(true, ch, 18.0).unwrap();
             assert!(
                 glyph.metrics.width > 0
-                    && glyph.metrics.height > 0
-                    && glyph.bitmap.iter().any(|pixel| *pixel > 0),
+                && glyph.metrics.height > 0
+                && glyph.bitmap.iter().any(|pixel| *pixel > 0),
                 "glyph did not render: {name}"
             );
         }
+    }
+
+    #[test]
+    fn symbol_paths_render_at_control_center_sizes() {
+        assert_eq!(material_codepoint("remove"), None);
+        assert_eq!(material_codepoint("expand_content"), None);
+        assert_eq!(material_codepoint("collapse_content"), None);
+        for name in ["remove", "expand_content", "collapse_content"] {
+            assert!(material_symbol_path(name).is_some(), "missing path {name}");
+            for px in [13, 20, 22] {
+                let pix = render_symbol(name, px, Color::rgba(255, 255, 255, 255)).unwrap();
+                assert_eq!((pix.width(), pix.height()), (px, px));
+                assert!(pix.data().iter().any(|value| *value > 0), "{name} at {px}");
+            }
+        }
+        let expand = render_symbol("expand_content", 24, Color::rgba(255, 255, 255, 255)).unwrap();
+        let zoom = render_symbol("zoom_out_map", 24, Color::rgba(255, 255, 255, 255));
+        assert!(zoom.is_none());
+        assert!(expand.data().iter().any(|value| *value > 0));
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (24.0f32, 24.0f32, 0.0f32, 0.0f32);
+        for py in 0..24u32 {
+            for px in 0..24u32 {
+                if expand.pixel(px, py).map_or(false, |p| p.alpha() > 0) {
+                    min_x = min_x.min(px as f32);
+                    min_y = min_y.min(py as f32);
+                    max_x = max_x.max(px as f32);
+                    max_y = max_y.max(py as f32);
+                }
+            }
+        }
+        assert!(min_x >= 4.0 && max_x <= 19.0);
+        assert!(min_y >= 4.0 && max_y <= 19.0);
     }
 
     #[test]

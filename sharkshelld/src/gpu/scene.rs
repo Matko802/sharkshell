@@ -67,6 +67,7 @@ pub enum Command {
         by: f32,
         width: f32,
         color: [u8; 4],
+        round_cap: bool,
     },
     Glyph {
         x: i32,
@@ -433,6 +434,7 @@ impl Scene {
                     by,
                     width,
                     color,
+                    round_cap,
                 } => {
                     if color[3] == 0 || *width <= 0.0 {
                         continue;
@@ -445,7 +447,7 @@ impl Scene {
                     };
                     let stroke = Stroke {
                         width: *width,
-                        line_cap: LineCap::Round,
+                        line_cap: if *round_cap { LineCap::Round } else { LineCap::Square },
                         line_join: LineJoin::Round,
                         ..Default::default()
                     };

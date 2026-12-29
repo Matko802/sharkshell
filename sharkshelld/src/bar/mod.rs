@@ -63,8 +63,8 @@ use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use clock_menu::{draw_clock_menu, ClockHit, ClockHub, ClockLayout, ClockOutcome};
 use control_center::{
-    apply_slider_drag_delta, drag_passed_threshold, draw_control_center, hit_key, map_action,
-    scan_message, slider_target, ActionOutcome, CardAction, ControlCenter, ControlHit,
+    apply_slider_drag_delta, drag_passed_threshold, draw_control_center, hit_has_ripple, hit_key,
+    map_action, scan_message, slider_target, ActionOutcome, CardAction, ControlCenter, ControlHit,
     ControlLayout, ControlSlider, PasswordKey, SliderQueue,
 };
 use draw::{
@@ -3097,7 +3097,7 @@ impl App {
                 }
                 self.control.pressed = Some(hit.clone());
                 self.control.press_pos = Some((cx, cy));
-                if !matches!(&hit, ControlHit::TileDrag(_)) {
+                if hit_has_ripple(&hit) {
                     let now = Instant::now();
                     self.control.start_ripple(
                         &hit_key(&hit),

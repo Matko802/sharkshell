@@ -3,11 +3,13 @@ use std::path::Path;
 use std::rc::Rc;
 
 use tiny_skia::{
-    FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, PathBuilder, Pixmap, PixmapMut,
-    PixmapPaint, Rect, Stroke, Transform,
+    FillRule, FilterQuality, GradientStop, LineCap, LineJoin, Mask, Paint, PathBuilder, Pixmap,
+    PixmapMut, PixmapPaint, Point, RadialGradient, Rect, SpreadMode, Stroke, Transform,
 };
 
-use crate::bar::icons::{material_codepoint, material_icon_outlined, Fonts, IconCache};
+use crate::bar::icons::{
+    material_codepoint, material_icon_outlined, material_symbol_path, Fonts, IconCache,
+};
 use crate::bar::model::{
     AudioState, BatteryState, Color, DaemonState, Theme, VisMode, VisSettings,
 };
@@ -416,6 +418,139 @@ impl<'a> Painter<'a> {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fill_ripple_circle_clipped(
+        &mut self,
+        clip_x: f32,
+        clip_y: f32,
+        clip_w: f32,
+        clip_h: f32,
+        clip_radius: f32,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        end_radius: f32,
+        color: Color,
+    ) {
+        if color.a == 0
+            || radius <= 0.0
+            || end_radius <= 0.0
+            || clip_w <= 0.0
+            || clip_h <= 0.0
+        {
+            return;
+        }
+        let s = self.scale;
+        let x = (clip_x * s + self.offset_x).round();
+        let y = (clip_y * s + self.offset_y).round();
+        let w = (clip_w * s).round().max(1.0);
+        let h = (clip_h * s).round().max(1.0);
+        let r = (clip_radius * s).round().max(0.0).min(w / 2.0).min(h / 2.0);
+        let circle_cx = cx * s + self.offset_x;
+        let circle_cy = cy * s + self.offset_y;
+        let circle_r = radius * s;
+        let end_r = (end_radius * s).max(circle_r.max(0.001));
+        let pw = self.pixmap.width() as i32;
+        let ph = self.pixmap.height() as i32;
+        let bx0 = (circle_cx - circle_r - 1.0).floor().max(x).max(0.0) as i32;
+        let by0 = (circle_cy - circle_r - 1.0).floor().max(y).max(0.0) as i32;
+        let bx1 = (circle_cx + circle_r + 1.0)
+            .ceil()
+            .min(x + w)
+            .min(pw as f32) as i32;
+        let by1 = (circle_cy + circle_r + 1.0)
+            .ceil()
+            .min(y + h)
+            .min(ph as f32) as i32;
+        if bx0 >= bx1 || by0 >= by1 {
+            return;
+        }
+        let bw = (bx1 - bx0) as u32;
+        let bh = (by1 - by0) as u32;
+        let Some(mut tmp) = Pixmap::new(bw, bh) else {
+            return;
+        };
+        let ox = bx0 as f32;
+        let oy = by0 as f32;
+        let lx = x - ox;
+        let ly = y - oy;
+        let Some(clip_path) = rrect_path(lx, ly, w, h, r) else {
+            return;
+        };
+        let Some(mut mask) = Mask::new(bw, bh) else {
+            return;
+        };
+        mask.fill_path(&clip_path, FillRule::Winding, true, Transform::identity());
+        let mut circle = PathBuilder::new();
+        circle.push_circle(circle_cx - ox, circle_cy - oy, circle_r);
+        let Some(circle_path) = circle.finish() else {
+            return;
+        };
+        let peak = tiny_skia::Color::from_rgba8(color.r, color.g, color.b, color.a);
+        let edge_alpha = ((circle_r / end_r - 0.9) / 0.1).clamp(0.0, 1.0);
+        let edge = tiny_skia::Color::from_rgba8(
+            color.r,
+            color.g,
+            color.b,
+            (color.a as f32 * edge_alpha).round().clamp(0.0, 255.0) as u8,
+        );
+        let inner_stop = (1.0 - 0.2 * end_r / circle_r).clamp(0.01, 0.99);
+        let stops = vec![
+            GradientStop::new(0.0, peak),
+            GradientStop::new(inner_stop, peak),
+            GradientStop::new(1.0, edge),
+        ];
+        let Some(shader) = RadialGradient::new(
+            Point::from_xy(circle_cx - ox, circle_cy - oy),
+            Point::from_xy(circle_cx - ox, circle_cy - oy),
+            circle_r,
+            stops,
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) else {
+            return;
+        };
+        let mut paint = Paint::default();
+        paint.anti_alias = true;
+        paint.shader = shader;
+        tmp.as_mut().fill_path(
+            &circle_path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            Some(&mask),
+        );
+        if let Some(scene) = self.scene.as_mut() {
+            scene.commands.push(GpuCommand::Pixmap {
+                x: ox,
+                y: oy,
+                w: bw as f32,
+                h: bh as f32,
+                pixmap: Rc::new(tmp),
+                opacity: 1.0,
+                filter: gpu::Filter::Nearest,
+            });
+            return;
+        }
+        let pw_full = self.pixmap.width();
+        let ph_full = self.pixmap.height();
+        let Some(mut canvas) = PixmapMut::from_bytes(self.pixmap.data_mut(), pw_full, ph_full) else {
+            return;
+        };
+        let paint = PixmapPaint {
+            quality: FilterQuality::Nearest,
+            ..Default::default()
+        };
+        canvas.draw_pixmap(
+            bx0,
+            by0,
+            tmp.as_ref(),
+            &paint,
+            Transform::identity(),
+            self.clip_mask.as_ref(),
+        );
+    }
+
     fn text_font(&self) -> Option<&'a fontdue::Font> {
         self.fonts.text.as_ref()
     }
@@ -642,6 +777,13 @@ impl<'a> Painter<'a> {
     }
 
     pub(crate) fn draw_material_icon(&mut self, name: &str, cx: f32, cy: f32, size: f32, color: Color) {
+        if material_symbol_path(name).is_some() {
+            let px = (size * self.scale).round().max(1.0) as u32;
+            if let Some(pix) = self.icons.symbol_pixmap(name, px, color) {
+                self.draw_pixmap_centered(&pix, cx, cy, size, size);
+            }
+            return;
+        }
         if let Some(cp) = material_codepoint(name) {
             if let Some(ch) = char::from_u32(cp) {
                 if self.draw_glyph_centered(
@@ -993,6 +1135,16 @@ impl<'a> Painter<'a> {
     }
 
     pub(crate) fn stroke_polyline(&mut self, points: &[(f32, f32)], width: f32, color: Color) {
+        self.stroke_polyline_caps(points, width, color, true);
+    }
+
+    pub(crate) fn stroke_polyline_caps(
+        &mut self,
+        points: &[(f32, f32)],
+        width: f32,
+        color: Color,
+        round_cap: bool,
+    ) {
         if points.len() < 2 || color.a == 0 {
             return;
         }
@@ -1017,6 +1169,7 @@ impl<'a> Painter<'a> {
                     by: pair[1].1,
                     width,
                     color: [color.r, color.g, color.b, color.a],
+                    round_cap,
                 });
             }
             return;
@@ -1030,7 +1183,7 @@ impl<'a> Painter<'a> {
         let paint = self.paint(color);
         let stroke = Stroke {
             width,
-            line_cap: LineCap::Round,
+            line_cap: if round_cap { LineCap::Round } else { LineCap::Square },
             line_join: LineJoin::Round,
             ..Default::default()
         };

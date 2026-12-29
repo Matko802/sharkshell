@@ -271,6 +271,7 @@ impl PreparedScene {
                     by,
                     width,
                     color,
+                    round_cap,
                 } => {
                     let m = width * 0.5 + 1.5;
                     let x0 = ax.min(*bx) - m;
@@ -286,7 +287,7 @@ impl PreparedScene {
                         tw,
                         th,
                         [0.0; 4],
-                        [7.0, width * 0.5, 0.0, 0.0],
+                        [7.0, width * 0.5, if *round_cap { 1.0 } else { 0.0 }, 0.0],
                         [*ax, *ay, *bx, *by],
                         [0.0; 4],
                         *color,

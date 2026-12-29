@@ -59,6 +59,21 @@ fn sd_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     return length(pa - ba * h);
 }
 
+fn sd_segment_square(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, half: f32) -> f32 {
+    let pa = p - a;
+    let ba = b - a;
+    let len = length(ba);
+    if (len < 0.0001) {
+        return length(pa) - half;
+    }
+    let dir = ba / len;
+    let along = dot(pa, dir);
+    let across = abs(pa.x * dir.y - pa.y * dir.x);
+    let qx = abs(along - len * 0.5) - (len * 0.5 + half);
+    let qy = across - half;
+    return length(max(vec2<f32>(qx, qy), vec2<f32>(0.0))) + min(max(qx, qy), 0.0);
+}
+
 @fragment
 fn fs_main(in: VOut) -> @location(0) vec4<f32> {
     let kind = i32(in.params.x + 0.5);
@@ -116,7 +131,12 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
         let t = textureSampleLevel(atlas_tex, atlas_samp, uv, 0.0);
         out_color = t * in.color.a;
     } else {
-        let d = sd_segment(in.pix, in.clip.xy, in.clip.zw) - in.params.y;
+        var d: f32;
+        if (in.params.z > 0.5) {
+            d = sd_segment(in.pix, in.clip.xy, in.clip.zw) - in.params.y;
+        } else {
+            d = sd_segment_square(in.pix, in.clip.xy, in.clip.zw, in.params.y);
+        }
         let cov = clamp(0.5 - d, 0.0, 1.0);
         let a = in.color.a * cov;
         out_color = vec4<f32>(in.color.rgb * a, a);
