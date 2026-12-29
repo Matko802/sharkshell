@@ -1174,7 +1174,7 @@ mod tests {
     use super::*;
 
     fn audio(vol: i32, muted: bool) -> AudioState {
-        AudioState { vol, muted, has_streams: true }
+        AudioState { vol, muted, has_streams: true, ..Default::default() }
     }
 
     #[test]

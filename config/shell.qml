@@ -137,39 +137,6 @@ ShellRoot {
   Variants {
     model: Quickshell.screens
     delegate: Component {
-      PanelWindow {
-        id: qsWindow
-        required property var modelData
-        screen: modelData
-        anchors.top: true
-        anchors.right: true
-        margins.top: Theme.barHeight
-        implicitWidth: Math.ceil(controlCard.cardWidth + Pixel.snap(8, controlCard.dpr) + 2)
-        implicitHeight: Math.ceil(controlCard.maxCardHeight + 12)
-        color: "transparent"
-        exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "quickshell"
-        WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.keyboardFocus: Daemon.controlOpen && (!Daemon.controlScreen || Daemon.controlScreen === qsWindow.modelData.name) ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
-        visible: Daemon.controlOpen || controlCard.shown
-        mask: Region { item: controlCard.visible ? controlCard.cardItem : null }
-        BackgroundEffect.blurRegion: Region {
-          item: Daemon.transparent && controlCard.shown && (!Daemon.controlScreen || Daemon.controlScreen === qsWindow.modelData.name) ? controlCard.blurItem : null
-          radius: controlCard.blurItem ? controlCard.blurItem.radius : 0
-        }
-
-        ControlCenterCard {
-          id: controlCard
-          anchors.fill: parent
-          targetScreen: qsWindow.modelData
-        }
-      }
-    }
-  }
-
-  Variants {
-    model: Quickshell.screens
-    delegate: Component {
       Wallpaper {
         required property var modelData
         screen: modelData
@@ -187,7 +154,6 @@ ShellRoot {
           || (clipboard.open || clipboard.closePending)
           || (wallpaperPicker.opened || wallpaperPicker.closePending)
           || (avatarPicker.opened || avatarPicker.closePending)
-          || Daemon.controlOpen
 
         sourceComponent: Component {
           PanelWindow {
@@ -363,108 +329,6 @@ ShellRoot {
     sourceComponent: Component {
       Lock {
         blurEnabled: root.lockBlurEnabled
-      }
-    }
-  }
-
-  component ControlCenterCard: Item {
-    id: ccCard
-    anchors.fill: parent
-
-    property var targetScreen
-    property bool keepLoaded: false
-    property bool cardOpen: false
-    readonly property bool targetOpen: Daemon.controlOpen && (!Daemon.controlScreen || Daemon.controlScreen === Daemon.screenKey(ccCard.targetScreen))
-    readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
-    readonly property real cardWidth: Pixel.snap(356, ccCard.dpr)
-    readonly property bool shown: cardLoader.item ? cardLoader.item.shown : false
-    property int maxCardHeight: Math.max(320, Math.min(640, (ccCard.targetScreen?.height ?? 900) - 80))
-    readonly property real cardHeight: Pixel.snap(Math.min((cardLoader.item ? cardLoader.item.contentHeight : 0) + 32, maxCardHeight), ccCard.dpr)
-    readonly property Item blurItem: controlBlur
-    readonly property Item cardItem: cardLoader.item ? cardLoader.item : null
-
-    visible: ccCard.shown && (!Daemon.controlScreen || Daemon.controlScreen === Daemon.screenKey(ccCard.targetScreen))
-
-    function startOpen() {
-      if (!ccCard.targetOpen || !ccCard.keepLoaded || !cardLoader.item)
-        return
-      if (!cardLoader.item.ready || cardLoader.item.contentHeight <= 0) {
-        Qt.callLater(ccCard.startOpen)
-        return
-      }
-      if (ccCard.targetOpen)
-        ccCard.cardOpen = true
-    }
-
-    function scheduleUnload() {
-      if (ccCard.targetOpen || ccCard.cardOpen)
-        return
-      if (!cardLoader.item || cardLoader.item.offsetScale >= 0.999) {
-        Qt.callLater(function() {
-          if (!ccCard.targetOpen && !ccCard.cardOpen && (!cardLoader.item || cardLoader.item.offsetScale >= 0.999))
-            ccCard.keepLoaded = false
-        })
-      }
-    }
-
-    function syncOpen() {
-      if (ccCard.targetOpen) {
-        ccCard.keepLoaded = true
-        if (!ccCard.cardOpen)
-          Qt.callLater(ccCard.startOpen)
-      } else {
-        ccCard.cardOpen = false
-        ccCard.scheduleUnload()
-      }
-    }
-
-    onTargetOpenChanged: ccCard.syncOpen()
-    Component.onCompleted: {
-      if (ccCard.targetOpen)
-        ccCard.syncOpen()
-    }
-
-    Item {
-      anchors.top: parent.top
-      anchors.right: parent.right
-      anchors.rightMargin: Pixel.snap(8, ccCard.dpr)
-      width: ccCard.cardWidth
-      height: ccCard.cardHeight
-
-      Loader {
-        id: cardLoader
-        anchors.fill: parent
-        active: ccCard.keepLoaded
-        sourceComponent: Component {
-          QsCard {
-            id: card
-            width: ccCard.cardWidth
-            height: ccCard.cardHeight
-            active: ccCard.shown
-            swallowClicks: true
-            restY: 10
-            open: ccCard.cardOpen
-            onOffsetScaleChanged: {
-              if (offsetScale >= 0.999 && !ccCard.cardOpen && !ccCard.targetOpen) {
-                Qt.callLater(function() {
-                  if (!ccCard.cardOpen && !ccCard.targetOpen && cardLoader.item && cardLoader.item.offsetScale >= 0.999)
-                    ccCard.keepLoaded = false
-                })
-              }
-            }
-          }
-        }
-      }
-
-      Rectangle {
-        id: controlBlur
-        x: (cardLoader.item ? cardLoader.item.x : 0) + 1
-        y: (cardLoader.item ? cardLoader.item.y : 0) + 1
-        width: Math.max(0, (cardLoader.item ? cardLoader.item.width : ccCard.cardWidth) - 2)
-        height: Math.max(0, (cardLoader.item ? cardLoader.item.height : ccCard.cardHeight) - 2)
-        radius: Math.max(0, (cardLoader.item ? cardLoader.item.radius : M3.shapeExtraLarge) - 1)
-        color: "transparent"
-        visible: ccCard.shown
       }
     }
   }

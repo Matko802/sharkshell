@@ -1,4 +1,5 @@
 mod clock_menu;
+mod control_center;
 mod draw;
 mod icons;
 mod model;
@@ -61,6 +62,11 @@ use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use clock_menu::{draw_clock_menu, ClockHit, ClockHub, ClockLayout, ClockOutcome};
+use control_center::{
+    apply_slider_drag_delta, drag_passed_threshold, draw_control_center, hit_key, map_action,
+    scan_message, slider_target, ActionOutcome, CardAction, ControlCenter, ControlHit,
+    ControlLayout, ControlSlider, PasswordKey, SliderQueue,
+};
 use draw::{
     draw_bar, draw_tray_menu, draw_visualizer_region, tray_menu_card_size, BarData, HitKind,
     Layout, TrayEntry, TrayMenuData, TrayMenuLayout,
@@ -80,6 +86,31 @@ use volume_osd::{
 };
 
 const BAR_HEIGHT: f32 = 30.0;
+
+fn snap_px(value: f32, dpr: f32) -> f32 {
+    let d = if dpr > 0.0 { dpr } else { 1.0 };
+    (value * d).round() / d
+}
+
+fn control_max_card_height(screen_height: f32) -> f32 {
+    320.0_f32.max(640.0_f32.min(screen_height - 80.0))
+}
+
+fn control_surface_size(dpr: f32, screen_height: f32) -> (u32, u32) {
+    let card_width = snap_px(CARD_WIDTH, dpr);
+    let width = (card_width + snap_px(8.0, dpr) + 2.0).ceil().max(1.0) as u32;
+    let height = (control_max_card_height(screen_height) + 12.0).ceil().max(1.0) as u32;
+    (width, height)
+}
+
+fn control_sequence_seed() -> i64 {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let max_ms = i64::MAX as u128 / 1000;
+    (ms.min(max_ms) as i64 * 1000).max(1)
+}
 
 fn socket_path() -> PathBuf {
     if let Ok(dir) = env::var("XDG_RUNTIME_DIR") {
@@ -381,6 +412,102 @@ impl ClockCardAnim {
 
     fn finished(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.start) >= self.duration
+    }
+}
+
+struct ControlSurface {
+    output: wl_output::WlOutput,
+    layer: LayerSurface,
+    background: Option<ExtBackgroundEffectSurfaceV1>,
+    blur_applied: bool,
+    pool: SlotPool,
+    buffers: SurfaceBuffers,
+    buffer_dirty: [Option<(i32, i32, i32, i32)>; 2],
+    width: u32,
+    height: u32,
+    requested_width: u32,
+    requested_height: u32,
+    scale: ScaleState,
+    configured: bool,
+    layout: ControlLayout,
+    card_x: f32,
+    card_y: f32,
+    card_cache: Option<Pixmap>,
+    cache_clean: bool,
+    pointer: (f32, f32),
+    hover: Option<ControlHit>,
+    blur_shape: Option<BlurShape>,
+    card_offset: f32,
+    card_anim: Option<ClockCardAnim>,
+    open_pending: bool,
+    closing: bool,
+    anim_active_last: bool,
+    net_panel_open: bool,
+    applied_input: Option<(bool, i32, i32, i32, i32, u32, u32)>,
+}
+
+impl ControlSurface {
+    fn card_offset(&self, now: Instant) -> f32 {
+        self.card_anim
+            .as_ref()
+            .map(|anim| anim.eval(now))
+            .unwrap_or(self.card_offset)
+    }
+
+    fn fresh_open(&mut self) {
+        self.card_anim = None;
+        self.card_offset = 1.0;
+        self.open_pending = true;
+        self.closing = false;
+    }
+
+    fn begin_pending_open(&mut self, now: Instant) {
+        if self.open_pending {
+            self.start_open(now);
+        }
+    }
+
+    fn start_open(&mut self, now: Instant) {
+        let from = self.card_offset(now);
+        self.open_pending = false;
+        self.closing = false;
+        self.card_offset = from;
+        self.card_anim = Some(ClockCardAnim::new(
+            from,
+            0.0,
+            now,
+            Duration::from_millis(500),
+        ));
+    }
+
+    fn start_close(&mut self, now: Instant) {
+        if self.closing {
+            return;
+        }
+        let from = self.card_offset(now);
+        self.open_pending = false;
+        self.closing = true;
+        self.card_offset = from;
+        self.card_anim = Some(ClockCardAnim::new(
+            from,
+            1.0,
+            now,
+            Duration::from_millis(500),
+        ));
+    }
+
+    fn card_animating(&self, now: Instant) -> bool {
+        self.card_anim
+            .as_ref()
+            .map(|anim| anim.active(now))
+            .unwrap_or(false)
+    }
+
+    fn close_anim_finished(&self, now: Instant) -> bool {
+        self.card_anim
+            .as_ref()
+            .map(|anim| anim.finished(now))
+            .unwrap_or(true)
     }
 }
 
@@ -792,6 +919,12 @@ struct App {
     clock: ClockHub,
     clock_surface: Option<ClockSurface>,
     clock_backdrop: Option<TrayMenuBackdrop>,
+    control: ControlCenter,
+    control_surface: Option<ControlSurface>,
+    control_backdrop: Option<TrayMenuBackdrop>,
+    control_sliders: SliderQueue,
+    control_last_scan: Instant,
+    control_scan_active: bool,
     volume_osd: VolumeOsd,
     volume_surfaces: Vec<VolumeSurface>,
     toasts: toast::ToastManager,
@@ -857,6 +990,12 @@ impl App {
             clock: ClockHub::new(),
             clock_surface: None,
             clock_backdrop: None,
+            control: ControlCenter::default(),
+            control_surface: None,
+            control_backdrop: None,
+            control_sliders: SliderQueue::new(control_sequence_seed()),
+            control_last_scan: Instant::now(),
+            control_scan_active: false,
             volume_osd: VolumeOsd::new(Instant::now()),
             volume_surfaces: Vec::new(),
             toasts: toast::ToastManager::new(),
@@ -960,6 +1099,9 @@ impl App {
         if self.clock_surface.is_some() {
             self.redraw_clock();
         }
+        if self.control_surface.is_some() {
+            self.redraw_control();
+        }
         if !self.volume_surfaces.is_empty() {
             self.redraw_volume_surfaces();
         }
@@ -1041,6 +1183,7 @@ impl App {
             self.hide_toasts(true);
         }
         self.finish_close_clock_menu();
+        self.finish_close_control_center();
         let now = Instant::now();
         if let Some(surface) = self.settings_surface.as_ref() {
             if surface.output == output {
@@ -1211,8 +1354,10 @@ impl App {
 
     fn apply_volume_outcome(&mut self, qh: &QueueHandle<App>, outcome: VolumeOutcome) {
         if outcome.slider_delta != 0 {
-            self.state.control_slider_drags =
-                (self.state.control_slider_drags + outcome.slider_delta).max(0);
+            self.state.control_slider_drags = apply_slider_drag_delta(
+                self.state.control_slider_drags,
+                outcome.slider_delta,
+            );
         }
         for message in outcome_messages(&outcome) {
             send_daemon(message);
@@ -1822,6 +1967,7 @@ impl App {
         }
         self.finish_close_clock_menu();
         self.finish_close_settings_menu();
+        self.finish_close_control_center();
         self.close_tray_menu();
         let info = self.output_state.info(&output);
         let scale_factor = info.as_ref().map(|i| i.scale_factor).unwrap_or(1).max(1);
@@ -2228,6 +2374,905 @@ impl App {
         backdrop.layer.commit();
     }
 
+    fn open_control_center(&mut self, qh: &QueueHandle<App>, screen: Option<&str>) {
+        let Some(output) = self.pick_settings_output(screen) else {
+            return;
+        };
+        if self.control_surface.is_some() || self.control_backdrop.is_some() {
+            self.finish_close_control_center();
+        }
+        if !self.toasts.cards().is_empty()
+            || !self.toast_surfaces.is_empty()
+            || !self.state.notif_popups.is_empty()
+        {
+            self.hide_toasts(true);
+        }
+        self.finish_close_clock_menu();
+        self.finish_close_settings_menu();
+        self.close_tray_menu();
+        let info = self.output_state.info(&output);
+        let scale_factor = info.as_ref().map(|i| i.scale_factor).unwrap_or(1).max(1);
+        let screen_h = info
+            .as_ref()
+            .and_then(|i| i.logical_size)
+            .map(|(_, h)| h.max(1) as f32)
+            .unwrap_or(900.0);
+        let backdrop_surface = self.compositor_state.create_surface(qh);
+        let backdrop_viewport = self
+            .viewporter
+            .as_ref()
+            .map(|viewporter| viewporter.get_viewport(&backdrop_surface, qh, ()));
+        backdrop_surface.set_buffer_scale(1);
+        let backdrop_layer = self.layer_shell.create_layer_surface(
+            qh,
+            backdrop_surface,
+            Layer::Overlay,
+            Some("sharkshell-control-backdrop"),
+            Some(&output),
+        );
+        backdrop_layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        backdrop_layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        backdrop_layer.set_exclusive_zone(-1);
+        backdrop_layer.set_size(0, 0);
+        backdrop_layer.commit();
+        let Ok(backdrop_pool) = SlotPool::new(64, &self.shm) else {
+            return;
+        };
+        self.control_backdrop = Some(TrayMenuBackdrop {
+            output: output.clone(),
+            layer: backdrop_layer,
+            pool: backdrop_pool,
+            buffers: SurfaceBuffers::new(),
+            viewport: backdrop_viewport,
+            width: 0,
+            height: 0,
+            configured: false,
+        });
+        let surface = self.compositor_state.create_surface(qh);
+        let scale = self.create_scale_state(&surface, qh, scale_factor);
+        let dpr = scale.render_scale();
+        let (req_w, req_h) = control_surface_size(dpr, screen_h);
+        let background = self.background_effect.get_background_effect(&surface, qh).ok();
+        let layer = self.layer_shell.create_layer_surface(
+            qh,
+            surface,
+            Layer::Overlay,
+            Some("sharkshell-control-center"),
+            Some(&output),
+        );
+        layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        layer.set_exclusive_zone(-1);
+        layer.set_size(req_w, req_h);
+        layer.set_margin(BAR_HEIGHT as i32, 0, 0, 0);
+        layer.commit();
+        let Ok(pool) = SlotPool::new(256, &self.shm) else {
+            return;
+        };
+        self.control.set_active(true);
+        self.control.sync_from_daemon(&self.state);
+        if self.state.settings_ready {
+            self.control.load_tiles(&self.state.settings_data);
+        }
+        let layout = self.control.layout(&self.state, screen_h, dpr);
+        self.control.scroll = layout.scroll;
+        self.control.net_scroll = layout.net_scroll;
+        self.control_surface = Some(ControlSurface {
+            output,
+            layer,
+            background,
+            blur_applied: false,
+            pool,
+            buffers: SurfaceBuffers::new(),
+            buffer_dirty: [None, None],
+            width: 0,
+            height: 0,
+            requested_width: req_w,
+            requested_height: req_h,
+            scale,
+            configured: false,
+            layout,
+            card_x: 0.0,
+            card_y: 10.0,
+            card_cache: None,
+            cache_clean: false,
+            pointer: (-1.0, -1.0),
+            hover: None,
+            blur_shape: None,
+            card_offset: 1.0,
+            card_anim: None,
+            open_pending: true,
+            closing: false,
+            anim_active_last: false,
+            net_panel_open: false,
+            applied_input: None,
+        });
+        if let Some(surface) = self.control_surface.as_mut() {
+            surface.fresh_open();
+        }
+        let now = Instant::now();
+        self.request_control_scan(now);
+        self.redraw_control();
+    }
+
+    fn finish_close_control_center(&mut self) {
+        self.control_surface = None;
+        self.control_backdrop = None;
+        self.control.set_active(false);
+        self.control.cancel_tile_drag();
+        self.control.password_cancel();
+        self.control.pressed = None;
+        self.control.press_pos = None;
+        self.control.hover = None;
+        self.control.clear_ripples();
+        let now = Instant::now();
+        self.finish_control_slider_drag(now, true);
+        for message in self.control_sliders.flush_all() {
+            send_daemon(message);
+        }
+        self.control_scan_active = false;
+        self.cursor_icon = CursorIcon::Default;
+        unsafe {
+            libc::malloc_trim(0);
+        }
+    }
+
+    fn request_control_scan(&mut self, now: Instant) {
+        self.control_last_scan = now;
+        if let Some(message) = scan_message(&self.state) {
+            send_daemon(message);
+            self.control_scan_active = true;
+        } else {
+            self.control_scan_active = false;
+        }
+    }
+
+    fn sync_control_net_scan_panel(&mut self, now: Instant) {
+        let open = self.control.net_expanded;
+        let opened = self.control_surface.as_mut().map_or(false, |surface| {
+            let opened = !surface.net_panel_open && open;
+            surface.net_panel_open = open;
+            opened
+        });
+        if opened {
+            self.request_control_scan(now);
+        }
+    }
+
+    fn apply_control_outcome(&mut self, outcome: ActionOutcome) {
+        for message in outcome.messages {
+            send_daemon(message);
+        }
+        if outcome.spawn_power {
+            spawn_ipc("power", "toggle");
+        }
+        let now = Instant::now();
+        self.sync_control_net_scan_panel(now);
+        self.redraw_control();
+    }
+
+    fn control_slider_delta(&mut self, delta: i64) {
+        if delta == 0 {
+            return;
+        }
+        self.state.control_slider_drags =
+            apply_slider_drag_delta(self.state.control_slider_drags, delta);
+        let outcome = map_action(CardAction::SliderDrag { delta }, &self.state, None);
+        for message in outcome.messages {
+            send_daemon(message);
+        }
+        if outcome.spawn_power {
+            spawn_ipc("power", "toggle");
+        }
+    }
+
+    fn flush_control_sliders(&mut self, now: Instant) -> Option<Duration> {
+        for message in self.control_sliders.flush_due(now) {
+            send_daemon(message);
+        }
+        self.control_sliders.next_due().map(|deadline| {
+            deadline
+                .saturating_duration_since(now)
+                .max(Duration::from_millis(1))
+        })
+    }
+
+    fn finish_control_slider_drag(&mut self, now: Instant, cancel: bool) -> bool {
+        let Some(id) = self.control.slider_dragging else {
+            return false;
+        };
+        let value = self.control.slider_drag_value.clamp(0.0, 1.0);
+        self.control_sliders.queue(id, value, now);
+        if cancel {
+            self.control.cancel_slider_drag(now);
+        } else {
+            let target = slider_target(&self.state, id);
+            self.control.end_slider_drag(id, target, now);
+        }
+        self.control_slider_delta(-1);
+        true
+    }
+
+    fn close_control_center(&mut self, notify: bool) {
+        if self.control_surface.is_none() {
+            self.control_backdrop = None;
+            return;
+        }
+        if self
+            .control_surface
+            .as_ref()
+            .map_or(false, |s| s.closing)
+        {
+            return;
+        }
+        let now = Instant::now();
+        self.finish_control_slider_drag(now, true);
+        if let Some(surface) = self.control_surface.as_mut() {
+            surface.start_close(now);
+        }
+        if notify {
+            send_daemon(serde_json::json!({"op": "ui.control.close"}));
+        }
+        self.redraw_control();
+    }
+
+    fn sync_control_center(&mut self, qh: &QueueHandle<App>) {
+        let screen = self.state.ui.control_screen.clone();
+        if self.state.ui.control_open && !self.state.locked {
+            let desired = self.pick_settings_output(screen.as_deref());
+            let same_output = match (&self.control_surface, desired.as_ref()) {
+                (Some(surface), Some(output)) => &surface.output == output,
+                _ => false,
+            };
+            if same_output {
+                let now = Instant::now();
+                let mut redraw = false;
+                if let Some(surface) = self.control_surface.as_mut() {
+                    if surface.closing {
+                        surface.start_open(now);
+                        redraw = true;
+                    }
+                }
+                if redraw {
+                    self.redraw_control();
+                }
+            } else {
+                self.open_control_center(qh, screen.as_deref());
+            }
+        } else if self.control_surface.is_some() || self.control_backdrop.is_some() {
+            self.close_control_center(false);
+        }
+    }
+
+    fn update_control_blur(&mut self, shape: Option<BlurShape>) {
+        let supported = self
+            .background_effect
+            .capabilities()
+            .map(|caps| caps.contains(BackgroundEffectCapability::Blur))
+            .unwrap_or(false);
+        let Some(surface) = self.control_surface.as_ref() else {
+            return;
+        };
+        let shape = if supported { shape } else { None };
+        let want = shape.is_some();
+        if surface.blur_applied == want && surface.blur_shape == shape {
+            return;
+        }
+        let Some(background) = surface.background.clone() else {
+            return;
+        };
+        if want {
+            set_blur_shape(&self.compositor_state, &background, shape);
+        } else {
+            background.set_blur_region(None);
+        }
+        if let Some(surface) = self.control_surface.as_mut() {
+            surface.blur_applied = want;
+            surface.blur_shape = if want { shape } else { None };
+        }
+    }
+
+    fn redraw_control(&mut self) -> bool {
+        self.redraw_control_inner(false)
+    }
+
+    fn redraw_control_animation(&mut self) -> bool {
+        self.redraw_control_inner(true)
+    }
+
+    fn redraw_control_inner(&mut self, allow_cache: bool) -> bool {
+        let now = Instant::now();
+        let Some((surface_w, surface_h, scale, full_w, full_h)) =
+            self.control_surface.as_ref().and_then(|s| {
+                if !s.configured || s.width == 0 || s.height == 0 {
+                    None
+                } else {
+                    let scale = s.scale.render_scale();
+                    let full_w = (s.width as f32 * scale).round().max(1.0) as u32;
+                    let full_h = (s.height as f32 * scale).round().max(1.0) as u32;
+                    Some((s.width as f32, s.height as f32, scale, full_w, full_h))
+                }
+            })
+        else {
+            return false;
+        };
+        let index = {
+            let Some(surface) = self.control_surface.as_mut() else {
+                return false;
+            };
+            match surface.buffers.acquire(&mut surface.pool, full_w, full_h) {
+                Some(index) => index,
+                None => return false,
+            }
+        };
+        if let Some(surface) = self.control_surface.as_mut() {
+            surface.begin_pending_open(now);
+        }
+        let content_active =
+            self.control.animating(now) || self.control.connecting_animating(&self.state);
+        let reuse_cache = allow_cache
+            && !content_active
+            && self.control_surface.as_ref().map_or(false, |s| {
+                s.card_cache.is_some() && s.cache_clean
+            });
+        let (rendered, layout) = if reuse_cache {
+            let layout = self
+                .control_surface
+                .as_ref()
+                .map(|s| s.layout.clone())
+                .unwrap_or_default();
+            (None, layout)
+        } else {
+            let screen_h = self
+                .control_surface
+                .as_ref()
+                .and_then(|s| self.output_state.info(&s.output))
+                .and_then(|info| info.logical_size)
+                .map(|(_, h)| h.max(1) as f32)
+                .unwrap_or(900.0);
+            let reuse = self
+                .control_surface
+                .as_mut()
+                .and_then(|s| s.card_cache.take());
+            let (pixmap, layout) = draw_control_center(
+                &self.state,
+                &mut self.control,
+                &self.state.theme,
+                &self.fonts,
+                &mut self.icons,
+                screen_h,
+                scale,
+                now,
+                reuse,
+            );
+            self.control.scroll = layout.scroll;
+            self.control.net_scroll = layout.net_scroll;
+            (Some(pixmap), layout)
+        };
+        let offset = self
+            .control_surface
+            .as_ref()
+            .map(|s| s.card_offset(now))
+            .unwrap_or(0.0);
+        let card_w = layout.card_width;
+        let card_h = layout.card_height;
+        let card_x = (surface_w - snap_px(8.0, scale) - card_w).max(0.0);
+        let card_y = 10.0 - (card_h + 18.0) * offset;
+        let opacity = if self.state.theme.transparent {
+            1.0
+        } else {
+            (1.0 - offset).clamp(0.0, 1.0)
+        };
+        let blur_shape = if self.state.theme.transparent && !self.state.locked && offset < 1.0 {
+            BlurShape::rounded(
+                card_x + 1.0,
+                card_y + 1.0,
+                card_w - 2.0,
+                card_h - 2.0,
+                self.state.theme.shape_extra_large() - 1.0,
+            )
+        } else {
+            None
+        };
+        let cache_clean =
+            !(self.control.animating(now) || self.control.connecting_animating(&self.state));
+        self.update_control_blur(blur_shape);
+        let Some(surface) = self.control_surface.as_mut() else {
+            return false;
+        };
+        surface.layout = layout;
+        if let Some(card_pix) = rendered {
+            surface.card_cache = Some(card_pix);
+        }
+        surface.cache_clean = cache_clean;
+        let old_rect = surface.buffer_dirty[index];
+        let card_px_x = (card_x * scale).round() as i32;
+        let card_px_y = (card_y * scale).round() as i32;
+        let patch = {
+            let ControlSurface {
+                buffers,
+                pool,
+                card_cache,
+                ..
+            } = surface;
+            let Some(canvas) = buffers.canvas(index, pool) else {
+                return false;
+            };
+            if let Some(rect) = old_rect {
+                clear_shm_rect(canvas, full_w, full_h, rect);
+            }
+            let Some(card_pix) = card_cache.as_ref() else {
+                return false;
+            };
+            blit_card_to_shm(
+                canvas,
+                full_w,
+                full_h,
+                card_pix,
+                card_px_x,
+                card_px_y,
+                opacity,
+            )
+        };
+        let damage = if old_rect.is_none() {
+            Some((0, 0, full_w as i32, full_h as i32))
+        } else {
+            match (old_rect, patch) {
+                (Some(a), Some(b)) => {
+                    Some((a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+                }
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            }
+        };
+        let input_x0 = card_x.round().clamp(0.0, surface_w) as i32;
+        let input_y0 = card_y.round().clamp(0.0, surface_h) as i32;
+        let input_x1 = (card_x + card_w).round().clamp(0.0, surface_w) as i32;
+        let input_y1 = (card_y + card_h).round().clamp(0.0, surface_h) as i32;
+        let input_visible = card_h > 0.0 && offset < 1.0;
+        let input_key = (
+            input_visible,
+            input_x0,
+            input_y0,
+            (input_x1 - input_x0).max(0),
+            (input_y1 - input_y0).max(0),
+            surface.width,
+            surface.height,
+        );
+        let wl = surface.layer.wl_surface();
+        if let Some(viewport) = &surface.scale.viewport {
+            viewport.set_destination(surface.width.max(1) as i32, surface.height.max(1) as i32);
+            wl.set_buffer_scale(1);
+        } else {
+            wl.set_buffer_scale(surface.scale.scale_factor.max(1));
+        }
+        if surface.applied_input != Some(input_key) {
+            if let Ok(region) = Region::new(&self.compositor_state) {
+                if input_visible && input_x1 > input_x0 && input_y1 > input_y0 {
+                    region.add(
+                        input_x0,
+                        input_y0,
+                        input_x1 - input_x0,
+                        input_y1 - input_y0,
+                    );
+                }
+                wl.set_input_region(Some(region.wl_region()));
+                surface.applied_input = Some(input_key);
+            }
+        }
+        if let Some((x0, y0, x1, y1)) = damage {
+            if x1 > x0 && y1 > y0 {
+                wl.damage_buffer(x0, y0, x1 - x0, y1 - y0);
+            }
+        }
+        if !surface.buffers.attach(index, &wl) {
+            return false;
+        }
+        surface.layer.commit();
+        surface.buffer_dirty[index] = patch;
+        surface.card_x = card_x;
+        surface.card_y = card_y;
+        true
+    }
+
+    fn redraw_control_backdrop(&mut self) {
+        let Some(backdrop) = self.control_backdrop.as_mut() else {
+            return;
+        };
+        if !backdrop.configured {
+            return;
+        }
+        let width = backdrop.width.max(1);
+        let height = backdrop.height.max(1);
+        let (px_w, px_h) = if backdrop.viewport.is_some() {
+            (1, 1)
+        } else {
+            (width, height)
+        };
+        let Some(index) = backdrop.buffers.acquire(&mut backdrop.pool, px_w, px_h) else {
+            return;
+        };
+        {
+            let TrayMenuBackdrop { buffers, pool, .. } = backdrop;
+            let Some(canvas) = buffers.canvas(index, pool) else {
+                return;
+            };
+            canvas.fill(0);
+        }
+        let wl = backdrop.layer.wl_surface();
+        if let Some(viewport) = &backdrop.viewport {
+            viewport.set_destination(width as i32, height as i32);
+        }
+        wl.set_buffer_scale(1);
+        wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
+        if !backdrop.buffers.attach(index, &wl) {
+            return;
+        }
+        backdrop.layer.commit();
+    }
+
+    fn handle_control_backdrop_pointer(&mut self, conn: &Connection, event: &PointerEvent) {
+        match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                let force = matches!(event.kind, PointerEventKind::Enter { .. });
+                self.set_cursor_icon(conn, CursorIcon::Default, force);
+            }
+            PointerEventKind::Press { button, .. } => {
+                if button == 272 {
+                    self.close_control_center(true);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn set_control_hover(&mut self, hit: Option<ControlHit>) -> bool {
+        let changed = self.control.hover != hit
+            || self
+                .control_surface
+                .as_ref()
+                .map_or(false, |surface| surface.hover != hit);
+        self.control.hover = hit.clone();
+        if let Some(surface) = self.control_surface.as_mut() {
+            surface.hover = hit;
+        }
+        changed
+    }
+
+    fn handle_control_pointer(&mut self, conn: &Connection, event: &PointerEvent) {
+        let x = event.position.0 as f32;
+        let y = event.position.1 as f32;
+        let (card_x, card_y, layout, closing) = match self.control_surface.as_ref() {
+            Some(surface) => (
+                surface.card_x,
+                surface.card_y,
+                surface.layout.clone(),
+                surface.closing,
+            ),
+            None => return,
+        };
+        let cx = x - card_x;
+        let cy = y - card_y;
+        let inside = cx >= 0.0 && cx < layout.card_width && cy >= 0.0 && cy < layout.card_height;
+        match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                let force = matches!(event.kind, PointerEventKind::Enter { .. });
+                if closing {
+                    return;
+                }
+                if let Some(surface) = self.control_surface.as_mut() {
+                    surface.pointer = (x, y);
+                }
+                if let Some(id) = self.control.slider_dragging {
+                    if let Some(value) = layout.slider_fraction(id, cx) {
+                        let before = self.control.slider_drag_value;
+                        self.control.update_slider_drag(value);
+                        if (self.control.slider_drag_value - before).abs() > 0.0001 {
+                            let now = Instant::now();
+                            self.control_sliders
+                                .queue(id, self.control.slider_drag_value, now);
+                            self.redraw_control();
+                        }
+                    }
+                    self.set_cursor_icon(conn, CursorIcon::Pointer, force);
+                    return;
+                }
+                if self.control.drag_tile.is_some() {
+                    let before = (
+                        self.control.drag_pointer,
+                        self.control.drag_target_slot,
+                    );
+                    self.control.update_tile_drag(
+                        cx,
+                        cy,
+                        layout.tile_slot_size,
+                        layout.tile_step - layout.tile_slot_size,
+                    );
+                    if before
+                        != (
+                            self.control.drag_pointer,
+                            self.control.drag_target_slot,
+                        )
+                    {
+                        self.redraw_control();
+                    }
+                    self.set_cursor_icon(conn, CursorIcon::Pointer, force);
+                    return;
+                }
+                let tile_drag = match self.control.pressed.as_ref() {
+                    Some(ControlHit::TileDrag(id)) => Some(*id),
+                    _ => None,
+                };
+                if self.control.editing {
+                    if let (Some(id), Some((press_x, press_y))) =
+                        (tile_drag, self.control.press_pos)
+                    {
+                        if drag_passed_threshold(cx - press_x, cy - press_y) {
+                            self.control.begin_tile_drag(id, press_x, press_y);
+                            self.control.update_tile_drag(
+                                cx,
+                                cy,
+                                layout.tile_slot_size,
+                                layout.tile_step - layout.tile_slot_size,
+                            );
+                            self.set_control_hover(None);
+                            self.redraw_control();
+                            self.set_cursor_icon(conn, CursorIcon::Pointer, force);
+                            return;
+                        }
+                    }
+                }
+                let hit = if inside { layout.hit_at(cx, cy) } else { None };
+                let changed = self.set_control_hover(hit.clone());
+                if changed {
+                    self.redraw_control();
+                }
+                let active = self.control.drag_tile.is_some() || hit.is_some();
+                let cursor = if active {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                };
+                self.set_cursor_icon(conn, cursor, force);
+            }
+            PointerEventKind::Leave { .. } => {
+                let now = Instant::now();
+                let had_slider = self.finish_control_slider_drag(now, true);
+                let had_drag = self.control.drag_tile.is_some();
+                if had_drag {
+                    self.control.cancel_tile_drag();
+                }
+                let had_ripples = self.control.clear_ripples();
+                let had_hover = self.control.hover.is_some()
+                    || self
+                        .control_surface
+                        .as_ref()
+                        .map_or(false, |surface| surface.hover.is_some());
+                let had_pressed = self.control.pressed.take().is_some();
+                let had_press_pos = self.control.press_pos.take().is_some();
+                self.control.hover = None;
+                if let Some(surface) = self.control_surface.as_mut() {
+                    surface.hover = None;
+                    surface.pointer = (-1.0, -1.0);
+                }
+                if had_hover
+                    || had_pressed
+                    || had_press_pos
+                    || had_drag
+                    || had_ripples
+                    || had_slider
+                {
+                    self.redraw_control();
+                }
+                self.set_cursor_icon(conn, CursorIcon::Default, true);
+            }
+            PointerEventKind::Press { button, .. } => {
+                if closing || button != 272 {
+                    return;
+                }
+                if let Some(surface) = self.control_surface.as_mut() {
+                    surface.pointer = (x, y);
+                }
+                if !inside {
+                    self.close_control_center(true);
+                    return;
+                }
+                let Some((hit, rect)) = layout.hit_rect_at(cx, cy) else {
+                    return;
+                };
+                if let ControlHit::Slider(id) = hit {
+                    if let Some(value) = layout.slider_fraction(id, cx) {
+                        let now = Instant::now();
+                        self.set_control_hover(Some(ControlHit::Slider(id)));
+                        self.control.pressed = Some(ControlHit::Slider(id));
+                        self.control.press_pos = Some((cx, cy));
+                        self.control.begin_slider_drag(id, value, now);
+                        self.control_sliders
+                            .queue(id, self.control.slider_drag_value, now);
+                        self.control_slider_delta(1);
+                        self.redraw_control();
+                    }
+                    return;
+                }
+                self.control.pressed = Some(hit.clone());
+                self.control.press_pos = Some((cx, cy));
+                if !matches!(&hit, ControlHit::TileDrag(_)) {
+                    let now = Instant::now();
+                    self.control.start_ripple(
+                        &hit_key(&hit),
+                        cx - rect.x,
+                        cy - rect.y,
+                        now,
+                    );
+                }
+                self.redraw_control();
+            }
+            PointerEventKind::Release { .. } => {
+                if self.control.slider_dragging.is_some() {
+                    let now = Instant::now();
+                    if inside {
+                        if let Some(id) = self.control.slider_dragging {
+                            if let Some(value) = layout.slider_fraction(id, cx) {
+                                self.control.update_slider_drag(value);
+                            }
+                        }
+                    }
+                    self.finish_control_slider_drag(now, false);
+                    self.control.pressed = None;
+                    self.control.press_pos = None;
+                    self.redraw_control();
+                    return;
+                }
+                let pressed = self.control.pressed.take();
+                self.control.press_pos = None;
+                if closing {
+                    return;
+                }
+                if self.control.drag_tile.is_some() {
+                    let changed = self.control.end_tile_drag();
+                    let message = self.control.persist_tiles_message();
+                    if changed {
+                        send_daemon(message);
+                    }
+                    self.redraw_control();
+                    return;
+                }
+                if let Some(hit) = pressed {
+                    if inside && layout.hit_at(cx, cy) == Some(hit.clone()) {
+                        let screen = self
+                            .control_surface
+                            .as_ref()
+                            .and_then(|surface| self.output_state.info(&surface.output))
+                            .and_then(|info| info.name);
+                        let outcome = self
+                            .control
+                            .activate_hit(&hit, &self.state, screen.as_deref());
+                        self.apply_control_outcome(outcome);
+                    } else {
+                        self.redraw_control();
+                    }
+                }
+            }
+            PointerEventKind::Axis { vertical, .. } => {
+                if vertical.is_none()
+                    || !inside
+                    || closing
+                    || self.control.drag_tile.is_some()
+                {
+                    return;
+                }
+                let notches = if vertical.value120 != 0 {
+                    vertical.value120 as f32 / 120.0
+                } else if vertical.discrete != 0 {
+                    vertical.discrete as f32
+                } else if vertical.absolute != 0.0 {
+                    vertical.absolute as f32 / 10.0
+                } else {
+                    0.0
+                };
+                if notches == 0.0 {
+                    return;
+                }
+                if let Some(ControlHit::Slider(id)) = layout.hit_at(cx, cy) {
+                    let now = Instant::now();
+                    let wavy = matches!(id, ControlSlider::Volume | ControlSlider::Mic);
+                    let target = slider_target(&self.state, id);
+                    let (shown, _) = self.control.slider_values(id, target, now, wavy);
+                    let next = (shown + notches * 0.04).clamp(0.0, 1.0);
+                    self.control.wheel_slider(id, next, now);
+                    self.control_sliders.queue(id, next, now);
+                    self.set_control_hover(Some(ControlHit::Slider(id)));
+                    self.redraw_control();
+                    return;
+                }
+                let mut scrolled = false;
+                let in_net = layout
+                    .net_list_rect
+                    .map_or(false, |rect| rect.contains(cx, cy));
+                if in_net && layout.net_max_scroll > 0.0 {
+                    let next = (self.control.net_scroll + notches * 28.0)
+                        .clamp(0.0, layout.net_max_scroll);
+                    if (next - self.control.net_scroll).abs() > 0.001 {
+                        self.control.net_scroll = next;
+                        scrolled = true;
+                    }
+                } else if layout.max_scroll > 0.0 {
+                    let next = (self.control.scroll + notches * 42.0)
+                        .clamp(0.0, layout.max_scroll);
+                    if (next - self.control.scroll).abs() > 0.001 {
+                        self.control.scroll = next;
+                        scrolled = true;
+                    }
+                }
+                if scrolled {
+                    self.redraw_control();
+                    let hit = self
+                        .control_surface
+                        .as_ref()
+                        .map(|surface| {
+                            if inside {
+                                surface.layout.hit_at(cx, cy)
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(None);
+                    if self.set_control_hover(hit) {
+                        self.redraw_control();
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_control_key(&mut self, event: &KeyEvent) {
+        let closing = self
+            .control_surface
+            .as_ref()
+            .map_or(false, |s| s.closing);
+        if closing {
+            return;
+        }
+        if !self.control.password_for.is_empty() {
+            let key = if event.keysym == Keysym::Escape {
+                Some(PasswordKey::Escape)
+            } else if event.keysym == Keysym::BackSpace {
+                Some(PasswordKey::Backspace)
+            } else if event.keysym == Keysym::Return || event.keysym == Keysym::KP_Enter {
+                Some(PasswordKey::Enter)
+            } else {
+                None
+            };
+            if let Some(key) = key {
+                if let Some(message) = self.control.password_key(&self.state, key) {
+                    send_daemon(message);
+                }
+                self.redraw_control();
+                return;
+            }
+            if self.modifiers.ctrl || self.modifiers.alt || self.modifiers.logo {
+                return;
+            }
+            if let Some(text) = event.utf8.as_deref() {
+                let mut changed = false;
+                for ch in text.chars() {
+                    if !ch.is_control() {
+                        self.control.password_push(ch);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.redraw_control();
+                }
+            }
+            return;
+        }
+        if event.keysym == Keysym::Escape {
+            self.close_control_center(true);
+        }
+    }
+
     fn next_audio_gen(&mut self) -> u64 {
         self.settings_audio_gen = self.settings_audio_gen.wrapping_add(1);
         self.settings_audio_gen
@@ -2477,6 +3522,7 @@ impl App {
         anchor_x: f32,
     ) {
         self.close_tray_menu();
+        self.finish_close_control_center();
         if item.menu_path.is_empty() {
             return;
         }
@@ -3105,7 +4151,15 @@ impl App {
                         if self.state.locked {
                             self.close_settings_menu(false);
                             self.close_clock_menu(false);
+                            self.close_control_center(false);
                         }
+                    }
+                    self.control.sync_from_daemon(&self.state);
+                    if kind == "settings_state" && self.state.settings_ready {
+                        self.control.load_tiles(&self.state.settings_data);
+                    }
+                    if self.control_surface.is_some() && (state_changed || is_theme) {
+                        self.redraw_control();
                     }
                     self.update_vis_wanted();
                     if self.menu.is_some() && (!self.state.ui.bar_shown || self.state.locked) {
@@ -3128,6 +4182,7 @@ impl App {
                 let mut clock_needs_redraw = state_changed || is_theme;
                 if kind == "bar_ui" {
                     self.sync_clock_menu(qh);
+                    self.sync_control_center(qh);
                 }
                 if kind == "stats" {
                     let visible = self.clock_tab_visible(1);
@@ -3234,6 +4289,7 @@ impl App {
         }
         let tick_start = Instant::now();
         let now = tick_start;
+        let control_slider_delay = self.flush_control_sliders(now);
         let frame_delay = || {
             Duration::from_millis(16)
                 .saturating_sub(tick_start.elapsed())
@@ -3256,6 +4312,9 @@ impl App {
         let mut settings_delay: Option<Duration> = None;
         let mut settings_animating = false;
         let mut clock_animating = false;
+        let mut control_animating = false;
+        let mut control_scan_delay: Option<Duration> = None;
+        let mut control_connect_delay: Option<Duration> = None;
         if self.settings_surface.is_some() {
             if self.settings.state.advance_tab_repeat(now) {
                 match self.settings.state.tab {
@@ -3368,6 +4427,77 @@ impl App {
                     if active || still || skipped || outcome.redraw {
                         clock_animating = self.clock_surface.is_some();
                     }
+                }
+            }
+        }
+        if self.control_surface.is_some() {
+            let closing = self
+                .control_surface
+                .as_ref()
+                .map_or(false, |s| s.closing);
+            if closing {
+                let done = self
+                    .control_surface
+                    .as_ref()
+                    .map_or(true, |s| s.close_anim_finished(now));
+                if done {
+                    self.finish_close_control_center();
+                } else {
+                    self.redraw_control_animation();
+                    control_animating = self.control_surface.is_some();
+                }
+            } else {
+                self.sync_control_net_scan_panel(now);
+                if let Some(message) = scan_message(&self.state) {
+                    if !self.control_scan_active {
+                        self.control_scan_active = true;
+                        send_daemon(message.clone());
+                        self.control_last_scan = now;
+                    } else if now.saturating_duration_since(self.control_last_scan)
+                        >= Duration::from_secs(15)
+                    {
+                        send_daemon(message);
+                        self.control_last_scan = now;
+                    }
+                    control_scan_delay = Some(
+                        (self.control_last_scan + Duration::from_secs(15))
+                            .saturating_duration_since(now)
+                            .max(Duration::from_millis(1)),
+                    );
+                } else {
+                    self.control_scan_active = false;
+                }
+                let spatial_active = self
+                    .control_surface
+                    .as_ref()
+                    .map_or(false, |s| s.open_pending || s.card_animating(now));
+                let content_active = self.control.animating(now);
+                let connecting_due = self.control.connecting_redraw_needed(&self.state, now);
+                let active = spatial_active || content_active || connecting_due;
+                let mut skipped = false;
+                if active
+                    || self
+                        .control_surface
+                        .as_ref()
+                        .map_or(false, |s| s.anim_active_last)
+                {
+                    if !self.redraw_control_animation() && self.control_surface.is_some() {
+                        skipped = true;
+                    }
+                }
+                let still_spatial = self
+                    .control_surface
+                    .as_ref()
+                    .map_or(false, |s| s.open_pending || s.card_animating(now));
+                let still_content = self.control.animating(now);
+                if let Some(surface) = self.control_surface.as_mut() {
+                    surface.anim_active_last = still_spatial || still_content || skipped;
+                }
+                if spatial_active || content_active || still_spatial || still_content || skipped {
+                    control_animating = self.control_surface.is_some();
+                }
+                if self.control_surface.is_some() && self.control.connecting_animating(&self.state) {
+                    control_connect_delay = self.control.connecting_next_step_delay(now);
                 }
             }
         }
@@ -3580,6 +4710,18 @@ impl App {
         }
         if clock_animating {
             delay = delay.min(frame_delay());
+        }
+        if control_animating {
+            delay = delay.min(frame_delay());
+        }
+        if let Some(scan_delay) = control_scan_delay {
+            delay = delay.min(scan_delay);
+        }
+        if let Some(connect_delay) = control_connect_delay {
+            delay = delay.min(connect_delay.max(Duration::from_millis(1)));
+        }
+        if let Some(slider_delay) = control_slider_delay {
+            delay = delay.min(slider_delay);
         }
         if volume_active {
             delay = delay.min(frame_delay());
@@ -4960,6 +6102,41 @@ impl OutputHandler for App {
                     }
                 }
             }
+            if self.control_surface.as_ref().map_or(false, |s| s.output == output) {
+                let screen_h = info
+                    .logical_size
+                    .map(|(_, h)| h.max(1) as f32)
+                    .unwrap_or(900.0);
+                if let Some(surface) = self.control_surface.as_mut() {
+                    if surface.scale.set_output_scale(info.scale_factor) {
+                        changed = true;
+                    }
+                    let dpr = surface.scale.render_scale();
+                    let (req_w, req_h) = control_surface_size(dpr, screen_h);
+                    if surface.requested_width != req_w || surface.requested_height != req_h {
+                        surface.requested_width = req_w;
+                        surface.requested_height = req_h;
+                        surface.layer.set_size(req_w, req_h);
+                        surface.layer.commit();
+                        changed = true;
+                    }
+                }
+            }
+            if self.control_backdrop.as_ref().map_or(false, |b| b.output == output) {
+                if let Some(backdrop) = self.control_backdrop.as_mut() {
+                    if backdrop.configured {
+                        let logical_w = info.logical_size.map(|(w, _)| w as u32).unwrap_or(1280);
+                        let logical_h = info.logical_size.map(|(_, h)| h as u32).unwrap_or(720);
+                        if backdrop.width != logical_w.max(1)
+                            || backdrop.height != logical_h.max(1)
+                        {
+                            backdrop.width = logical_w.max(1);
+                            backdrop.height = logical_h.max(1);
+                            changed = true;
+                        }
+                    }
+                }
+            }
             if self.menu_backdrop.as_ref().map_or(false, |b| b.output == output) {
                 if let Some(backdrop) = self.menu_backdrop.as_mut() {
                     if backdrop.configured {
@@ -4979,6 +6156,7 @@ impl OutputHandler for App {
                 self.redraw_backdrop();
                 self.redraw_settings_backdrop();
                 self.redraw_clock_backdrop();
+                self.redraw_control_backdrop();
                 self.redraw_all();
                 if self.menu.is_some() {
                     self.redraw_menu_and_refresh();
@@ -4988,6 +6166,9 @@ impl OutputHandler for App {
                 }
                 if self.clock_surface.is_some() {
                     self.redraw_clock();
+                }
+                if self.control_surface.is_some() {
+                    self.redraw_control();
                 }
                 if !self.volume_surfaces.is_empty() {
                     self.redraw_volume_surfaces();
@@ -5026,6 +6207,17 @@ impl OutputHandler for App {
                 .map_or(false, |b| b.output == output)
         {
             self.finish_close_settings_menu();
+        }
+        if self
+            .control_surface
+            .as_ref()
+            .map_or(false, |s| s.output == output)
+            || self
+                .control_backdrop
+                .as_ref()
+                .map_or(false, |b| b.output == output)
+        {
+            self.finish_close_control_center();
         }
         if self
             .menu_surface
@@ -5077,6 +6269,18 @@ impl LayerShellHandler for App {
                 .map_or(false, |b| b.layer.wl_surface() == layer.wl_surface())
         {
             self.finish_close_settings_menu();
+            return;
+        }
+        if self
+            .control_surface
+            .as_ref()
+            .map_or(false, |s| s.layer.wl_surface() == layer.wl_surface())
+            || self
+                .control_backdrop
+                .as_ref()
+                .map_or(false, |b| b.layer.wl_surface() == layer.wl_surface())
+        {
+            self.finish_close_control_center();
             return;
         }
         if self
@@ -5228,6 +6432,74 @@ impl LayerShellHandler for App {
             }
             self.update_vis_wanted();
             self.redraw_clock();
+            return;
+        }
+        if self
+            .control_backdrop
+            .as_ref()
+            .map_or(false, |b| b.layer.wl_surface() == layer.wl_surface())
+        {
+            let info = self
+                .control_backdrop
+                .as_ref()
+                .and_then(|b| self.output_state.info(&b.output));
+            let logical = info.as_ref().and_then(|i| i.logical_size);
+            let default_w = logical.map(|(w, _)| w as u32).unwrap_or(1280);
+            let default_h = logical.map(|(_, h)| h as u32).unwrap_or(720);
+            let new_w = if configure.new_size.0 > 0 {
+                configure.new_size.0
+            } else {
+                default_w
+            };
+            let new_h = if configure.new_size.1 > 0 {
+                configure.new_size.1
+            } else {
+                default_h
+            };
+            if let Some(backdrop) = self.control_backdrop.as_mut() {
+                backdrop.width = new_w.max(1);
+                backdrop.height = new_h.max(1);
+                backdrop.configured = true;
+            }
+            self.redraw_control_backdrop();
+            return;
+        }
+        if self
+            .control_surface
+            .as_ref()
+            .map_or(false, |s| s.layer.wl_surface() == layer.wl_surface())
+        {
+            let (fallback_w, fallback_h) = self
+                .control_surface
+                .as_ref()
+                .map(|s| (s.requested_width, s.requested_height))
+                .unwrap_or((366, 652));
+            let info = self
+                .control_surface
+                .as_ref()
+                .and_then(|s| self.output_state.info(&s.output));
+            let output_scale = info
+                .as_ref()
+                .map(|i| i.scale_factor)
+                .unwrap_or(1)
+                .max(1);
+            let new_w = if configure.new_size.0 > 0 {
+                configure.new_size.0
+            } else {
+                fallback_w
+            };
+            let new_h = if configure.new_size.1 > 0 {
+                configure.new_size.1
+            } else {
+                fallback_h
+            };
+            if let Some(surface) = self.control_surface.as_mut() {
+                surface.scale.set_output_scale(output_scale);
+                surface.width = new_w.max(1);
+                surface.height = new_h.max(1);
+                surface.configured = true;
+            }
+            self.redraw_control();
             return;
         }
         if self
@@ -5514,6 +6786,22 @@ impl PointerHandler for App {
                 self.handle_clock_pointer(conn, event);
                 continue;
             }
+            let is_control_backdrop = self
+                .control_backdrop
+                .as_ref()
+                .map_or(false, |b| b.layer.wl_surface() == &event.surface);
+            if is_control_backdrop {
+                self.handle_control_backdrop_pointer(conn, event);
+                continue;
+            }
+            let is_control_surface = self
+                .control_surface
+                .as_ref()
+                .map_or(false, |s| s.layer.wl_surface() == &event.surface);
+            if is_control_surface {
+                self.handle_control_pointer(conn, event);
+                continue;
+            }
             let is_settings_backdrop = self
                 .settings_backdrop
                 .as_ref()
@@ -5676,6 +6964,10 @@ impl KeyboardHandler for App {
             self.handle_clock_key(&event);
             return;
         }
+        if self.control_surface.is_some() {
+            self.handle_control_key(&event);
+            return;
+        }
         if self.settings_surface.is_some() {
             self.handle_settings_key(&event);
             return;
@@ -5743,6 +7035,9 @@ impl BackgroundEffectHandler for App {
         if self.clock_surface.is_some() {
             self.redraw_clock();
         }
+        if self.control_surface.is_some() {
+            self.redraw_control();
+        }
         if !self.volume_surfaces.is_empty() {
             self.redraw_volume_surfaces();
         }
@@ -5801,6 +7096,7 @@ fn audio_thread(tx: channel::Sender<AppEvent>) {
             vol: snapshot.vol,
             muted: snapshot.muted,
             has_streams: snapshot.active_output_stream,
+            ..Default::default()
         };
         if state != last {
             last = state.clone();

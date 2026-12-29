@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,9 +216,20 @@ pub struct Window {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct AudioStream {
+    pub id: i64,
+    pub name: String,
+    pub level: f64,
+    pub muted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct AudioState {
     pub vol: i32,
     pub muted: bool,
+    pub mic_vol: i32,
+    pub mic_muted: bool,
+    pub streams: Vec<AudioStream>,
     pub has_streams: bool,
 }
 
@@ -225,6 +238,9 @@ impl Default for AudioState {
         AudioState {
             vol: -1,
             muted: false,
+            mic_vol: -1,
+            mic_muted: false,
+            streams: Vec::new(),
             has_streams: false,
         }
     }
@@ -319,8 +335,32 @@ pub struct MediaPlayer {
     pub length_supported: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BluetoothState {
+    pub available: bool,
+    pub enabled: bool,
+    pub adapter: String,
+    pub address: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WifiNetwork {
+    pub ssid: String,
+    pub sig: i32,
+    pub secure: bool,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EthDevice {
+    pub name: String,
+    pub state: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct DaemonState {
+    pub bluetooth: BluetoothState,
+    pub audio: AudioState,
     pub theme: Theme,
     pub ui: BarUi,
     pub locked: bool,
@@ -328,6 +368,19 @@ pub struct DaemonState {
     pub notif_count: i64,
     pub net_kind: String,
     pub net_sig: i32,
+    pub net_ssid: String,
+    pub net_active_ssid: String,
+    pub net_radio: String,
+    pub net_wifi_present: bool,
+    pub net_eth: Vec<EthDevice>,
+    pub net_networks: Vec<WifiNetwork>,
+    pub net_known_ssids: Vec<String>,
+    pub net_scanning: bool,
+    pub net_connecting: String,
+    pub net_last_error: String,
+    pub net_failed_ssid: String,
+    pub net_wifi_pending: String,
+    pub net_eth_pending: HashMap<String, bool>,
     pub workspaces: Vec<Workspace>,
     pub windows: Vec<Window>,
     pub layout_names: Vec<String>,
@@ -347,17 +400,39 @@ pub struct DaemonState {
     pub stats_mem: i64,
     pub stats_disk: i64,
     pub stats_gpu: i64,
+    pub brightness_available: bool,
+    pub brightness: f32,
+    pub perf_mode: String,
+    pub perf_has_performance: bool,
+    pub perf_degraded: bool,
+    pub rgb_enabled: bool,
+    pub rgb_available: bool,
+    pub wallpaper_pause_mode: String,
     pub idle_stay_awake: bool,
     pub vis_mode: String,
     pub vis_bars: i64,
+    pub vis_width: i64,
+    pub vis_thickness: i64,
     pub vis_fps: i64,
+    pub vis_effective_fps: i64,
+    pub vis_render_fps: i64,
     pub vis_wave_smoothing: f64,
+    pub vis_topbar: bool,
+    pub vis_follow_music: bool,
+    pub vis_sharkvis_available: bool,
+    pub vis_cava_available: bool,
     pub vis_available: bool,
+    pub settings_ready: bool,
+    pub settings_invalid: bool,
+    pub settings_revision: i64,
+    pub settings_data: Value,
 }
 
 impl Default for DaemonState {
     fn default() -> Self {
         DaemonState {
+            bluetooth: BluetoothState::default(),
+            audio: AudioState::default(),
             theme: Theme::default(),
             ui: BarUi::default(),
             locked: false,
@@ -365,6 +440,19 @@ impl Default for DaemonState {
             notif_count: 0,
             net_kind: "off".to_string(),
             net_sig: 0,
+            net_ssid: String::new(),
+            net_active_ssid: String::new(),
+            net_radio: String::new(),
+            net_wifi_present: false,
+            net_eth: Vec::new(),
+            net_networks: Vec::new(),
+            net_known_ssids: Vec::new(),
+            net_scanning: false,
+            net_connecting: String::new(),
+            net_last_error: String::new(),
+            net_failed_ssid: String::new(),
+            net_wifi_pending: String::new(),
+            net_eth_pending: HashMap::new(),
             workspaces: Vec::new(),
             windows: Vec::new(),
             layout_names: Vec::new(),
@@ -384,12 +472,32 @@ impl Default for DaemonState {
             stats_mem: -1,
             stats_disk: -1,
             stats_gpu: -1,
+            brightness_available: false,
+            brightness: -1.0,
+            perf_mode: "balanced".to_string(),
+            perf_has_performance: false,
+            perf_degraded: false,
+            rgb_enabled: false,
+            rgb_available: false,
+            wallpaper_pause_mode: "off".to_string(),
             idle_stay_awake: false,
             vis_mode: "bars".to_string(),
             vis_bars: 48,
+            vis_width: 140,
+            vis_thickness: 1,
             vis_fps: 15,
+            vis_effective_fps: 15,
+            vis_render_fps: 15,
             vis_wave_smoothing: 0.5,
+            vis_topbar: false,
+            vis_follow_music: false,
+            vis_sharkvis_available: false,
+            vis_cava_available: false,
             vis_available: false,
+            settings_ready: false,
+            settings_invalid: false,
+            settings_revision: 0,
+            settings_data: Value::Object(serde_json::Map::new()),
         }
     }
 }
@@ -437,6 +545,15 @@ impl DaemonState {
 
     pub fn network_online(&self) -> bool {
         self.net_kind == "eth" || self.net_kind == "wifi"
+    }
+
+    fn settings_state_snapshot(&self) -> (bool, bool, i64, Value) {
+        (
+            self.settings_ready,
+            self.settings_invalid,
+            self.settings_revision,
+            self.settings_data.clone(),
+        )
     }
 
     pub fn apply_message(&mut self, msg: &Value) -> bool {
@@ -512,6 +629,118 @@ impl DaemonState {
                     .unwrap_or("off")
                     .to_string();
                 self.net_sig = msg.get("sig").and_then(Value::as_i64).unwrap_or(0) as i32;
+                self.net_ssid = msg
+                    .get("ssid")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let active_ssid = msg
+                    .get("active_ssid")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                self.net_active_ssid = if active_ssid.is_empty() {
+                    self.net_ssid.clone()
+                } else {
+                    active_ssid.to_string()
+                };
+                self.net_radio = msg
+                    .get("radio")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                self.net_wifi_present = msg
+                    .get("wifi_present")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.net_eth = msg
+                    .get("eth")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|item| {
+                                let name = item.get("name").and_then(Value::as_str)?;
+                                Some(EthDevice {
+                                    name: name.to_string(),
+                                    state: item
+                                        .get("state")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string(),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.net_networks = msg
+                    .get("networks")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|item| {
+                                let ssid = item.get("ssid").and_then(Value::as_str)?;
+                                Some(WifiNetwork {
+                                    ssid: ssid.to_string(),
+                                    sig: item.get("sig").and_then(Value::as_i64).unwrap_or(0)
+                                        as i32,
+                                    secure: item
+                                        .get("secure")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false),
+                                    active: item
+                                        .get("active")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.net_known_ssids = msg
+                    .get("known_ssids")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.net_scanning = msg
+                    .get("scanning")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.net_connecting = msg
+                    .get("connecting")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                self.net_last_error = msg
+                    .get("last_error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                self.net_failed_ssid = msg
+                    .get("failed_ssid")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                self.net_wifi_pending = msg
+                    .get("wifi_pending")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                self.net_eth_pending = msg
+                    .get("eth_pending")
+                    .and_then(Value::as_object)
+                    .map(|object| {
+                        object
+                            .iter()
+                            .filter_map(|(key, value)| {
+                                value.as_bool().map(|on| (key.clone(), on))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 true
             }
             "bar_ui" => {
@@ -762,6 +991,82 @@ impl DaemonState {
                 self.stats_mem = field("mem");
                 self.stats_disk = field("disk");
                 self.stats_gpu = field("gpu");
+                self.brightness_available = msg
+                    .get("backlight_available")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.brightness = msg
+                    .get("backlight_bright")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(-1.0) as f32;
+                true
+            }
+            "audio" => {
+                if let Some(vol) = msg.get("vol").and_then(Value::as_i64) {
+                    self.audio.vol = vol as i32;
+                }
+                if let Some(muted) = msg.get("muted").and_then(Value::as_bool) {
+                    self.audio.muted = muted;
+                }
+                if let Some(mic_vol) = msg.get("mic_vol").and_then(Value::as_i64) {
+                    self.audio.mic_vol = mic_vol as i32;
+                }
+                if let Some(mic_muted) = msg.get("mic_muted").and_then(Value::as_bool) {
+                    self.audio.mic_muted = mic_muted;
+                }
+                if let Some(streams) = msg.get("streams").and_then(Value::as_array) {
+                    self.audio.streams = streams
+                        .iter()
+                        .filter_map(|item| {
+                            let id = item.get("id").and_then(Value::as_i64)?;
+                            Some(AudioStream {
+                                id,
+                                name: item
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string(),
+                                level: item.get("level").and_then(Value::as_f64).unwrap_or(0.0),
+                                muted: item
+                                    .get("muted")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false),
+                            })
+                        })
+                        .collect();
+                    self.audio.has_streams = !self.audio.streams.is_empty();
+                }
+                true
+            }
+            "perf" => {
+                self.perf_mode = msg
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("balanced")
+                    .to_string();
+                self.perf_has_performance = msg
+                    .get("has_performance")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.perf_degraded = msg
+                    .get("degraded")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                true
+            }
+            "rgb" => {
+                if let Some(enabled) = msg.get("enabled").and_then(Value::as_bool) {
+                    self.rgb_enabled = enabled;
+                }
+                if let Some(available) = msg.get("available").and_then(Value::as_bool) {
+                    self.rgb_available = available;
+                }
+                true
+            }
+            "wallpaper_state" => {
+                if let Some(mode) = msg.get("pause_mode").and_then(Value::as_str) {
+                    self.wallpaper_pause_mode = mode.to_string();
+                }
                 true
             }
             "idle" => {
@@ -771,6 +1076,28 @@ impl DaemonState {
                     .unwrap_or(self.idle_stay_awake);
                 true
             }
+            "bluetooth" => {
+                self.bluetooth.available = msg
+                    .get("available")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.bluetooth.enabled = self.bluetooth.available
+                    && msg
+                        .get("enabled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                self.bluetooth.adapter = msg
+                    .get("adapter")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                self.bluetooth.address = msg
+                    .get("address")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                true
+            }
             "visualizer" => {
                 if let Some(mode) = msg.get("mode").and_then(Value::as_str) {
                     self.vis_mode = mode.to_string();
@@ -778,21 +1105,56 @@ impl DaemonState {
                 if let Some(bars) = msg.get("bars").and_then(Value::as_i64) {
                     self.vis_bars = bars;
                 }
+                if let Some(width) = msg.get("width").and_then(Value::as_i64) {
+                    self.vis_width = width;
+                }
+                if let Some(thickness) = msg.get("thickness").and_then(Value::as_i64) {
+                    self.vis_thickness = thickness;
+                }
                 if let Some(fps) = msg.get("fps").and_then(Value::as_i64) {
                     self.vis_fps = fps;
+                }
+                if let Some(fps) = msg.get("effective_fps").and_then(Value::as_i64) {
+                    self.vis_effective_fps = fps;
+                }
+                if let Some(fps) = msg.get("render_fps").and_then(Value::as_i64) {
+                    self.vis_render_fps = fps;
                 }
                 if let Some(smoothing) = msg.get("wave_smoothing").and_then(Value::as_f64) {
                     self.vis_wave_smoothing = smoothing;
                 }
-                self.vis_available = msg
-                    .get("sharkvis_available")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-                    || msg
-                        .get("cava_available")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
+                if let Some(topbar) = msg.get("topbar").and_then(Value::as_bool) {
+                    self.vis_topbar = topbar;
+                }
+                if let Some(follow) = msg.get("follow_music").and_then(Value::as_bool) {
+                    self.vis_follow_music = follow;
+                }
+                if let Some(available) = msg.get("sharkvis_available").and_then(Value::as_bool) {
+                    self.vis_sharkvis_available = available;
+                }
+                if let Some(available) = msg.get("cava_available").and_then(Value::as_bool) {
+                    self.vis_cava_available = available;
+                }
+                self.vis_available = self.vis_sharkvis_available || self.vis_cava_available;
                 true
+            }
+            "settings_state" => {
+                let old = self.settings_state_snapshot();
+                if let Some(ready) = msg.get("ready").and_then(Value::as_bool) {
+                    self.settings_ready = ready;
+                }
+                if let Some(invalid) = msg.get("invalid").and_then(Value::as_bool) {
+                    self.settings_invalid = invalid;
+                }
+                if let Some(revision) = msg.get("revision").and_then(Value::as_i64) {
+                    self.settings_revision = revision;
+                }
+                if let Some(data) = msg.get("data") {
+                    if data.is_object() {
+                        self.settings_data = data.clone();
+                    }
+                }
+                old != self.settings_state_snapshot()
             }
             _ => false,
         }
@@ -1332,6 +1694,28 @@ mod tests {
     }
 
     #[test]
+    fn bluetooth_snapshot_parses_availability_and_power() {
+        let mut state = DaemonState::default();
+        assert!(state.apply_message(&json!({
+            "type": "bluetooth",
+            "available": true,
+            "enabled": true,
+            "adapter": "/org/bluez/hci0",
+            "address": "AA:BB:CC:DD:EE:FF"
+        })));
+        assert!(state.bluetooth.available);
+        assert!(state.bluetooth.enabled);
+        assert_eq!(state.bluetooth.adapter, "/org/bluez/hci0");
+        assert!(state.apply_message(&json!({
+            "type": "bluetooth",
+            "available": false,
+            "enabled": true
+        })));
+        assert!(!state.bluetooth.available);
+        assert!(!state.bluetooth.enabled);
+    }
+
+    #[test]
     fn ui_state_parses_slider_drag_count() {
         let mut state = DaemonState::default();
         assert!(state.apply_message(&json!({
@@ -1348,5 +1732,358 @@ mod tests {
             "control_slider_drags": 0
         })));
         assert_eq!(state.control_slider_drags, 0);
+    }
+
+    #[test]
+    fn audio_snapshot_updates_volume_mic_and_streams() {
+        let mut state = DaemonState::default();
+        assert_eq!(state.audio.vol, -1);
+        assert_eq!(state.audio.mic_vol, -1);
+        assert!(!state.audio.has_streams);
+        assert!(state.apply_message(&json!({
+            "type": "audio",
+            "vol": 55,
+            "muted": true,
+            "mic_vol": 70,
+            "mic_muted": true,
+            "streams": [
+                {"id": 3, "name": "Firefox", "level": 0.42, "muted": false},
+                {"id": 4, "name": "Music", "level": "bad", "muted": true}
+            ]
+        })));
+        assert_eq!(state.audio.vol, 55);
+        assert!(state.audio.muted);
+        assert_eq!(state.audio.mic_vol, 70);
+        assert!(state.audio.mic_muted);
+        assert!(state.audio.has_streams);
+        assert_eq!(state.audio.streams.len(), 2);
+        assert_eq!(
+            state.audio.streams[0],
+            AudioStream {
+                id: 3,
+                name: "Firefox".to_string(),
+                level: 0.42,
+                muted: false,
+            }
+        );
+        assert_eq!(state.audio.streams[1].id, 4);
+        assert_eq!(state.audio.streams[1].level, 0.0);
+
+        assert!(state.apply_message(&json!({
+            "type": "audio",
+            "vol": 10
+        })));
+        assert_eq!(state.audio.vol, 10);
+        assert!(state.audio.muted);
+        assert_eq!(state.audio.streams.len(), 2);
+        assert!(state.audio.has_streams);
+
+        assert!(state.apply_message(&json!({
+            "type": "audio",
+            "streams": [{"id": "bad"}]
+        })));
+        assert!(state.audio.streams.is_empty());
+        assert!(!state.audio.has_streams);
+        assert_eq!(state.audio.vol, 10);
+    }
+
+    #[test]
+    fn net_snapshot_parses_full_state() {
+        let mut state = DaemonState::default();
+        assert!(state.apply_message(&json!({
+            "type": "net",
+            "kind": "wifi",
+            "sig": 62,
+            "ssid": "Home",
+            "radio": "enabled",
+            "wifi_present": true,
+            "eth": [
+                {"name": "eth0", "state": "connected"},
+                {"state": "weird"},
+                {"name": "eth1"}
+            ],
+            "networks": [
+                {"ssid": "Home", "sig": 60, "secure": true, "active": true},
+                {"sig": 1},
+                {"ssid": "Cafe"}
+            ],
+            "known_ssids": ["Home", "Cafe", 5],
+            "scanning": true,
+            "connecting": "Home",
+            "last_error": "bad password",
+            "failed_ssid": "Bad",
+            "wifi_pending": "on",
+            "eth_pending": {"eth0": true, "eth1": false, "eth2": "yes"}
+        })));
+        assert_eq!(state.net_kind, "wifi");
+        assert_eq!(state.net_sig, 62);
+        assert_eq!(state.net_ssid, "Home");
+        assert_eq!(state.net_active_ssid, "Home");
+        assert_eq!(state.net_radio, "enabled");
+        assert!(state.net_wifi_present);
+        assert_eq!(
+            state.net_eth,
+            vec![
+                EthDevice {
+                    name: "eth0".to_string(),
+                    state: "connected".to_string(),
+                },
+                EthDevice {
+                    name: "eth1".to_string(),
+                    state: String::new(),
+                },
+            ]
+        );
+        assert_eq!(state.net_networks.len(), 2);
+        assert_eq!(state.net_networks[0].ssid, "Home");
+        assert_eq!(state.net_networks[0].sig, 60);
+        assert!(state.net_networks[0].secure);
+        assert!(state.net_networks[0].active);
+        assert_eq!(state.net_networks[1].ssid, "Cafe");
+        assert_eq!(state.net_networks[1].sig, 0);
+        assert!(!state.net_networks[1].secure);
+        assert!(!state.net_networks[1].active);
+        assert_eq!(state.net_known_ssids, vec!["Home", "Cafe"]);
+        assert!(state.net_scanning);
+        assert_eq!(state.net_connecting, "Home");
+        assert_eq!(state.net_last_error, "bad password");
+        assert_eq!(state.net_failed_ssid, "Bad");
+        assert_eq!(state.net_wifi_pending, "on");
+        assert_eq!(state.net_eth_pending.len(), 2);
+        assert_eq!(state.net_eth_pending.get("eth0"), Some(&true));
+        assert_eq!(state.net_eth_pending.get("eth1"), Some(&false));
+        assert_eq!(state.net_eth_pending.get("eth2"), None);
+
+        assert!(state.apply_message(&json!({
+            "type": "net",
+            "ssid": "Fallback",
+            "active_ssid": "Explicit"
+        })));
+        assert_eq!(state.net_kind, "off");
+        assert_eq!(state.net_sig, 0);
+        assert_eq!(state.net_active_ssid, "Explicit");
+        assert_eq!(state.net_radio, "");
+        assert!(!state.net_wifi_present);
+        assert!(state.net_eth.is_empty());
+        assert!(state.net_networks.is_empty());
+        assert!(state.net_known_ssids.is_empty());
+        assert!(!state.net_scanning);
+        assert_eq!(state.net_connecting, "");
+        assert_eq!(state.net_wifi_pending, "");
+        assert!(state.net_eth_pending.is_empty());
+    }
+
+    #[test]
+    fn stats_snapshot_parses_backlight_and_resets_when_absent() {
+        let mut state = DaemonState::default();
+        assert!(state.apply_message(&json!({
+            "type": "stats",
+            "cpu": 12,
+            "mem": 34,
+            "disk": 56,
+            "gpu": 78,
+            "backlight_available": true,
+            "backlight_bright": 0.625
+        })));
+        assert_eq!(state.stats_cpu, 12);
+        assert_eq!(state.stats_mem, 34);
+        assert_eq!(state.stats_disk, 56);
+        assert_eq!(state.stats_gpu, 78);
+        assert!(state.brightness_available);
+        assert!((state.brightness - 0.625).abs() < 0.001);
+
+        assert!(state.apply_message(&json!({
+            "type": "stats",
+            "backlight_available": false
+        })));
+        assert!(!state.brightness_available);
+        assert_eq!(state.brightness, -1.0);
+        assert_eq!(state.stats_cpu, -1);
+        assert_eq!(state.stats_mem, -1);
+        assert_eq!(state.stats_disk, -1);
+        assert_eq!(state.stats_gpu, -1);
+
+        assert!(state.apply_message(&json!({
+            "type": "stats",
+            "backlight_bright": 0.5
+        })));
+        assert!(!state.brightness_available);
+        assert_eq!(state.brightness, 0.5);
+    }
+
+    #[test]
+    fn perf_rgb_wallpaper_and_idle_snapshots() {
+        let mut state = DaemonState::default();
+        assert!(state.apply_message(&json!({
+            "type": "perf",
+            "mode": "performance",
+            "has_performance": true,
+            "degraded": true
+        })));
+        assert_eq!(state.perf_mode, "performance");
+        assert!(state.perf_has_performance);
+        assert!(state.perf_degraded);
+        assert!(state.apply_message(&json!({"type": "perf"})));
+        assert_eq!(state.perf_mode, "balanced");
+        assert!(!state.perf_has_performance);
+        assert!(!state.perf_degraded);
+
+        assert!(state.apply_message(&json!({
+            "type": "rgb",
+            "enabled": true,
+            "available": true
+        })));
+        assert!(state.rgb_enabled);
+        assert!(state.rgb_available);
+        assert!(state.apply_message(&json!({
+            "type": "rgb",
+            "enabled": false
+        })));
+        assert!(!state.rgb_enabled);
+        assert!(state.rgb_available);
+        assert!(state.apply_message(&json!({"type": "rgb"})));
+        assert!(!state.rgb_enabled);
+        assert!(state.rgb_available);
+
+        assert!(state.apply_message(&json!({
+            "type": "wallpaper_state",
+            "pause_mode": "fullscreen"
+        })));
+        assert_eq!(state.wallpaper_pause_mode, "fullscreen");
+        assert!(state.apply_message(&json!({"type": "wallpaper_state"})));
+        assert_eq!(state.wallpaper_pause_mode, "fullscreen");
+        assert!(state.apply_message(&json!({
+            "type": "wallpaper_state",
+            "pause_mode": ""
+        })));
+        assert_eq!(state.wallpaper_pause_mode, "");
+
+        assert!(state.apply_message(&json!({
+            "type": "idle",
+            "stay_awake": true
+        })));
+        assert!(state.idle_stay_awake);
+        assert!(state.apply_message(&json!({"type": "idle"})));
+        assert!(state.idle_stay_awake);
+        assert!(state.apply_message(&json!({
+            "type": "idle",
+            "stay_awake": false
+        })));
+        assert!(!state.idle_stay_awake);
+    }
+
+    #[test]
+    fn visualizer_snapshot_parses_fields_and_availability() {
+        let mut state = DaemonState::default();
+        assert!(state.apply_message(&json!({
+            "type": "visualizer",
+            "mode": "wave",
+            "bars": 64,
+            "width": 200,
+            "thickness": 3,
+            "fps": 30,
+            "effective_fps": 12,
+            "render_fps": 24,
+            "wave_smoothing": 0.25,
+            "topbar": true,
+            "follow_music": true,
+            "sharkvis_available": false,
+            "cava_available": true
+        })));
+        assert_eq!(state.vis_mode, "wave");
+        assert_eq!(state.vis_bars, 64);
+        assert_eq!(state.vis_width, 200);
+        assert_eq!(state.vis_thickness, 3);
+        assert_eq!(state.vis_fps, 30);
+        assert_eq!(state.vis_effective_fps, 12);
+        assert_eq!(state.vis_render_fps, 24);
+        assert_eq!(state.vis_wave_smoothing, 0.25);
+        assert!(state.vis_topbar);
+        assert!(state.vis_follow_music);
+        assert!(!state.vis_sharkvis_available);
+        assert!(state.vis_cava_available);
+        assert!(state.vis_available);
+
+        assert!(state.apply_message(&json!({
+            "type": "visualizer",
+            "sharkvis_available": true,
+            "cava_available": false
+        })));
+        assert!(state.vis_available);
+        assert_eq!(state.vis_mode, "wave");
+        assert_eq!(state.vis_bars, 64);
+        assert!(state.vis_sharkvis_available);
+        assert!(!state.vis_cava_available);
+
+        assert!(state.apply_message(&json!({
+            "type": "visualizer",
+            "sharkvis_available": false,
+            "cava_available": false
+        })));
+        assert!(!state.vis_available);
+    }
+
+    #[test]
+    fn settings_state_parses_and_reports_changes() {
+        let mut state = DaemonState::default();
+        assert!(!state.settings_ready);
+        assert!(!state.settings_invalid);
+        assert_eq!(state.settings_revision, 0);
+        assert_eq!(state.settings_data, json!({}));
+
+        let message = json!({
+            "type": "settings_state",
+            "ready": true,
+            "invalid": false,
+            "revision": 3,
+            "data": {
+                "quickSettings": {
+                    "tiles": [{"id": "wifi", "span": 2, "slot": 0}]
+                }
+            }
+        });
+        assert!(state.apply_message(&message));
+        assert!(state.settings_ready);
+        assert!(!state.settings_invalid);
+        assert_eq!(state.settings_revision, 3);
+        assert_eq!(
+            state.settings_data,
+            json!({
+                "quickSettings": {
+                    "tiles": [{"id": "wifi", "span": 2, "slot": 0}]
+                }
+            })
+        );
+        assert!(!state.apply_message(&message));
+
+        assert!(state.apply_message(&json!({
+            "type": "settings_state",
+            "ready": true,
+            "invalid": false,
+            "revision": 4,
+            "data": {
+                "quickSettings": {
+                    "tiles": [{"id": "wifi", "span": 2, "slot": 0}]
+                }
+            }
+        })));
+        assert_eq!(state.settings_revision, 4);
+
+        assert!(state.apply_message(&json!({
+            "type": "settings_state",
+            "invalid": true,
+            "data": ["not", "an", "object"]
+        })));
+        assert!(state.settings_invalid);
+        assert_eq!(state.settings_revision, 4);
+        assert_eq!(
+            state.settings_data,
+            json!({
+                "quickSettings": {
+                    "tiles": [{"id": "wifi", "span": 2, "slot": 0}]
+                }
+            })
+        );
+        assert!(!state.apply_message(&json!({"type": "settings_state"})));
     }
 }
