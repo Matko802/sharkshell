@@ -3423,6 +3423,115 @@ mod tests {
     }
 
     #[test]
+    fn control_center_icons_are_mapped() {
+        use crate::bar::icons::material_codepoint;
+
+        let mut state = daemon();
+        let mut names: Vec<&str> = vec![
+            "settings",
+            "edit",
+            "check",
+            "shutdown",
+            "expand_more",
+            "refresh",
+            "close",
+            "pan-up",
+            "trash",
+            "lock",
+            "wifi-lock",
+            "remove",
+            "expand_content",
+            "collapse_content",
+        ];
+        for id in [
+            TileId::Wifi,
+            TileId::Bluetooth,
+            TileId::Performance,
+            TileId::Dnd,
+            TileId::DarkMode,
+            TileId::StaticRgb,
+            TileId::Transparency,
+            TileId::PauseWallpaper,
+            TileId::Visualizer,
+            TileId::StayAwake,
+        ] {
+            for mode in 0..4 {
+                match id {
+                    TileId::Wifi => {
+                        state.net_wifi_present = mode != 0;
+                        state.net_kind = if mode >= 2 { "eth" } else { "wifi" }.to_string();
+                        state.net_radio = if mode == 1 { "disabled" } else { "enabled" }.to_string();
+                        state.net_sig = mode * 25;
+                    }
+                    TileId::Bluetooth => {
+                        state.bluetooth.available = mode % 2 == 0;
+                        state.bluetooth.enabled = mode >= 2;
+                    }
+                    TileId::Performance => {
+                        state.perf_mode = match mode {
+                            0 => "balanced",
+                            1 => "performance",
+                            2 => "power-saver",
+                            _ => "balanced",
+                        }
+                        .to_string();
+                    }
+                    TileId::Dnd => state.notif_dnd = mode % 2 == 0,
+                    TileId::DarkMode => state.theme.dark = mode % 2 == 0,
+                    TileId::StaticRgb => {
+                        state.rgb_available = mode % 2 == 1;
+                        state.rgb_enabled = mode >= 2;
+                    }
+                    TileId::Transparency => state.theme.transparent = mode % 2 == 0,
+                    TileId::PauseWallpaper => {
+                        state.wallpaper_pause_mode = if mode % 2 == 0 {
+                            "off"
+                        } else {
+                            "fullscreen"
+                        }
+                        .to_string();
+                    }
+                    TileId::Visualizer => {
+                        state.vis_available = mode % 2 == 1;
+                        state.vis_topbar = mode >= 2;
+                    }
+                    TileId::StayAwake => state.idle_stay_awake = mode % 2 == 0,
+                }
+                names.push(network_icon(&state));
+                names.push(tile_icon(id, &state));
+            }
+        }
+        for sig in [0, 20, 40, 60, 80] {
+            state.net_wifi_present = true;
+            state.net_kind = "wifi".to_string();
+            state.net_radio = "enabled".to_string();
+            state.net_wifi_pending.clear();
+            state.net_sig = sig;
+            names.push(network_icon(&state));
+        }
+        names.push(audio_mic_icon(&state));
+        state.audio.mic_muted = true;
+        names.push(audio_mic_icon(&state));
+        for (level, muted) in [
+            (0.0, false),
+            (0.31, false),
+            (0.65, false),
+            (1.0, true),
+        ] {
+            names.push(stream_icon(level, muted));
+        }
+        for value in [0.0, 0.25, 1.0] {
+            names.push(brightness_icon(value));
+        }
+        for name in names {
+            assert!(
+                material_codepoint(name).is_some(),
+                "missing control center icon: {name}"
+            );
+        }
+    }
+
+    #[test]
     fn network_and_audio_helpers_cover_boundaries() {
         assert_eq!(wifi_icon(0), "wifi-none");
         assert_eq!(wifi_icon(19), "wifi-none");

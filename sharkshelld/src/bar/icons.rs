@@ -233,9 +233,22 @@ pub fn material_codepoint(name: &str) -> Option<u32> {
         "light-mode" => 0xE518,
         "brightness" => 0xE812,
         "settings" => 0xE8B8,
+        "edit" => 0xE3C9,
+        "shutdown" => 0xE8AC,
         "info" => 0xE88E,
         "close" => 0xE5CD,
         "refresh" => 0xE5D5,
+        "pan-up" => 0xE5CE,
+        "trash" => 0xE872,
+        "remove" => 0xE15B,
+        "expand_content" => 0xE56B,
+        "collapse_content" => 0xEB2D,
+        "brightness-low" => 0xE1C6,
+        "brightness-high" => 0xE1AC,
+        "mic-muted" => 0xE02B,
+        "bluetooth" => 0xE1A7,
+        "bluetooth-off" => 0xE1A9,
+        "wifi-lock" => 0xE899,
         "error" => 0xE000,
         "equalizer" => 0xE01D,
         "tune" => 0xE429,
@@ -811,6 +824,36 @@ mod tests {
         let glyph = fonts.glyph_outlined('\u{efef}', 18.0).unwrap();
         assert!(glyph.metrics.width > 0 && glyph.metrics.height > 0);
         assert!(glyph.bitmap.iter().any(|pixel| *pixel > 0));
+    }
+
+    #[test]
+    fn new_control_center_glyphs_render() {
+        let fonts = Fonts::load();
+        assert!(fonts.material.is_some());
+        for name in [
+            "edit",
+            "shutdown",
+            "brightness-low",
+            "brightness-high",
+            "mic-muted",
+            "bluetooth",
+            "bluetooth-off",
+            "wifi-lock",
+            "pan-up",
+            "trash",
+            "remove",
+            "expand_content",
+            "collapse_content",
+        ] {
+            let ch = char::from_u32(material_codepoint(name).unwrap()).unwrap();
+            let glyph = fonts.glyph(true, ch, 18.0).unwrap();
+            assert!(
+                glyph.metrics.width > 0
+                    && glyph.metrics.height > 0
+                    && glyph.bitmap.iter().any(|pixel| *pixel > 0),
+                "glyph did not render: {name}"
+            );
+        }
     }
 
     #[test]
