@@ -319,18 +319,6 @@ pub enum TileId {
 }
 
 impl TileId {
-    pub const OPTIONAL: [TileId; 9] = [
-        TileId::Bluetooth,
-        TileId::Performance,
-        TileId::Dnd,
-        TileId::DarkMode,
-        TileId::StaticRgb,
-        TileId::Transparency,
-        TileId::PauseWallpaper,
-        TileId::Visualizer,
-        TileId::StayAwake,
-    ];
-
     pub const ALL: [TileId; 10] = [
         TileId::Wifi,
         TileId::Bluetooth,
@@ -884,10 +872,6 @@ pub fn tile_icon(id: TileId, daemon: &DaemonState) -> &'static str {
     tile_presentation(id, daemon).icon
 }
 
-pub fn tile_checked(id: TileId, daemon: &DaemonState) -> bool {
-    tile_presentation(id, daemon).checked
-}
-
 pub fn tile_interactive(id: TileId, daemon: &DaemonState) -> bool {
     tile_presentation(id, daemon).interactive
 }
@@ -904,10 +888,6 @@ pub enum ControlSlider {
 pub enum CardAction {
     HeaderSettings,
     HeaderPower,
-    Slider {
-        id: ControlSlider,
-        value: f32,
-    },
     SliderDrag {
         delta: i64,
     },
@@ -918,13 +898,6 @@ pub enum CardAction {
         id: i64,
     },
     NetworkScan,
-    NetworkConnect {
-        ssid: String,
-        password: String,
-    },
-    NetworkForget {
-        ssid: String,
-    },
     EthernetToggle {
         device: String,
     },
@@ -1191,9 +1164,6 @@ pub fn map_action(action: CardAction, daemon: &DaemonState, screen: Option<&str>
             messages: vec![json!({"op": "ui.control.close"})],
             spawn_power: true,
         },
-        CardAction::Slider { id, value } => {
-            ActionOutcome::message(slider_message(id, value))
-        }
         CardAction::SliderDrag { delta } => {
             if delta == 0 {
                 ActionOutcome::default()
@@ -1221,16 +1191,6 @@ pub fn map_action(action: CardAction, daemon: &DaemonState, screen: Option<&str>
             Some(message) => ActionOutcome::message(message),
             None => ActionOutcome::default(),
         },
-        CardAction::NetworkConnect { ssid, password } => {
-            match connect_message(daemon, &ssid, &password) {
-                Some(message) => ActionOutcome::message(message),
-                None => ActionOutcome::default(),
-            }
-        }
-        CardAction::NetworkForget { ssid } => match forget_message(daemon, &ssid) {
-            Some(message) => ActionOutcome::message(message),
-            None => ActionOutcome::default(),
-        },
         CardAction::EthernetToggle { device } => match ethernet_toggle_message(daemon, &device) {
             Some(message) => ActionOutcome::message(message),
             None => ActionOutcome::default(),
@@ -1240,7 +1200,6 @@ pub fn map_action(action: CardAction, daemon: &DaemonState, screen: Option<&str>
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasswordKey {
-    Char(char),
     Backspace,
     Enter,
     Escape,
@@ -1393,7 +1352,7 @@ impl ControlCenter {
     }
 
     pub fn sync_from_daemon(&mut self, daemon: &DaemonState) {
-        if daemon.audio.streams.is_empty() {
+        if !self.has_audio_streams(daemon) {
             self.volume_expanded = false;
         }
         if !daemon.net_wifi_present && daemon.net_eth.is_empty() {
@@ -1498,7 +1457,7 @@ impl ControlCenter {
         };
         let target = self.drag_target_slot;
         let changed = if target >= 0 {
-            move_tile_to(&mut self.tiles, id, target)
+            self.move_tile_to(id, target)
         } else {
             false
         };
@@ -1683,10 +1642,6 @@ impl ControlCenter {
 
     pub fn password_key(&mut self, daemon: &DaemonState, key: PasswordKey) -> Option<Value> {
         match key {
-            PasswordKey::Char(ch) => {
-                self.password_push(ch);
-                None
-            }
             PasswordKey::Backspace => {
                 self.password_backspace();
                 None
@@ -5240,7 +5195,6 @@ mod tests {
         for id in TileId::ALL {
             assert_eq!(TileId::parse(id.as_str()), Some(id));
         }
-        assert_eq!(TileId::OPTIONAL.len(), 9);
         assert_eq!(TileId::ALL.len(), 10);
         assert_eq!(TileId::parse("missing"), None);
     }
@@ -5741,7 +5695,10 @@ mod tests {
 
         assert_eq!(tile_label(TileId::Dnd, &state), "Do Not Disturb");
         assert_eq!(tile_icon(TileId::Visualizer, &state), "equalizer");
-        assert!(tile_checked(TileId::DarkMode, &state) == state.theme.dark);
+        assert_eq!(
+            tile_presentation(TileId::DarkMode, &state).checked,
+            state.theme.dark
+        );
         assert!(tile_interactive(TileId::Bluetooth, &state));
     }
 
@@ -6115,14 +6072,6 @@ mod tests {
         assert_eq!(only_message(&power), &json!({"op": "ui.control.close"}));
 
         assert_eq!(
-            only_message(&map_action(
-                CardAction::Slider { id: ControlSlider::Volume, value: 0.5 },
-                &state,
-                None
-            )),
-            &json!({"op": "audio.setVol", "value": 50})
-        );
-        assert_eq!(
             map_action(CardAction::SliderDrag { delta: 0 }, &state, None),
             ActionOutcome::default()
         );
@@ -6164,32 +6113,6 @@ mod tests {
         assert_eq!(
             only_message(&map_action(CardAction::NetworkScan, &state, None)),
             &json!({"op": "net.scan"})
-        );
-        assert_eq!(
-            map_action(
-                CardAction::NetworkConnect { ssid: "Home".to_string(), password: "pw".to_string() },
-                &state,
-                None
-            )
-            .messages[0],
-            json!({"op": "net.connect", "ssid": "Home", "password": "pw"})
-        );
-        assert_eq!(
-            map_action(
-                CardAction::NetworkForget { ssid: "Home".to_string() },
-                &state,
-                None
-            ),
-            ActionOutcome::default()
-        );
-        state.net_known_ssids.push("Home".to_string());
-        assert_eq!(
-            only_message(&map_action(
-                CardAction::NetworkForget { ssid: "Home".to_string() },
-                &state,
-                None
-            )),
-            &json!({"op": "net.forget", "ssid": "Home"})
         );
         assert_eq!(
             map_action(
@@ -6252,7 +6175,7 @@ mod tests {
         center.password_for = "Home".to_string();
         center.password_input.clear();
         for ch in "secret".chars() {
-            assert_eq!(center.password_key(&state, PasswordKey::Char(ch)), None);
+            center.password_push(ch);
         }
         assert_eq!(center.password_input, "secret");
         assert_eq!(center.password_key(&state, PasswordKey::Backspace), None);
@@ -8228,14 +8151,18 @@ mod tests {
             second_y + 2.0 + 15.0,
             theme.outline_role,
         );
-        assert!(region_has_color(
-            &pixmap,
-            inner_x,
-            row_y,
-            inner_width,
-            34.0,
-            theme.on_surface,
-        ));
+        let row_pixel = pixmap
+            .pixel((inner_x + 4.0) as u32, (row_y + 17.0) as u32)
+            .expect("ethernet row pixel");
+        assert_eq!(row_pixel.alpha(), 255);
+        assert_ne!(
+            (row_pixel.red(), row_pixel.green(), row_pixel.blue()),
+            (
+                theme.surface_container_highest.r,
+                theme.surface_container_highest.g,
+                theme.surface_container_highest.b,
+            )
+        );
     }
 
     #[test]

@@ -586,11 +586,6 @@ impl ToastCard {
         let line_summary = line_height(fonts, SUMMARY_SIZE);
         let line_body = line_height(fonts, BODY_SIZE);
         let line_app = line_height(fonts, APP_SIZE);
-        let time_w = if s.time.is_empty() {
-            0.0
-        } else {
-            measure_width(fonts, &s.time, TIME_SIZE)
-        };
         let expanded = self.expanded;
         let progress = self.expand_anim.eval(now).clamp(0.0, 1.0);
         let action_opacity = self.action_opacity_anim.eval(now).clamp(0.0, 1.0);
