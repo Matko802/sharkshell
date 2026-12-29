@@ -25,6 +25,7 @@ mod avatar;
 mod brightness;
 mod bluetooth;
 mod bar;
+mod charge;
 mod colors;
 mod cover;
 mod focus;

@@ -7365,4 +7365,3 @@ mod tests {
         assert!(!battery_needs_charge_warning(&healthy));
     }
 }
-

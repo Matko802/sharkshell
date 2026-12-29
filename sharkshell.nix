@@ -6,6 +6,7 @@ let
   user = cfg.user;
   home = config.users.users.${user}.home or "/home/${user}";
   name = config.users.users.${user}.name or user;
+  group = config.users.users.${user}.group or "users";
   themePackages = (with pkgs; [
     adw-gtk3
     adwaita-icon-theme
@@ -46,6 +47,26 @@ in {
       type = lib.types.bool;
       default = true;
       description = "Enable power-profiles-daemon so the power profile switcher changes system behavior.";
+    };
+
+    chargeThreshold = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Grant the sharkshell user access to laptop battery charge threshold sysfs files.";
+      };
+
+      start = lib.mkOption {
+        type = lib.types.nullOr (lib.types.ints.between 0 100);
+        default = null;
+        description = "Default battery charge start threshold percentage applied when the battery appears.";
+      };
+
+      end = lib.mkOption {
+        type = lib.types.nullOr (lib.types.ints.between 0 100);
+        default = null;
+        description = "Default battery charge end threshold percentage applied when the battery appears.";
+      };
     };
   };
 
@@ -146,6 +167,30 @@ in {
 
     services.power-profiles-daemon.enable = lib.mkIf cfg.powerProfiles (lib.mkDefault true);
     services.upower.enable = lib.mkDefault true;
+
+    assertions = [
+      {
+        assertion = !cfg.chargeThreshold.enable
+          || cfg.chargeThreshold.start == null
+          || cfg.chargeThreshold.end == null
+          || cfg.chargeThreshold.start < cfg.chargeThreshold.end;
+        message = "services.sharkshell.chargeThreshold.start must be lower than chargeThreshold.end";
+      }
+    ];
+
+    services.udev.extraRules =
+      lib.optionalString cfg.chargeThreshold.enable ''
+        SUBSYSTEM=="power_supply", KERNEL=="BAT*", ACTION=="add|change", TEST=="$sys/charge_control_end_threshold", RUN+="${pkgs.coreutils}/bin/chown ${user}:${group} $sys/charge_control_end_threshold"
+        SUBSYSTEM=="power_supply", KERNEL=="BAT*", ACTION=="add|change", TEST=="$sys/charge_control_end_threshold", RUN+="${pkgs.coreutils}/bin/chmod 0644 $sys/charge_control_end_threshold"
+        SUBSYSTEM=="power_supply", KERNEL=="BAT*", ACTION=="add|change", TEST=="$sys/charge_control_start_threshold", RUN+="${pkgs.coreutils}/bin/chown ${user}:${group} $sys/charge_control_start_threshold"
+        SUBSYSTEM=="power_supply", KERNEL=="BAT*", ACTION=="add|change", TEST=="$sys/charge_control_start_threshold", RUN+="${pkgs.coreutils}/bin/chmod 0644 $sys/charge_control_start_threshold"
+      ''
+      + lib.optionalString (cfg.chargeThreshold.enable && cfg.chargeThreshold.start != null) ''
+        SUBSYSTEM=="power_supply", KERNEL=="BAT*", ACTION=="add", TEST=="$sys/charge_control_start_threshold", ATTR{charge_control_start_threshold}="${toString cfg.chargeThreshold.start}"
+      ''
+      + lib.optionalString (cfg.chargeThreshold.enable && cfg.chargeThreshold.end != null) ''
+        SUBSYSTEM=="power_supply", KERNEL=="BAT*", ACTION=="add", TEST=="$sys/charge_control_end_threshold", ATTR{charge_control_end_threshold}="${toString cfg.chargeThreshold.end}"
+      '';
 
     systemd.tmpfiles.rules = [
       "d ${home}/.config 0755 ${name} users -"

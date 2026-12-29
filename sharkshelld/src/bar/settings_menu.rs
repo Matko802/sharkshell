@@ -219,6 +219,7 @@ pub struct PerfData {
     pub mode: String,
     pub has_performance: bool,
     pub degraded: bool,
+    pub charge_limit: Option<i64>,
 }
 
 impl Default for PerfData {
@@ -227,6 +228,7 @@ impl Default for PerfData {
             mode: "balanced".to_string(),
             has_performance: true,
             degraded: false,
+            charge_limit: None,
         }
     }
 }
@@ -1173,6 +1175,7 @@ pub fn collect_perf() -> PerfData {
         mode,
         has_performance,
         degraded,
+        charge_limit: crate::charge::read_limit(),
     }
 }
 
@@ -1286,6 +1289,7 @@ pub enum SliderId {
     LockTimeout,
     ScreenOff,
     Suspend,
+    ChargeLimit,
 }
 
 fn slider_quantized_value(id: &SliderId, value: f64) -> f64 {
@@ -1295,6 +1299,11 @@ fn slider_quantized_value(id: &SliderId, value: f64) -> f64 {
         SliderId::Transparency => (value * 0.5 * 100.0).round() / 100.0,
         SliderId::LockTimeout | SliderId::ScreenOff => (value * 1800.0).round(),
         SliderId::Suspend => (value * 3600.0).round(),
+        SliderId::ChargeLimit => {
+            let min = crate::charge::MIN_LIMIT as f64;
+            let max = crate::charge::MAX_LIMIT as f64;
+            (min + value * (max - min)).round()
+        }
     }
 }
 
@@ -1321,6 +1330,14 @@ fn slider_preview_display(id: &SliderId, fraction: f32) -> (String, f32) {
             (
                 fmt_dur(seconds),
                 (seconds.max(0) as f32 / 3600.0).clamp(0.0, 1.0),
+            )
+        }
+        SliderId::ChargeLimit => {
+            let min = crate::charge::MIN_LIMIT as f64;
+            let max = crate::charge::MAX_LIMIT as f64;
+            (
+                format!("{}%", value.round() as i64),
+                ((value - min) / (max - min)).clamp(0.0, 1.0) as f32,
             )
         }
     }
@@ -2472,6 +2489,17 @@ impl SettingsHub {
                     changed = true;
                 }
             }
+            SliderId::ChargeLimit => {
+                let value = value as i64;
+                if Some(value) != self.data.perf.charge_limit {
+                    let actual = crate::charge::write_limit(value)
+                        .or_else(crate::charge::read_limit);
+                    if actual != self.data.perf.charge_limit {
+                        self.data.perf.charge_limit = actual;
+                        changed = true;
+                    }
+                }
+            }
         }
         SettingsOutcome {
             redraw: changed,
@@ -2521,6 +2549,11 @@ impl SettingsHub {
                 self.data.suspend_timeout = value;
                 self.mark_echo("idle.suspend", seq);
                 send_daemon(json!({"op": "idle.setSuspendTimeout", "value": value, "seq": seq}));
+            }
+            SliderId::ChargeLimit => {
+                let actual = crate::charge::write_limit(crate::charge::MAX_LIMIT)
+                    .or_else(crate::charge::read_limit);
+                self.data.perf.charge_limit = actual;
             }
         }
         self.state
@@ -3125,6 +3158,18 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
             if perf.degraded {
                 items.push(PageItem::Banner {
                     label: "System reports degraded performance",
+                });
+            }
+            if let Some(limit) = perf.charge_limit {
+                items.push(PageItem::Section("Battery"));
+                items.push(PageItem::Slider {
+                    icon: "bat-100-chg",
+                    label: "Charge limit",
+                    text: format!("{}%", limit),
+                    value: ((limit - crate::charge::MIN_LIMIT) as f32
+                        / (crate::charge::MAX_LIMIT - crate::charge::MIN_LIMIT) as f32)
+                        .clamp(0.0, 1.0),
+                    id: SliderId::ChargeLimit,
                 });
             }
             items.push(PageItem::Section("Screen Behavior"));
