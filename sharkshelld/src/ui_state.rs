@@ -58,6 +58,10 @@ impl Default for UiState {
 }
 
 impl UiState {
+    pub fn is_locked(&self) -> bool {
+        self.locked
+    }
+
     pub fn notif_panels_open(&self) -> bool {
         self.control_open || self.clock_open || self.settings_open
     }
@@ -151,6 +155,16 @@ fn screen_key(message: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string()
+}
+
+pub fn set_locked(ctx: &Ctx, locked: bool) -> bool {
+    let mut state = ctx.ui.lock().unwrap();
+    if state.locked == locked {
+        return false;
+    }
+    state.locked = locked;
+    state.publish_changed(ctx);
+    true
 }
 
 pub fn set_overview(ctx: &Ctx, open: bool) {
@@ -336,4 +350,51 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
         });
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    use crate::{Clients, SharedState};
+
+    fn test_ctx() -> Ctx {
+        Ctx {
+            clients: Arc::new(Mutex::new(Vec::new())) as Clients,
+            state: Arc::new(Mutex::new(SharedState::default())),
+            ui: Arc::new(Mutex::new(UiState::default())),
+        }
+    }
+
+    #[test]
+    fn set_locked_publishes_and_is_idempotent() {
+        let ctx = test_ctx();
+        publish_initial(&ctx);
+        assert!(set_locked(&ctx, true));
+        assert!(ctx.ui.lock().unwrap().is_locked());
+        let snapshots = ctx.state.lock().unwrap().snapshots.clone();
+        assert_eq!(snapshots.get("ui_state").unwrap()["locked"], json!(true));
+        assert_eq!(snapshots.get("bar_lock").unwrap()["locked"], json!(true));
+
+        assert!(!set_locked(&ctx, true));
+        assert!(ctx.ui.lock().unwrap().is_locked());
+
+        assert!(set_locked(&ctx, false));
+        assert!(!ctx.ui.lock().unwrap().is_locked());
+        let snapshots = ctx.state.lock().unwrap().snapshots.clone();
+        assert_eq!(snapshots.get("ui_state").unwrap()["locked"], json!(false));
+        assert_eq!(snapshots.get("bar_lock").unwrap()["locked"], json!(false));
+        assert!(!set_locked(&ctx, false));
+    }
+
+    #[test]
+    fn ui_lock_message_uses_shared_lock_state() {
+        let ctx = test_ctx();
+        publish_initial(&ctx);
+        assert!(handle(&ctx, &json!({"op": "ui.lock", "locked": true})));
+        assert!(ctx.ui.lock().unwrap().is_locked());
+        assert!(handle(&ctx, &json!({"op": "ui.lock", "locked": false})));
+        assert!(!ctx.ui.lock().unwrap().is_locked());
+    }
 }

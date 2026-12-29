@@ -31,7 +31,7 @@ let
     src = depsSrc;
     cargoLock.lockFile = ./sharkshelld/Cargo.lock;
     nativeBuildInputs = [ pkgs.cmake pkgs.nasm pkgs.pkg-config ];
-    buildInputs = [ pkgs.libxkbcommon pkgs.pipewire ];
+    buildInputs = [ pkgs.libxkbcommon pkgs.pipewire pkgs.linux-pam ];
     doCheck = false;
     dontFixup = true;
     installPhase = ''
@@ -47,7 +47,7 @@ pkgs.rustPlatform.buildRustPackage {
   src = appSrc;
   cargoLock.lockFile = ./sharkshelld/Cargo.lock;
   nativeBuildInputs = [ pkgs.cmake pkgs.nasm pkgs.pkg-config ];
-  buildInputs = [ pkgs.libxkbcommon pkgs.pipewire ];
+  buildInputs = [ pkgs.libxkbcommon pkgs.pipewire pkgs.linux-pam ];
   preCheck = ''
     export SHARKSHELL_TEXT_FONT="${departureFontFile}"
   '';

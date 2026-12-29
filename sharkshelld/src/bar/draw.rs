@@ -928,6 +928,20 @@ impl<'a> Painter<'a> {
     }
 
     pub(crate) fn draw_pixmap_at(&mut self, pix: &Rc<Pixmap>, x: f32, y: f32) {
+        self.draw_pixmap_at_opacity(pix, x, y, 1.0);
+    }
+
+    pub(crate) fn draw_pixmap_at_opacity(
+        &mut self,
+        pix: &Rc<Pixmap>,
+        x: f32,
+        y: f32,
+        opacity: f32,
+    ) {
+        if opacity <= 0.0 {
+            return;
+        }
+        let opacity = opacity.clamp(0.0, 1.0);
         let px = (x * self.scale + self.offset_x).round();
         let py = (y * self.scale + self.offset_y).round();
         let src_w = pix.width();
@@ -942,7 +956,7 @@ impl<'a> Painter<'a> {
                 w: src_w as f32,
                 h: src_h as f32,
                 pixmap: Rc::clone(pix),
-                opacity: 1.0,
+                opacity,
                 filter: gpu::Filter::Nearest,
             });
             return;
@@ -953,6 +967,7 @@ impl<'a> Painter<'a> {
         };
         let paint = PixmapPaint {
             quality: tiny_skia::FilterQuality::Nearest,
+            opacity,
             ..Default::default()
         };
         let source: &Pixmap = pix;
@@ -1108,9 +1123,24 @@ impl<'a> Painter<'a> {
         radius: f32,
         cover: bool,
     ) {
-        self.draw_pixmap_transformed(pix, x, y, w, h, radius, 0.0, cover);
+        self.draw_pixmap_transformed(pix, x, y, w, h, radius, 0.0, cover, 1.0);
     }
 
+    pub(crate) fn draw_pixmap_rect_opacity(
+        &mut self,
+        pix: &Pixmap,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        cover: bool,
+        opacity: f32,
+    ) {
+        self.draw_pixmap_transformed(pix, x, y, w, h, radius, 0.0, cover, opacity);
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn draw_pixmap_transformed(
         &mut self,
         pix: &Pixmap,
@@ -1121,6 +1151,7 @@ impl<'a> Painter<'a> {
         radius: f32,
         rotation_deg: f32,
         cover: bool,
+        opacity: f32,
     ) {
         if pix.width() == 0 || pix.height() == 0 || w <= 0.0 || h <= 0.0 {
             return;
@@ -1166,7 +1197,7 @@ impl<'a> Painter<'a> {
             mask.as_ref(),
         );
         let rendered = Rc::new(tmp);
-        self.draw_pixmap_at(&rendered, x, y);
+        self.draw_pixmap_at_opacity(&rendered, x, y, opacity);
     }
 
     pub(crate) fn stroke_polyline(&mut self, points: &[(f32, f32)], width: f32, color: Color) {
@@ -1864,7 +1895,7 @@ fn flatten_menu_rows(entries: &[MenuEntry], expanded: &HashSet<i32>) -> Vec<Menu
     rows
 }
 
-fn text_line_height(fonts: &Fonts, size: f32, scale: f32) -> f32 {
+pub(crate) fn text_line_height(fonts: &Fonts, size: f32, scale: f32) -> f32 {
     fonts
         .text
         .as_ref()

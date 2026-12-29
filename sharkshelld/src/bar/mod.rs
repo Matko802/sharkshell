@@ -2,6 +2,7 @@ mod clock_menu;
 mod control_center;
 mod draw;
 mod icons;
+mod lock;
 mod model;
 pub(crate) mod settings_menu;
 mod toast;
@@ -56,6 +57,7 @@ use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_s
 use wayland_client::{Connection, QueueHandle};
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::Capability as BackgroundEffectCapability;
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
+use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::{self, WpFractionalScaleV1};
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
@@ -219,6 +221,7 @@ enum AppEvent {
     SettingsAudio(settings_menu::AudioData, u64),
     SettingsPerf(settings_menu::PerfData, u64),
     ClockArt(u64, Option<Pixmap>),
+    AuthResult(lock::auth::AuthResult),
 }
 
 struct ScaleState {
@@ -925,6 +928,7 @@ struct App {
     control_sliders: SliderQueue,
     control_last_scan: Instant,
     control_scan_active: bool,
+    lock: lock::LockRuntime,
     volume_osd: VolumeOsd,
     volume_surfaces: Vec<VolumeSurface>,
     toasts: toast::ToastManager,
@@ -963,6 +967,7 @@ impl App {
         shm: Shm,
         viewporter: Option<WpViewporter>,
         fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
+        session_lock_manager: Option<ExtSessionLockManagerV1>,
         event_tx: channel::Sender<AppEvent>,
     ) -> Self {
         let icons = IconCache::new(DaemonState::default().theme.icon_theme);
@@ -996,6 +1001,7 @@ impl App {
             control_sliders: SliderQueue::new(control_sequence_seed()),
             control_last_scan: Instant::now(),
             control_scan_active: false,
+            lock: lock::LockRuntime::new(session_lock_manager),
             volume_osd: VolumeOsd::new(Instant::now()),
             volume_surfaces: Vec::new(),
             toasts: toast::ToastManager::new(),
@@ -1108,6 +1114,7 @@ impl App {
         if !self.toast_surfaces.is_empty() {
             self.redraw_toast_surfaces();
         }
+        self.lock_fractional_scale_changed();
     }
 
     fn sync_tray_scale(&mut self) -> bool {
@@ -1384,6 +1391,9 @@ impl App {
     }
 
     fn ensure_volume_surfaces(&mut self, qh: &QueueHandle<App>) {
+        if self.state.locked {
+            return;
+        }
         let outputs: Vec<wl_output::WlOutput> = self.output_state.outputs().collect();
         for output in outputs {
             if self.volume_surfaces.iter().any(|s| s.output == output) {
@@ -1616,7 +1626,7 @@ impl App {
     }
 
     fn sync_toasts(&mut self, qh: &QueueHandle<App>) {
-        if self.toast_menu_open() {
+        if self.toast_menu_open() || self.state.locked {
             return;
         }
         let now = Instant::now();
@@ -4147,11 +4157,22 @@ impl App {
                         self.resolve_tray_views();
                     }
                     if self.state.locked != old_lock {
+                        self.lock_sync_state(qh);
                         self.update_vis_wanted();
                         if self.state.locked {
-                            self.close_settings_menu(false);
-                            self.close_clock_menu(false);
-                            self.close_control_center(false);
+                            self.finish_close_settings_menu();
+                            self.finish_close_clock_menu();
+                            self.finish_close_control_center();
+                            self.close_tray_menu();
+                            self.hide_toasts(false);
+                            if !self.volume_surfaces.is_empty() {
+                                self.volume_surfaces.clear();
+                                if self.volume_osd.is_dragging() {
+                                    let outcome = self.volume_osd.pointer_cancel();
+                                    self.apply_volume_outcome(qh, outcome);
+                                }
+                                self.cursor_icon = CursorIcon::Default;
+                            }
                         }
                     }
                     self.control.sync_from_daemon(&self.state);
@@ -4165,7 +4186,11 @@ impl App {
                     if self.menu.is_some() && (!self.state.ui.bar_shown || self.state.locked) {
                         self.close_tray_menu();
                     }
+                    if self.state.locked {
+                        self.lock_sync_daemon_ui(Instant::now(), true);
+                    }
                     self.redraw_all();
+                    self.lock_redraw_all();
                     if self.menu.is_some() {
                         self.redraw_menu_and_refresh();
                     }
@@ -4279,6 +4304,9 @@ impl App {
                     self.redraw_clock();
                 }
             }
+            AppEvent::AuthResult(result) => {
+                self.lock_on_auth_result(qh, result);
+            }
         }
     }
 
@@ -4289,6 +4317,7 @@ impl App {
         }
         let tick_start = Instant::now();
         let now = tick_start;
+        let lock_delay = self.lock_tick(qh, now);
         let control_slider_delay = self.flush_control_sliders(now);
         let frame_delay = || {
             Duration::from_millis(16)
@@ -4722,6 +4751,9 @@ impl App {
         }
         if let Some(slider_delay) = control_slider_delay {
             delay = delay.min(slider_delay);
+        }
+        if let Some(lock_delay) = lock_delay {
+            delay = delay.min(lock_delay);
         }
         if volume_active {
             delay = delay.min(frame_delay());
@@ -5986,6 +6018,7 @@ impl OutputHandler for App {
         output: wl_output::WlOutput,
     ) {
         self.ensure_surface(qh, &output);
+        self.lock_output_added(qh, &output);
     }
 
     fn update_output(
@@ -5996,7 +6029,7 @@ impl OutputHandler for App {
     ) {
         self.ensure_surface(qh, &output);
         if let Some(info) = self.output_state.info(&output) {
-            let mut changed = false;
+            let mut changed = self.lock_output_updated(&output);
             for s in &mut self.surfaces {
                 if s.output == output {
                     if s.scale.set_output_scale(info.scale_factor) {
@@ -6186,6 +6219,7 @@ impl OutputHandler for App {
         qh: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
+        self.lock_output_removed(&output);
         if self
             .clock_surface
             .as_ref()
@@ -6770,6 +6804,9 @@ impl PointerHandler for App {
         events: &[PointerEvent],
     ) {
         for event in events {
+            if self.lock_pointer_event(conn, event) {
+                continue;
+            }
             let is_clock_backdrop = self
                 .clock_backdrop
                 .as_ref()
@@ -6935,11 +6972,12 @@ impl KeyboardHandler for App {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
-        _surface: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         _serial: u32,
         _raw: &[u32],
         _keysyms: &[Keysym],
     ) {
+        self.lock_keyboard_enter(surface);
     }
 
     fn leave(
@@ -6954,12 +6992,16 @@ impl KeyboardHandler for App {
 
     fn press_key(
         &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
+        conn: &Connection,
+        qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
         _serial: u32,
         event: KeyEvent,
     ) {
+        if self.lock_input_active() {
+            self.lock_key_press(conn, qh, &event);
+            return;
+        }
         if self.clock_surface.is_some() {
             self.handle_clock_key(&event);
             return;
@@ -6979,12 +7021,15 @@ impl KeyboardHandler for App {
 
     fn repeat_key(
         &mut self,
-        _conn: &Connection,
+        conn: &Connection,
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
         _serial: u32,
-        _event: KeyEvent,
+        event: KeyEvent,
     ) {
+        if self.lock_input_active() {
+            self.lock_key_repeat(conn, &event);
+        }
     }
 
     fn release_key(
@@ -6995,6 +7040,10 @@ impl KeyboardHandler for App {
         _serial: u32,
         event: KeyEvent,
     ) {
+        if self.lock_input_active() {
+            self.lock_key_release(&event);
+            return;
+        }
         if self.clock_surface.is_some()
             && (event.keysym == Keysym::Tab || event.keysym == Keysym::ISO_Left_Tab)
         {
@@ -7050,6 +7099,7 @@ impl BackgroundEffectHandler for App {
 wayland_client::delegate_noop!(App: ignore WpViewporter);
 wayland_client::delegate_noop!(App: ignore WpViewport);
 wayland_client::delegate_noop!(App: ignore WpFractionalScaleManagerV1);
+wayland_client::delegate_noop!(App: ignore ExtSessionLockManagerV1);
 
 delegate_registry!(App);
 
@@ -7240,6 +7290,8 @@ pub fn run() {
     let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
     let fractional_scale_manager: Option<WpFractionalScaleManagerV1> =
         globals.bind(&qh, 1..=1, ()).ok();
+    let session_lock_manager: Option<ExtSessionLockManagerV1> =
+        globals.bind(&qh, 1..=1, ()).ok();
     let registry_state = RegistryState::new(&globals);
     let output_state = OutputState::new(&globals, &qh);
     let seat_state = SeatState::new(&globals, &qh);
@@ -7266,6 +7318,7 @@ pub fn run() {
         shm,
         viewporter,
         fractional_scale_manager,
+        session_lock_manager,
         tx.clone(),
     );
 
@@ -7338,6 +7391,12 @@ mod tests {
         assert_eq!(last.0 - 10, 110 - (last.0 + last.2));
         assert!(first.0 > 10);
         assert!(first.0 + first.2 < 110);
+    }
+
+    #[test]
+    fn zero_radius_blur_span_is_one_rect() {
+        let shape = BlurShape { x: 0, y: 0, w: 40, h: 30, radius: 0 };
+        assert_eq!(rounded_rect_spans(shape), vec![(0, 0, 40, 30)]);
     }
 
     #[test]

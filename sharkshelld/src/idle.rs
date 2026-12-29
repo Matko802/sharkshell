@@ -404,6 +404,25 @@ impl IdleState {
         self.publish(ctx);
     }
 
+    fn apply_locked(&mut self, locked: bool) -> bool {
+        if locked == self.locked {
+            return false;
+        }
+        self.locked = locked;
+        self.off_seconds = 0;
+        self.screen_off_stage_armed = true;
+        if locked {
+            self.undim();
+        } else {
+            self.idle_seconds = 0;
+            self.suspend_seconds = 0;
+            self.lock_stage_armed = true;
+            self.set_screen(false);
+            self.undim();
+        }
+        true
+    }
+
     fn apply_sync_fields(&mut self, message: &Value) {
         if let Some(value) = message.get("enabled").and_then(Value::as_bool) {
             if value != self.enabled {
@@ -423,20 +442,7 @@ impl IdleState {
             self.fullscreen = value;
         }
         if let Some(value) = message.get("locked").and_then(Value::as_bool) {
-            if value != self.locked {
-                self.locked = value;
-                self.off_seconds = 0;
-                self.screen_off_stage_armed = true;
-                if value {
-                    self.undim();
-                } else {
-                    self.idle_seconds = 0;
-                    self.suspend_seconds = 0;
-                    self.lock_stage_armed = true;
-                    self.set_screen(false);
-                    self.undim();
-                }
-            }
+            self.apply_locked(value);
         }
         if let Some(value) = message
             .get("idle")
@@ -518,6 +524,7 @@ impl IdleState {
             self.suspend_stage_armed = true;
             self.lock_stage_armed = false;
             self.undim();
+            crate::ui_state::set_locked(ctx, true);
         }
         if self.screen_off_stage_armed
             && self.screen_off_sec() > 0
@@ -669,20 +676,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>, tx: mpsc::Sender<Value>) {
                                     .get("locked")
                                     .and_then(Value::as_bool)
                                     .unwrap_or(false);
-                                if locked != state.locked {
-                                    state.locked = locked;
-                                    state.off_seconds = 0;
-                                    state.screen_off_stage_armed = true;
-                                    if locked {
-                                        state.undim();
-                                    } else {
-                                        state.idle_seconds = 0;
-                                        state.suspend_seconds = 0;
-                                        state.lock_stage_armed = true;
-                                        state.set_screen(false);
-                                        state.undim();
-                                    }
-                                }
+                                state.apply_locked(locked);
                                 state.publish(&ctx);
                             }
                             "idle.sync" | "idle.set" => {
@@ -917,5 +911,57 @@ mod tests {
             "stayAwake": false
         }));
         assert!(state.stay_awake);
+    }
+
+    fn test_ctx() -> Ctx {
+        Ctx {
+            clients: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            state: std::sync::Arc::new(std::sync::Mutex::new(crate::SharedState::default())),
+            ui: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::ui_state::UiState::default(),
+            )),
+        }
+    }
+
+    #[test]
+    fn idle_timeout_sets_daemon_locked_state() {
+        let ctx = test_ctx();
+        let mut state = IdleState::from_document(&json!({}));
+        state.enabled = true;
+        state.native_idle = true;
+        state.lock_timeout = 1;
+        state.tick(&ctx);
+        assert_eq!(state.lock_request, 1);
+        assert!(state.locked);
+        assert!(ctx.ui.lock().unwrap().is_locked());
+        let snapshots = ctx.state.lock().unwrap().snapshots.clone();
+        assert_eq!(snapshots.get("bar_lock").unwrap()["locked"], json!(true));
+        assert_eq!(snapshots.get("ui_state").unwrap()["locked"], json!(true));
+        assert_eq!(snapshots.get("idle").unwrap()["lock_request"], json!(1));
+    }
+
+    #[test]
+    fn unlock_clears_idle_timers_and_duplicate_is_idempotent() {
+        let mut state = IdleState::from_document(&json!({}));
+        assert!(state.apply_locked(true));
+        state.idle_seconds = 42;
+        state.suspend_seconds = 17;
+        state.off_seconds = 9;
+        state.lock_stage_armed = false;
+        state.screen_off_stage_armed = false;
+        assert!(state.apply_locked(false));
+        assert!(!state.locked);
+        assert_eq!(state.idle_seconds, 0);
+        assert_eq!(state.suspend_seconds, 0);
+        assert_eq!(state.off_seconds, 0);
+        assert!(state.lock_stage_armed);
+        assert!(state.screen_off_stage_armed);
+        assert!(!state.screen_is_off);
+
+        state.idle_seconds = 5;
+        state.off_seconds = 3;
+        assert!(!state.apply_locked(false));
+        assert_eq!(state.idle_seconds, 5);
+        assert_eq!(state.off_seconds, 3);
     }
 }
