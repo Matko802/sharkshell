@@ -1,6 +1,7 @@
 { pkgs }:
 let
   version = (pkgs.lib.importTOML ./sharkshelld/Cargo.toml).package.version;
+  departureFontFile = "${pkgs.nerd-fonts.departure-mono}/share/fonts/opentype/NerdFonts/DepartureMono/DepartureMonoNerdFont-Regular.otf";
   depsSrc = pkgs.runCommand "source" { } ''
     mkdir -p $out/src/gpu
     cp ${./sharkshelld/Cargo.toml} $out/Cargo.toml
@@ -47,6 +48,9 @@ pkgs.rustPlatform.buildRustPackage {
   cargoLock.lockFile = ./sharkshelld/Cargo.lock;
   nativeBuildInputs = [ pkgs.cmake pkgs.nasm pkgs.pkg-config ];
   buildInputs = [ pkgs.libxkbcommon pkgs.pipewire ];
+  preCheck = ''
+    export SHARKSHELL_TEXT_FONT="${departureFontFile}"
+  '';
   preBuild = ''
     rm -rf target
     cp -r ${deps} target
