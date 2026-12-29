@@ -39,14 +39,14 @@ in {
 
     extraPackages = lib.mkOption {
       type = lib.types.listOf lib.types.package;
-      default = [ pkgs.upower pkgs.wtype pkgs.matugen pkgs.power-profiles-daemon ];
+      default = [ pkgs.upower pkgs.wtype pkgs.matugen pkgs.tlp ];
       description = "Optional companion packages for sharkshell.";
     };
 
     powerProfiles = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Enable power-profiles-daemon so the power profile switcher changes system behavior.";
+      description = "Enable TLP with its power-profiles DBus interface so the power profile switcher changes system behavior.";
     };
 
     chargeThreshold = {
@@ -165,7 +165,9 @@ in {
     '';
     systemd.user.targets.nixos-fake-graphical-session.wantedBy = [ "default.target" ];
 
-    services.power-profiles-daemon.enable = lib.mkIf cfg.powerProfiles (lib.mkDefault true);
+    services.tlp.enable = lib.mkIf cfg.powerProfiles (lib.mkDefault true);
+    services.tlp.pd.enable = lib.mkIf cfg.powerProfiles (lib.mkDefault true);
+    services.power-profiles-daemon.enable = lib.mkIf cfg.powerProfiles (lib.mkForce false);
     services.upower.enable = lib.mkDefault true;
 
     assertions = [
