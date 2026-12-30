@@ -160,6 +160,10 @@ impl App {
         };
         let lock = manager.lock(qh, ());
         self.lock.lock = Some((generation, lock));
+        let outputs: Vec<wl_output::WlOutput> = self.output_state.outputs().collect();
+        for output in outputs {
+            self.lock_create_surface(qh, &output);
+        }
     }
 
     fn lock_apply_unlock(&mut self, _qh: &QueueHandle<App>, generation: u64, action: LockAction) {
@@ -380,6 +384,7 @@ impl App {
         for output in outputs {
             self.lock_create_surface(qh, &output);
         }
+        self.lock_redraw_all();
     }
 
     fn lock_on_finished(&mut self, qh: &QueueHandle<App>, proxy: &ExtSessionLockV1) {
@@ -496,7 +501,7 @@ impl App {
     pub(super) fn lock_output_added(&mut self, qh: &QueueHandle<App>, output: &wl_output::WlOutput) {
         let id = output.id().protocol_id();
         self.lock.state.add_output(id);
-        if self.lock.state.phase() == LockPhase::Locked {
+        if self.lock.state.accepts_surfaces() {
             self.lock_create_surface(qh, output);
         }
     }

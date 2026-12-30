@@ -300,11 +300,14 @@ pub(super) fn draw_lock_scene(
     }
     if let Some((pix, card, opacity)) = control_draw {
         if opacity > 0.0 {
-            let clip_h = (height - input::TOP_CONTROLS_HEIGHT).max(1.0);
+            let s = scale.max(0.01);
+            let clip_y = (input::TOP_CONTROLS_HEIGHT * s).round();
+            let clip_bottom = (height * s).round();
+            let clip_h = (clip_bottom - clip_y).max(1.0);
             painter.set_clip_rounded(
                 0.0,
-                input::TOP_CONTROLS_HEIGHT,
-                width,
+                clip_y,
+                (width * s).round().max(1.0),
                 clip_h,
                 0.0,
                 0.0,
@@ -500,7 +503,18 @@ fn draw_top_section(
     if top.h <= 0.0 || opacity <= 0.01 {
         return;
     }
-    painter.set_clip_rounded(top.x, top.y, top.w, top.h, 0.0, 0.0, 0.0, 0.0, 0.0);
+    let s = scale.max(0.01);
+    painter.set_clip_rounded(
+        (top.x * s).round(),
+        (top.y * s).round(),
+        (top.w * s).round().max(1.0),
+        (top.h * s).round().max(1.0),
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    );
     let mut y = top.y;
     if avatar_present {
         let ax = (width - input::AVATAR_SIZE) / 2.0;
@@ -571,11 +585,12 @@ fn draw_bottom_section(
     if bottom.h <= 0.0 || opacity <= 0.01 {
         return;
     }
+    let s = scale.max(0.01);
     painter.set_clip_rounded(
-        bottom.x,
-        bottom.y,
-        bottom.w,
-        bottom.h,
+        (bottom.x * s).round(),
+        (bottom.y * s).round(),
+        (bottom.w * s).round().max(1.0),
+        (bottom.h * s).round().max(1.0),
         0.0,
         0.0,
         0.0,

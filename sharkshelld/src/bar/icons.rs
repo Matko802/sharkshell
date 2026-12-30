@@ -250,6 +250,10 @@ pub fn material_codepoint(name: &str) -> Option<u32> {
         "settings" => 0xE8B8,
         "edit" => 0xE3C9,
         "shutdown" => 0xE8AC,
+        "logout" => 0xE9BA,
+        "reboot" => 0xF053,
+        "apps" => 0xE5C4,
+        "dialog-information" => 0xE88E,
         "info" => 0xE88E,
         "close" => 0xE5CD,
         "refresh" => 0xE5D5,
@@ -860,6 +864,26 @@ mod tests {
             assert!(material_codepoint(name).is_some(), "missing {name}");
         }
         assert_eq!(material_codepoint("not-a-real-icon"), None);
+    }
+
+    #[test]
+    fn lock_power_and_settings_icons_are_mapped() {
+        assert_eq!(material_codepoint("logout"), Some(0xE9BA));
+        assert_eq!(material_codepoint("reboot"), Some(0xF053));
+        assert_eq!(material_codepoint("apps"), Some(0xE5C4));
+        assert_eq!(material_codepoint("dialog-information"), Some(0xE88E));
+        let fonts = Fonts::load();
+        assert!(fonts.material.is_some());
+        for name in ["logout", "reboot", "apps", "dialog-information"] {
+            let ch = char::from_u32(material_codepoint(name).unwrap()).unwrap();
+            let glyph = fonts.glyph(true, ch, 18.0).unwrap();
+            assert!(
+                glyph.metrics.width > 0
+                && glyph.metrics.height > 0
+                && glyph.bitmap.iter().any(|pixel| *pixel > 0),
+                "glyph did not render: {name}"
+            );
+        }
     }
 
     #[test]

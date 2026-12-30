@@ -54,6 +54,10 @@ impl SessionState {
         self.desired_locked
     }
 
+    pub fn accepts_surfaces(&self) -> bool {
+        matches!(self.phase, LockPhase::Requesting | LockPhase::Locked)
+    }
+
     pub fn needs_retry(&self) -> bool {
         self.needs_retry
     }
@@ -608,6 +612,24 @@ mod tests {
         assert_eq!(state.on_locked(retry_generation), Some(Vec::new()));
         assert_eq!(state.phase(), LockPhase::Locked);
         assert!(state.desired_locked());
+    }
+
+    #[test]
+    fn surfaces_are_accepted_before_and_after_locked() {
+        let mut state = SessionState::default();
+        assert!(!state.accepts_surfaces());
+        let generation = state.request_lock().unwrap();
+        assert!(state.accepts_surfaces());
+        assert!(state.on_finished(generation));
+        assert!(!state.accepts_surfaces());
+        let retry_generation = state.take_retry().unwrap();
+        assert!(state.accepts_surfaces());
+        assert!(state.on_locked(retry_generation).is_some());
+        assert!(state.accepts_surfaces());
+        assert!(state.request_unlock().is_some());
+        assert!(!state.accepts_surfaces());
+        state.complete_unlock();
+        assert!(!state.accepts_surfaces());
     }
 
     #[test]
