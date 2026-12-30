@@ -7,6 +7,8 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const CONTENT_HEIGHT_DURATION: Duration = Duration::from_millis(400);
 pub const CONTENT_OPACITY_DURATION: Duration = Duration::from_millis(250);
 pub const DIM_DURATION: Duration = Duration::from_millis(350);
+pub const MENU_ANIM_DURATION: Duration = Duration::from_millis(500);
+const CURVE_DEFAULT_SPATIAL: [f32; 6] = [0.38, 1.21, 0.22, 1.0, 1.0, 1.0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LockPhase {
@@ -148,6 +150,38 @@ impl SessionState {
 enum Easing {
     Linear,
     OutCubic,
+    DefaultSpatial,
+}
+
+fn bezier_eval(values: &[f32; 6], progress: f32) -> f32 {
+    let u = progress.clamp(0.0, 1.0);
+    if u <= 0.0 {
+        return 0.0;
+    }
+    if u >= 1.0 {
+        return values[5];
+    }
+    let x1 = values[0];
+    let y1 = values[1];
+    let x2 = values[2];
+    let y2 = values[3];
+    let x3 = values[4];
+    let y3 = values[5];
+    let mut lo = 0.0f32;
+    let mut hi = 1.0f32;
+    for _ in 0..24 {
+        let t = (lo + hi) * 0.5;
+        let mt = 1.0 - t;
+        let x = 3.0 * mt * mt * t * x1 + 3.0 * mt * t * t * x2 + t * t * t * x3;
+        if x < u {
+            lo = t;
+        } else {
+            hi = t;
+        }
+    }
+    let t = (lo + hi) * 0.5;
+    let mt = 1.0 - t;
+    3.0 * mt * mt * t * y1 + 3.0 * mt * t * t * y2 + t * t * t * y3
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -190,6 +224,7 @@ impl Anim {
         let eased = match self.easing {
             Easing::Linear => t,
             Easing::OutCubic => 1.0 - (1.0 - t).powi(3),
+            Easing::DefaultSpatial => bezier_eval(&CURVE_DEFAULT_SPATIAL, t),
         };
         self.from + (self.to - self.from) * eased
     }
@@ -254,6 +289,8 @@ pub struct UiSession {
     dim_anim: Anim,
     idle_deadline: Option<Instant>,
     force_close_power_pending: bool,
+    menu_open: bool,
+    menu_offset: Anim,
 }
 
 impl Default for UiSession {
@@ -268,6 +305,8 @@ impl Default for UiSession {
             dim_anim: Anim::new(0.0),
             idle_deadline: None,
             force_close_power_pending: false,
+            menu_open: false,
+            menu_offset: Anim::new(1.0),
         }
     }
 }
@@ -326,10 +365,42 @@ impl UiSession {
         self.dim_anim.value(now).clamp(0.0, 1.0)
     }
 
+    pub fn menu_open(&self) -> bool {
+        self.menu_open
+    }
+
+    pub fn menu_offset(&self, now: Instant) -> f32 {
+        self.menu_offset.value(now)
+    }
+
+    pub fn menu_visible(&self, now: Instant) -> bool {
+        self.menu_open || self.menu_offset(now) < 1.0
+    }
+
+    pub fn set_menu_open(&mut self, open: bool, now: Instant) {
+        if self.menu_open == open {
+            return;
+        }
+        self.menu_open = open;
+        let target = if open { 0.0 } else { 1.0 };
+        self.menu_offset.retarget(
+            target,
+            now,
+            MENU_ANIM_DURATION,
+            Easing::DefaultSpatial,
+        );
+    }
+
+    pub fn close_menu_immediate(&mut self) {
+        self.menu_open = false;
+        self.menu_offset.snap(1.0);
+    }
+
     pub fn animating(&self, now: Instant) -> bool {
         self.height_anim.animating(now)
             || self.opacity_anim.animating(now)
             || self.dim_anim.animating(now)
+            || self.menu_offset.animating(now)
     }
 
     pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
@@ -345,6 +416,7 @@ impl UiSession {
         consider(self.height_anim.deadline(now));
         consider(self.opacity_anim.deadline(now));
         consider(self.dim_anim.deadline(now));
+        consider(self.menu_offset.deadline(now));
         deadline
     }
 
@@ -357,6 +429,8 @@ impl UiSession {
         self.opacity_anim.snap(1.0);
         self.idle_deadline = Some(now + IDLE_TIMEOUT);
         self.force_close_power_pending = true;
+        self.menu_open = false;
+        self.menu_offset.snap(1.0);
     }
 
     pub fn reset_for_unlock(&mut self) {
@@ -365,6 +439,8 @@ impl UiSession {
         self.auth_in_progress = false;
         self.idle_deadline = None;
         self.force_close_power_pending = true;
+        self.menu_open = false;
+        self.menu_offset.snap(1.0);
     }
 
     pub fn take_force_close_power(&mut self) -> bool {
@@ -416,6 +492,10 @@ impl UiSession {
             Easing::OutCubic,
         );
         self.force_close_power_pending = true;
+        if self.menu_open {
+            self.menu_open = false;
+            self.menu_offset.snap(1.0);
+        }
         true
     }
 
@@ -745,5 +825,46 @@ mod tests {
         assert!(!ui.failure());
         assert!(!ui.auth_in_progress());
         assert!(ui.take_force_close_power());
+    }
+
+    #[test]
+    fn menu_open_and_close_animation_follows_qs_card_timing() {
+        let now = Instant::now();
+        let mut ui = UiSession::default();
+        assert!(!ui.menu_open());
+        assert_eq!(ui.menu_offset(now), 1.0);
+        assert!(!ui.menu_visible(now));
+        ui.set_menu_open(true, now);
+        assert!(ui.menu_open());
+        assert!(ui.menu_visible(now));
+        assert!((ui.menu_offset(now) - 1.0).abs() < 0.001);
+        assert!(ui.animating(now));
+        let mid = now + Duration::from_millis(250);
+        assert!(ui.menu_offset(mid) < 1.0);
+        let done = now + MENU_ANIM_DURATION;
+        assert!((ui.menu_offset(done) - 0.0).abs() < 0.001);
+        assert!(!ui.animating(done));
+        ui.set_menu_open(false, done);
+        assert!(!ui.menu_open());
+        assert!(ui.menu_visible(done));
+        let closed = done + MENU_ANIM_DURATION;
+        assert!((ui.menu_offset(closed) - 1.0).abs() < 0.001);
+        assert!(!ui.menu_visible(closed));
+        ui.set_menu_open(true, closed);
+        ui.close_menu_immediate();
+        assert!(!ui.menu_open());
+        assert_eq!(ui.menu_offset(closed), 1.0);
+    }
+
+    #[test]
+    fn idle_hide_closes_open_menu() {
+        let now = Instant::now();
+        let mut ui = UiSession::default();
+        ui.reset_for_lock(now);
+        ui.set_menu_open(true, now);
+        ui.tick(now + IDLE_TIMEOUT);
+        assert!(!ui.content_shown());
+        assert!(!ui.menu_open());
+        assert_eq!(ui.menu_offset(now + IDLE_TIMEOUT), 1.0);
     }
 }

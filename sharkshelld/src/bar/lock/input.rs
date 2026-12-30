@@ -1,4 +1,17 @@
+use serde_json::{json, Value};
+
+use crate::bar::model::{AudioState, BatteryState, DaemonState};
+
 pub const TOP_CONTROLS_HEIGHT: f32 = 30.0;
+pub const TOP_ROW_SPACING: f32 = 8.0;
+pub const TOP_ICON_SIZE: f32 = 18.0;
+pub const QUICK_PADDING_X: f32 = 14.0;
+pub const QUICK_TOP_MARGIN: f32 = 4.0;
+pub const LANGUAGE_HEIGHT: f32 = 18.0;
+pub const LOCK_CARD_MAX_HEIGHT: f32 = 500.0;
+pub const CARD_RIGHT_MARGIN: f32 = 8.0;
+pub const CARD_TOP_MARGIN: f32 = 6.0;
+pub const CARD_CLOSED_GAP: f32 = 8.0;
 pub const CARD_WIDTH: f32 = 340.0;
 pub const CONTENT_WIDTH: f32 = 280.0;
 pub const AVATAR_SIZE: f32 = 96.0;
@@ -46,6 +59,8 @@ pub struct LayoutMetrics {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LockHit {
     TopControls,
+    Language,
+    Quick,
     Password,
     Card,
 }
@@ -60,6 +75,8 @@ pub struct LockLayout {
     pub password_full: Rect,
     pub failure: Rect,
     pub top_controls: Rect,
+    pub language: Rect,
+    pub quick: Rect,
     pub content_x: f32,
 }
 
@@ -115,8 +132,30 @@ impl LockLayout {
             password_full,
             failure,
             top_controls,
+            language: Rect::default(),
+            quick: Rect::default(),
             content_x,
         }
+    }
+
+    pub fn with_top_controls(mut self, language_w: f32, battery_present: bool) -> Self {
+        let quick_row_w = top_quick_row_width(battery_present);
+        let quick_w = quick_row_w + QUICK_PADDING_X;
+        let total_w = language_w + TOP_ROW_SPACING + quick_w;
+        let start = self.top_controls.right() - total_w;
+        self.language = Rect::new(
+            start,
+            (TOP_CONTROLS_HEIGHT - LANGUAGE_HEIGHT) / 2.0,
+            language_w,
+            LANGUAGE_HEIGHT,
+        );
+        self.quick = Rect::new(
+            start + language_w + TOP_ROW_SPACING,
+            QUICK_TOP_MARGIN,
+            quick_w,
+            TOP_CONTROLS_HEIGHT - 2.0 * QUICK_TOP_MARGIN,
+        );
+        self
     }
 
     pub fn hit_top_controls(&self, x: f32, y: f32) -> bool {
@@ -132,8 +171,11 @@ impl LockLayout {
     }
 
     pub fn hit_at(&self, x: f32, y: f32) -> Option<LockHit> {
-        if self.top_controls.contains(x, y) {
-            return Some(LockHit::TopControls);
+        if self.language.contains(x, y) {
+            return Some(LockHit::Language);
+        }
+        if self.quick.contains(x, y) {
+            return Some(LockHit::Quick);
         }
         if self.password.contains(x, y) {
             return Some(LockHit::Password);
@@ -141,8 +183,88 @@ impl LockLayout {
         if self.card.contains(x, y) {
             return Some(LockHit::Card);
         }
+        if self.top_controls.contains(x, y) {
+            return Some(LockHit::TopControls);
+        }
         None
     }
+}
+
+pub fn top_quick_row_width(battery_present: bool) -> f32 {
+    let base = TOP_ICON_SIZE + TOP_ROW_SPACING + TOP_ICON_SIZE;
+    if battery_present {
+        base + TOP_ROW_SPACING + TOP_ICON_SIZE
+    } else {
+        base
+    }
+}
+
+pub fn quick_audio_icon(audio: &AudioState) -> &'static str {
+    audio.icon()
+}
+
+pub fn quick_network_icon(state: &DaemonState) -> &'static str {
+    if state.network_online() {
+        state.network_icon()
+    } else {
+        "wifi-off"
+    }
+}
+
+pub fn quick_battery_icon(battery: &BatteryState) -> Option<String> {
+    battery.icon()
+}
+
+pub fn quick_wheel_volume(vol: i32, up: bool) -> i32 {
+    let base = if vol < 0 { 50 } else { vol };
+    (base + if up { 5 } else { -5 }).clamp(0, 100)
+}
+
+pub fn quick_wheel_message(audio: &AudioState, up: bool) -> Value {
+    json!({
+        "op": "audio.setVol",
+        "value": quick_wheel_volume(audio.vol, up),
+    })
+}
+
+pub fn snap_value(value: f32, dpr: f32) -> f32 {
+    let d = if dpr > 0.0 { dpr } else { 1.0 };
+    (value * d).round() / d
+}
+
+pub fn control_card_rect(
+    output_width: f32,
+    dpr: f32,
+    card_width: f32,
+    card_height: f32,
+    offset: f32,
+) -> Rect {
+    let x = (output_width - snap_value(CARD_RIGHT_MARGIN, dpr) - card_width).max(0.0);
+    let rest_y = snap_value(CARD_TOP_MARGIN, dpr);
+    let y = TOP_CONTROLS_HEIGHT
+        + rest_y
+        - (card_height + rest_y + CARD_CLOSED_GAP) * offset;
+    Rect::new(x, y, card_width, card_height)
+}
+
+pub fn control_card_local(card: Rect, x: f32, y: f32) -> Option<(f32, f32)> {
+    if y < TOP_CONTROLS_HEIGHT {
+        return None;
+    }
+    if !card.contains(x, y) {
+        return None;
+    }
+    Some((x - card.x, y - card.y))
+}
+
+pub fn menu_backdrop_click(menu_open: bool, card: Rect, quick: Rect, x: f32, y: f32) -> bool {
+    if !menu_open {
+        return false;
+    }
+    if quick.contains(x, y) {
+        return false;
+    }
+    !card.contains(x, y)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -353,6 +475,109 @@ mod tests {
         guard.reset();
         assert_eq!(guard.pointer_press(false), WakeAction::Pass);
         assert_eq!(guard.pointer_release(false), WakeAction::Pass);
+    }
+
+    #[test]
+    fn top_controls_geometry_and_hits_include_battery() {
+        let layout = LockLayout::compute(1920.0, 1080.0, &shown_metrics())
+            .with_top_controls(20.0, true);
+        let quick_w = 18.0 + 8.0 + 18.0 + 8.0 + 18.0 + 14.0;
+        assert_eq!(layout.quick.w, quick_w);
+        assert_eq!(layout.quick.right(), 1920.0);
+        assert_eq!(layout.quick.h, 22.0);
+        assert_eq!(layout.quick.y, 4.0);
+        assert_eq!(layout.language.right() + 8.0, layout.quick.x);
+        assert_eq!(layout.language.h, 18.0);
+        assert_eq!(
+            layout.hit_at(layout.language.x + 1.0, layout.language.y + 1.0),
+            Some(LockHit::Language)
+        );
+        assert_eq!(
+            layout.hit_at(layout.quick.x + 1.0, layout.quick.y + 1.0),
+            Some(LockHit::Quick)
+        );
+        let no_battery = LockLayout::compute(1920.0, 1080.0, &shown_metrics())
+            .with_top_controls(20.0, false);
+        assert_eq!(no_battery.quick.w, 18.0 + 8.0 + 18.0 + 14.0);
+    }
+
+    #[test]
+    fn quick_icons_and_wheel_volume_follow_state() {
+        let mut state = DaemonState::default();
+        assert_eq!(quick_network_icon(&state), "wifi-off");
+        state.net_kind = "wifi".to_string();
+        state.net_sig = 80;
+        assert!(quick_network_icon(&state).starts_with("wifi"));
+        state.net_kind = "eth".to_string();
+        assert_eq!(quick_network_icon(&state), "network-wired");
+        let audio = AudioState { vol: 20, muted: false, ..Default::default() };
+        assert_eq!(quick_audio_icon(&audio), "audio-volume-low");
+        let muted = AudioState { vol: 80, muted: true, ..Default::default() };
+        assert_eq!(quick_audio_icon(&muted), "audio-volume-muted");
+        let battery = BatteryState { present: false, ..Default::default() };
+        assert_eq!(quick_battery_icon(&battery), None);
+        let charging = BatteryState {
+            present: true,
+            percent: 45,
+            status: "Charging".to_string(),
+        };
+        assert_eq!(quick_battery_icon(&charging), Some("bat-40-chg".to_string()));
+        assert_eq!(quick_wheel_volume(-1, true), 55);
+        assert_eq!(quick_wheel_volume(-1, false), 45);
+        assert_eq!(quick_wheel_volume(98, true), 100);
+        assert_eq!(quick_wheel_volume(2, false), 0);
+        assert_eq!(
+            quick_wheel_message(&audio, true),
+            json!({"op": "audio.setVol", "value": 25})
+        );
+        assert_eq!(
+            quick_wheel_message(&AudioState::default(), false),
+            json!({"op": "audio.setVol", "value": 45})
+        );
+    }
+
+    #[test]
+    fn language_label_maps_known_layout_names() {
+        let mut state = DaemonState::default();
+        assert_eq!(state.language_label(), "?");
+        state.layout_names = vec!["Slovak (QWERTY)".to_string()];
+        state.layout_current = 0;
+        assert_eq!(state.language_label(), "sk");
+        state.layout_names = vec!["English (US)".to_string()];
+        assert_eq!(state.language_label(), "us");
+        state.layout_names = vec!["German (nodeadkeys)".to_string()];
+        assert_eq!(state.language_label(), "german");
+        state.layout_names = vec!["".to_string()];
+        assert_eq!(state.language_label(), "?");
+    }
+
+    #[test]
+    fn menu_backdrop_click_ignores_quick_button_and_card() {
+        let card = Rect::new(1000.0, 36.0, 356.0, 300.0);
+        let quick = Rect::new(1800.0, 4.0, 106.0, 22.0);
+        assert!(!menu_backdrop_click(false, card, quick, 10.0, 10.0));
+        assert!(!menu_backdrop_click(true, card, quick, 1810.0, 10.0));
+        assert!(!menu_backdrop_click(true, card, quick, 1100.0, 100.0));
+        assert!(menu_backdrop_click(true, card, quick, 1100.0, 10.0));
+        assert!(menu_backdrop_click(true, card, quick, 500.0, 100.0));
+        assert!(menu_backdrop_click(true, card, quick, 1100.0, 20.0));
+    }
+
+    #[test]
+    fn control_card_rect_and_point_translation_match_lock_layout() {
+        let rest = control_card_rect(1920.0, 1.0, 356.0, 300.0, 0.0);
+        assert_eq!(rest, Rect::new(1920.0 - 8.0 - 356.0, 36.0, 356.0, 300.0));
+        let hidden = control_card_rect(1920.0, 1.0, 356.0, 300.0, 1.0);
+        assert!(hidden.bottom() < TOP_CONTROLS_HEIGHT);
+        assert_eq!(
+            control_card_local(rest, rest.x + 10.0, rest.y + 12.0),
+            Some((10.0, 12.0))
+        );
+        assert_eq!(control_card_local(rest, rest.x + 10.0, 20.0), None);
+        assert_eq!(control_card_local(rest, rest.x - 1.0, 100.0), None);
+        let narrow = control_card_rect(300.0, 1.0, 356.0, 200.0, 0.0);
+        assert_eq!(narrow.x, 0.0);
+        assert_eq!(narrow.y, 36.0);
     }
 
     #[test]

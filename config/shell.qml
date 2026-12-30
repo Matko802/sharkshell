@@ -13,8 +13,6 @@ import qs.utils
 ShellRoot {
   id: root
   property bool barEnabled: true
-  property bool lockBlurEnabled: true
-  property bool lockLoaded: false
   readonly property var activeTop: ToplevelManager.activeToplevel
   readonly property bool fsActive: root.activeTop != null && root.activeTop.fullscreen
   readonly property bool barShown: barEnabled && (!root.fsActive
@@ -65,11 +63,6 @@ ShellRoot {
           root.barEnabled = true
         else if (action === "hide")
           root.barEnabled = false
-      } else if (target === "lock") {
-        if (action === "toggleBlur")
-          root.lockBlurEnabled = !root.lockBlurEnabled
-        else if (action === "setBlur")
-          root.lockBlurEnabled = !!args[0]
       } else if (target === "launcher") {
         if (action === "toggle")
           launcher.toggle()
@@ -294,43 +287,9 @@ ShellRoot {
       }
     }
   }
-  function syncLockLoaded() {
-    if (Daemon.locked) {
-      lockUnloadTimer.stop()
-      root.lockLoaded = true
-    } else if (root.lockLoaded) {
-      lockUnloadTimer.restart()
-    }
-  }
-
-  Timer {
-    id: lockUnloadTimer
-    interval: 1500
-    onTriggered: {
-      if (!Daemon.locked)
-        root.lockLoaded = false
-    }
-  }
-
-  Connections {
-    target: Daemon
-    function onLockedChanged() { root.syncLockLoaded() }
-  }
-
   Component.onCompleted: {
-    root.syncLockLoaded()
     root.sendBarUi()
     Daemon.notifSetDnd(Daemon.locked)
-  }
-
-  Loader {
-    id: lockLoader
-    active: root.lockLoaded
-    sourceComponent: Component {
-      Lock {
-        blurEnabled: root.lockBlurEnabled
-      }
-    }
   }
 
   component PowerMenu: Scope {

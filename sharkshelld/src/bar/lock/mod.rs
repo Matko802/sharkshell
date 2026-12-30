@@ -1,10 +1,12 @@
 pub(crate) mod auth;
 pub(crate) mod background;
 mod input;
+mod power;
 mod render;
 mod session;
 
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -21,11 +23,17 @@ use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::{self
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
 use smithay_client_toolkit::seat::keyboard::{KeyEvent, Keysym};
-use smithay_client_toolkit::seat::pointer::{CursorIcon, PointerEvent, PointerEventKind};
+use smithay_client_toolkit::seat::pointer::{AxisScroll, CursorIcon, PointerEvent, PointerEventKind};
 use smithay_client_toolkit::shm::slot::SlotPool;
 
+use super::control_center::{
+    apply_slider_drag_delta, drag_passed_threshold, hit_has_ripple, hit_key, map_action,
+    scan_message, slider_target, wheel_slider_target, ActionOutcome, CardAction, ControlCenter,
+    ControlHit, ControlLayout, ControlSlider, PasswordKey, SliderQueue,
+};
 use super::model::DaemonState;
-use super::settings_menu::{decode_pixmap_file_cover, send_daemon};
+use super::settings_menu::{decode_pixmap_file_cover, send_daemon, spawn_ipc};
+use super::volume_osd::{outcome_messages, VolumeHit, VolumeOsd, VolumeOutcome};
 use super::{App, ScaleState, SurfaceBuffers};
 use crate::wallpaper_media::LoadedMedia;
 use auth::{AuthResult, AuthState};
@@ -50,6 +58,9 @@ pub(crate) struct LockSurface {
     pending: bool,
     applied_scale: Option<(u32, u32, i32, bool)>,
     blur_cache: Option<background::BlurCache>,
+    control_cache: Option<Pixmap>,
+    control_layout: Option<ControlLayout>,
+    volume_cache: Option<Pixmap>,
 }
 
 pub(crate) struct LockRuntime {
@@ -59,7 +70,7 @@ pub(crate) struct LockRuntime {
     surfaces: Vec<LockSurface>,
     retry_deadline: Option<Instant>,
     backoff: Duration,
-    ui: UiSession,
+    pub(crate) ui: UiSession,
     auth: AuthState,
     username: String,
     avatar: Option<Rc<Pixmap>>,
@@ -67,10 +78,19 @@ pub(crate) struct LockRuntime {
     wake_guard: WakeGuard,
     daemon_wake_guard: bool,
     focused_output: Option<u32>,
-    menu_open: bool,
     last_clock: String,
     cursor_hidden: bool,
     background: background::LockBackground,
+    pub(crate) control: ControlCenter,
+    control_sliders: SliderQueue,
+    control_scan_active: bool,
+    control_scan_last: Instant,
+    hover: Option<LockHit>,
+    top_pressed: Option<LockHit>,
+    power: power::PowerMenu,
+    power_pressed: Option<usize>,
+    pub(crate) volume_osd: VolumeOsd,
+    volume_pressed: bool,
 }
 
 impl LockRuntime {
@@ -90,10 +110,19 @@ impl LockRuntime {
             wake_guard: WakeGuard::default(),
             daemon_wake_guard: false,
             focused_output: None,
-            menu_open: false,
             last_clock: String::new(),
             cursor_hidden: false,
             background: background::LockBackground::default(),
+            control: ControlCenter::default(),
+            control_sliders: SliderQueue::new(super::control_sequence_seed()),
+            control_scan_active: false,
+            control_scan_last: Instant::now(),
+            hover: None,
+            top_pressed: None,
+            power: power::PowerMenu::default(),
+            power_pressed: None,
+            volume_osd: VolumeOsd::new(Instant::now()),
+            volume_pressed: false,
         }
     }
 }
@@ -169,7 +198,7 @@ impl App {
         self.lock.ui.reset_for_lock(now);
         self.lock.auth.cancel();
         self.lock.wake_guard.reset();
-        self.lock.menu_open = false;
+        self.lock_reset_control();
         self.lock.focused_output = None;
         self.lock.daemon_wake_guard = self.state.idle_wake_guard;
         self.lock
@@ -186,7 +215,7 @@ impl App {
         self.lock.ui.reset_for_unlock();
         self.lock.auth.cancel();
         self.lock.wake_guard.reset();
-        self.lock.menu_open = false;
+        self.lock_reset_control();
         self.lock.focused_output = None;
         self.lock.daemon_wake_guard = false;
         self.lock.cursor_hidden = false;
@@ -442,6 +471,9 @@ impl App {
             pending: false,
             applied_scale: None,
             blur_cache: None,
+            control_cache: None,
+            control_layout: None,
+            volume_cache: None,
         });
         let _ = self.lock_sync_background(Instant::now());
     }
@@ -553,26 +585,42 @@ impl App {
                 }
             }
         };
-        let (scratch, mut blur_cache) = self
+        let (scratch, mut blur_cache, mut control_cache, mut control_layout, mut volume_cache) = self
             .lock
             .surfaces
             .get_mut(index)
-            .map(|surface| (surface.scratch.take(), surface.blur_cache.take()))
-            .unwrap_or((None, None));
+            .map(|surface| {
+                (
+                    surface.scratch.take(),
+                    surface.blur_cache.take(),
+                    surface.control_cache.take(),
+                    surface.control_layout.take(),
+                    surface.volume_cache.take(),
+                )
+            })
+            .unwrap_or((None, None, None, None, None));
         let scene = render::LockScene {
             width: logical_w as f32,
             height: logical_h as f32,
             scale,
             now,
             state: &self.state,
+            battery: &self.battery,
             ui: &self.lock.ui,
             clock_text: &self.clock_text,
             username: &self.lock.username,
             avatar: self.lock.avatar.as_deref(),
+            hover: self.lock.hover,
             fonts: &self.fonts,
             icons: &mut self.icons,
             background: &self.lock.background,
             blur_cache: &mut blur_cache,
+            control: &mut self.lock.control,
+            control_cache: &mut control_cache,
+            control_layout: &mut control_layout,
+            power: &mut self.lock.power,
+            volume_osd: &mut self.lock.volume_osd,
+            volume_cache: &mut volume_cache,
         };
         let pixmap = render::draw_lock_scene(scene, scratch, px_w, px_h);
         let wrote = {
@@ -595,6 +643,9 @@ impl App {
         if let Some(surface) = self.lock.surfaces.get_mut(index) {
             surface.scratch = Some(pixmap);
             surface.blur_cache = blur_cache;
+            surface.control_cache = control_cache;
+            surface.control_layout = control_layout;
+            surface.volume_cache = volume_cache;
         }
         if !wrote {
             if let Some(surface) = self.lock.surfaces.get_mut(index) {
@@ -666,6 +717,743 @@ impl App {
         }
     }
 
+    fn lock_reset_control(&mut self) {
+        self.lock.ui.close_menu_immediate();
+        self.lock.control.set_active(false);
+        self.lock.control.cancel_tile_drag();
+        self.lock.control.password_cancel();
+        self.lock.control.pressed = None;
+        self.lock.control.press_pos = None;
+        self.lock.control.hover = None;
+        self.lock.control.clear_ripples();
+        self.lock.control_sliders.flush_all();
+        self.lock.control_scan_active = false;
+        self.lock.hover = None;
+        self.lock.top_pressed = None;
+        self.lock.power.sync(false, false, Instant::now());
+        self.lock.power_pressed = None;
+        self.lock.volume_osd.reset_hidden(Instant::now());
+        self.lock.volume_pressed = false;
+    }
+
+    pub(crate) fn apply_lock_volume_outcome(&mut self, outcome: VolumeOutcome, _now: Instant) {
+        if outcome.slider_delta != 0 {
+            self.state.control_slider_drags = apply_slider_drag_delta(
+                self.state.control_slider_drags,
+                outcome.slider_delta,
+            );
+        }
+        for message in outcome_messages(&outcome) {
+            send_daemon(message);
+        }
+        if outcome.play_sound {
+            super::spawn_volume_sound();
+        }
+        if outcome.redraw || outcome.destroy_surfaces {
+            self.lock_redraw_all();
+        }
+    }
+
+    fn lock_volume_local(
+        &self,
+        index: usize,
+        x: f32,
+        y: f32,
+        now: Instant,
+    ) -> Option<(f32, f32)> {
+        let (width, height, _) = self.lock_surface_geometry(index)?;
+        if !self.lock.ui.content_shown() || !self.lock.volume_osd.visible(now) {
+            return None;
+        }
+        let vol_h = super::volume_osd::CARD_HEIGHT + 64.0;
+        let origin_x = (width - super::volume_osd::CARD_WIDTH) / 2.0;
+        let origin_y = height - vol_h;
+        let (_, card_y, card_w, card_h) =
+            self.lock.volume_osd.card_rect(super::volume_osd::CARD_WIDTH, vol_h, now);
+        let lx = x - origin_x;
+        let ly = y - origin_y - card_y;
+        if lx < 0.0 || lx >= card_w || ly < 0.0 || ly >= card_h {
+            return None;
+        }
+        Some((lx, ly))
+    }
+
+    fn lock_power_activate(&mut self, kind: power::PowerKind, now: Instant) {
+        send_daemon(json!({"op": "ui.power.forceClose"}));
+        let command = power::command(kind);
+        super::spawn_reap(command);
+        let _ = self.lock.ui.wake(now);
+        self.lock_redraw_all();
+    }
+
+    fn lock_power_key(&mut self, event: &KeyEvent, now: Instant) -> bool {
+        if !self.state.ui.power_open || !self.lock.ui.content_shown() {
+            return false;
+        }
+        let _ = self.lock.ui.wake(now);
+        if event.keysym == Keysym::Escape {
+            send_daemon(json!({"op": "ui.power.requestClose"}));
+            self.lock_redraw_all();
+            return true;
+        }
+        let step = if event.keysym == Keysym::Left
+            || event.keysym == Keysym::Up
+            || (event.keysym == Keysym::ISO_Left_Tab)
+        {
+            -1
+        } else if event.keysym == Keysym::Right
+            || event.keysym == Keysym::Down
+            || event.keysym == Keysym::Tab
+        {
+            1
+        } else if event.keysym == Keysym::Return || event.keysym == Keysym::KP_Enter {
+            if let Some(kind) = self.lock.power.activate_selected() {
+                self.lock_power_activate(kind, now);
+            }
+            return true;
+        } else {
+            return true;
+        };
+        let step = if event.keysym == Keysym::Tab && self.modifiers.shift {
+            -step
+        } else {
+            step
+        };
+        self.lock.power.move_selection(step);
+        self.lock_redraw_all();
+        true
+    }
+
+    fn lock_request_control_scan(&mut self, now: Instant) {
+        self.lock.control_scan_last = now;
+        if let Some(message) = scan_message(&self.state) {
+            send_daemon(message);
+            self.lock.control_scan_active = true;
+        } else {
+            self.lock.control_scan_active = false;
+        }
+    }
+
+    fn lock_deactivate_control(&mut self, now: Instant) {
+        if self.lock.control.slider_dragging.is_some() {
+            self.finish_lock_slider_drag(now, true);
+        }
+        for message in self.lock.control_sliders.flush_all() {
+            send_daemon(message);
+        }
+        self.lock.control.set_active(false);
+        self.lock.control.cancel_tile_drag();
+        self.lock.control.password_cancel();
+        self.lock.control.pressed = None;
+        self.lock.control.press_pos = None;
+        self.lock.control.hover = None;
+        self.lock.control.clear_ripples();
+        self.lock.control_scan_active = false;
+        self.lock.top_pressed = None;
+    }
+
+    fn lock_open_menu(&mut self, now: Instant) {
+        if self.state.ui.power_open {
+            send_daemon(json!({"op": "ui.power.requestClose"}));
+        }
+        let changed = self.lock.ui.wake(now);
+        let _ = changed;
+        self.lock.ui.set_menu_open(true, now);
+        self.lock.control.sync_from_daemon(&self.state);
+        if self.state.settings_ready {
+            self.lock.control.load_tiles(&self.state.settings_data);
+        }
+        self.lock.control.set_active(true);
+        self.lock.control.net_expanded = true;
+        self.lock_request_control_scan(now);
+        self.lock_redraw_all();
+    }
+
+    fn lock_close_menu(&mut self, now: Instant, animate: bool) {
+        if !self.lock.ui.menu_open() {
+            return;
+        }
+        if animate {
+            self.lock.ui.set_menu_open(false, now);
+        } else {
+            self.lock.ui.close_menu_immediate();
+        }
+        self.lock_deactivate_control(now);
+        self.lock_redraw_all();
+    }
+
+    fn finish_lock_slider_drag(&mut self, now: Instant, cancel: bool) -> bool {
+        let Some(id) = self.lock.control.slider_dragging else {
+            return false;
+        };
+        let value = self.lock.control.slider_drag_value.clamp(0.0, 1.0);
+        self.lock.control_sliders.queue(id, value, now);
+        if cancel {
+            self.lock.control.cancel_slider_drag(now);
+        } else {
+            let target = slider_target(&self.state, id);
+            self.lock.control.end_slider_drag(id, target, now);
+        }
+        self.lock_control_slider_delta(-1);
+        true
+    }
+
+    fn lock_control_slider_delta(&mut self, delta: i64) {
+        if delta == 0 {
+            return;
+        }
+        self.state.control_slider_drags =
+            apply_slider_drag_delta(self.state.control_slider_drags, delta);
+        let outcome = map_action(CardAction::SliderDrag { delta }, &self.state, None);
+        for message in outcome.messages {
+            send_daemon(message);
+        }
+        if outcome.spawn_power {
+            spawn_ipc("power", "toggle");
+        }
+    }
+
+    fn lock_flush_control_sliders(&mut self, now: Instant) -> Option<Duration> {
+        for message in self.lock.control_sliders.flush_due(now) {
+            send_daemon(message);
+        }
+        self.lock.control_sliders.next_due().map(|deadline| {
+            deadline
+                .saturating_duration_since(now)
+                .max(Duration::from_millis(1))
+        })
+    }
+
+    fn lock_apply_control_outcome(
+        &mut self,
+        outcome: ActionOutcome,
+        was_net_expanded: bool,
+        now: Instant,
+    ) {
+        for message in outcome.messages {
+            send_daemon(message);
+        }
+        if outcome.spawn_power {
+            spawn_ipc("power", "toggle");
+        }
+        if !was_net_expanded && self.lock.control.net_expanded {
+            self.lock_request_control_scan(now);
+        }
+        if outcome.spawn_power && self.lock.ui.menu_open() {
+            self.lock.ui.set_menu_open(false, now);
+            self.lock_deactivate_control(now);
+        }
+        let _ = self.lock.ui.wake(now);
+        self.lock_redraw_all();
+    }
+
+    fn lock_surface_geometry(&self, index: usize) -> Option<(f32, f32, f32)> {
+        let surface = self.lock.surfaces.get(index)?;
+        if !surface.configured || surface.width == 0 || surface.height == 0 {
+            return None;
+        }
+        let scale = surface.scale.render_scale();
+        Some((surface.width as f32, surface.height as f32, scale))
+    }
+
+    fn lock_control_card_state(
+        &self,
+        index: usize,
+        now: Instant,
+    ) -> Option<(ControlLayout, input::Rect)> {
+        let (width, height, scale) = self.lock_surface_geometry(index)?;
+        let stored = self
+            .lock
+            .surfaces
+            .get(index)
+            .and_then(|surface| surface.control_layout.clone());
+        let layout = stored.unwrap_or_else(|| {
+            self.lock.control.layout_with_max_height(
+                &self.state,
+                height,
+                scale,
+                Some(input::LOCK_CARD_MAX_HEIGHT),
+            )
+        });
+        let offset = self.lock.ui.menu_offset(now);
+        let card = input::control_card_rect(
+            width,
+            scale,
+            layout.card_width,
+            layout.card_height,
+            offset,
+        );
+        let _ = height;
+        Some((layout, card))
+    }
+
+    fn lock_pointer_motion_ui(
+        &mut self,
+        conn: &Connection,
+        index: usize,
+        x: f32,
+        y: f32,
+        now: Instant,
+        force: bool,
+    ) {
+        let mut redraw = false;
+        let hit = if self.lock.ui.content_shown() {
+            self.lock_layout_for_surface(index, now)
+                .and_then(|layout| layout.hit_at(x, y))
+        } else {
+            None
+        };
+        if self.lock.hover != hit {
+            self.lock.hover = hit;
+            redraw = true;
+        }
+        let mut pointer = matches!(hit, Some(LockHit::Language) | Some(LockHit::Quick));
+        if self.lock.volume_osd.is_dragging() {
+            if let Some((lx, _)) = self.lock_volume_local(index, x, y, now) {
+                let outcome = self.lock.volume_osd.pointer_motion(lx, &self.state.audio, now);
+                if outcome.redraw {
+                    redraw = true;
+                }
+                for message in outcome_messages(&outcome) {
+                    send_daemon(message);
+                }
+                pointer = true;
+            }
+        } else if let Some((lx, ly)) = self.lock_volume_local(index, x, y, now) {
+            if self.lock.volume_osd.hit_at(lx, ly).is_some() {
+                pointer = true;
+            }
+        }
+        if self.state.ui.power_open && self.lock.power.visible() {
+            let (width, _, _) = self.lock_surface_geometry(index).unwrap_or((0.0, 0.0, 1.0));
+            let count = self.lock.power.entries().len();
+            let card = power::card_rect(width, count, self.lock.power.y(now));
+            let tile = power::hit(card, count, x, y);
+            if self.lock.power.hover != tile {
+                self.lock.power.select_hover(tile);
+                redraw = true;
+            }
+            if tile.is_some() {
+                pointer = true;
+            }
+        }
+        if self.lock.ui.menu_open() {
+            if let Some((layout, card)) = self.lock_control_card_state(index, now) {
+                let cx = x - card.x;
+                let cy = y - card.y;
+                let inside = input::control_card_local(card, x, y).is_some();
+                if self.lock.control.slider_dragging.is_some() {
+                    if let Some(id) = self.lock.control.slider_dragging {
+                        if let Some(value) = layout.slider_fraction(id, cx) {
+                            let before = self.lock.control.slider_drag_value;
+                            self.lock.control.update_slider_drag(value);
+                            if (self.lock.control.slider_drag_value - before).abs() > 0.0001 {
+                                self.lock.control_sliders.queue(
+                                    id,
+                                    self.lock.control.slider_drag_value,
+                                    now,
+                                );
+                                redraw = true;
+                            }
+                        }
+                    }
+                    pointer = true;
+                } else if self.lock.control.drag_tile.is_some() {
+                    let before = (
+                        self.lock.control.drag_pointer,
+                        self.lock.control.drag_target_slot,
+                    );
+                    self.lock.control.update_tile_drag(
+                        cx,
+                        cy,
+                        layout.tile_slot_size,
+                        layout.tile_step - layout.tile_slot_size,
+                    );
+                    if before
+                        != (
+                            self.lock.control.drag_pointer,
+                            self.lock.control.drag_target_slot,
+                        )
+                    {
+                        redraw = true;
+                    }
+                    pointer = true;
+                } else {
+                    let mut dragging = false;
+                    if self.lock.control.editing {
+                        let tile_drag = match self.lock.control.pressed.as_ref() {
+                            Some(ControlHit::TileDrag(id)) => Some(*id),
+                            _ => None,
+                        };
+                        if let (Some(id), Some((press_x, press_y))) =
+                            (tile_drag, self.lock.control.press_pos)
+                        {
+                            if drag_passed_threshold(cx - press_x, cy - press_y) {
+                                self.lock.control.begin_tile_drag(id, press_x, press_y);
+                                self.lock.control.update_tile_drag(
+                                    cx,
+                                    cy,
+                                    layout.tile_slot_size,
+                                    layout.tile_step - layout.tile_slot_size,
+                                );
+                                self.lock.control.hover = None;
+                                redraw = true;
+                                pointer = true;
+                                dragging = true;
+                            }
+                        }
+                    }
+                    if !dragging {
+                        let control_hit = if inside {
+                            layout.hit_at(cx, cy)
+                        } else {
+                            None
+                        };
+                        if self.lock.control.hover != control_hit {
+                            self.lock.control.hover = control_hit.clone();
+                            redraw = true;
+                        }
+                        if control_hit.is_some() {
+                            pointer = true;
+                        }
+                    }
+                }
+            } else if self.lock.control.hover.is_some() {
+                self.lock.control.hover = None;
+                redraw = true;
+            }
+        }
+        let _ = pointer;
+        self.lock_update_cursor(conn, force);
+        if redraw {
+            self.lock_redraw_all();
+        }
+    }
+
+    fn lock_pointer_press(
+        &mut self,
+        index: usize,
+        x: f32,
+        y: f32,
+        now: Instant,
+    ) {
+        let menu_open = self.lock.ui.menu_open();
+        let lock_hit = if self.lock.ui.content_shown() {
+            self.lock_layout_for_surface(index, now)
+                .and_then(|layout| layout.hit_at(x, y))
+        } else {
+            None
+        };
+        self.lock.top_pressed = None;
+        if let Some((lx, ly)) = self.lock_volume_local(index, x, y, now) {
+            if self.lock.volume_osd.hit_at(lx, ly).is_some() {
+                let outcome = self.lock.volume_osd.pointer_press(lx, ly, &self.state.audio, now);
+                self.lock.volume_pressed = true;
+                self.apply_lock_volume_outcome(outcome, now);
+                return;
+            }
+        }
+        if self.state.ui.power_open && self.lock.power.visible() {
+            let (width, _, _) = self.lock_surface_geometry(index).unwrap_or((0.0, 0.0, 1.0));
+            let count = self.lock.power.entries().len();
+            let card = power::card_rect(width, count, self.lock.power.y(now));
+            if power::outside_click(card, x, y) {
+                send_daemon(json!({"op": "ui.power.requestClose"}));
+            } else if let Some(tile) = power::hit(card, count, x, y) {
+                self.lock.power.select_hover(Some(tile));
+                self.lock.power.selected = tile;
+                self.lock.power_pressed = Some(tile);
+                self.lock_redraw_all();
+            }
+            return;
+        }
+        if menu_open {
+            let quick = self
+                .lock_layout_for_surface(index, now)
+                .map(|layout| layout.quick)
+                .unwrap_or_default();
+            if let Some((layout, card)) = self.lock_control_card_state(index, now) {
+                if input::menu_backdrop_click(true, card, quick, x, y) {
+                    self.lock_close_menu(now, true);
+                } else if let Some((cx, cy)) = input::control_card_local(card, x, y) {
+                    if let Some((hit, rect)) = layout.hit_rect_at(cx, cy) {
+                        if let ControlHit::Slider(id) = hit {
+                            if let Some(value) = layout.slider_fraction(id, cx) {
+                                self.lock.control.hover = Some(ControlHit::Slider(id));
+                                self.lock.control.pressed = Some(ControlHit::Slider(id));
+                                self.lock.control.press_pos = Some((cx, cy));
+                                self.lock.control.begin_slider_drag(id, value, now);
+                                self.lock.control_sliders.queue(
+                                    id,
+                                    self.lock.control.slider_drag_value,
+                                    now,
+                                );
+                                self.lock_control_slider_delta(1);
+                                self.lock_redraw_all();
+                            }
+                            return;
+                        }
+                        self.lock.control.pressed = Some(hit.clone());
+                        self.lock.control.press_pos = Some((cx, cy));
+                        if hit_has_ripple(&hit) {
+                            self.lock.control.start_ripple(
+                                &hit_key(&hit),
+                                cx - rect.x,
+                                cy - rect.y,
+                                now,
+                            );
+                        }
+                        self.lock_redraw_all();
+                    }
+                    return;
+                }
+            }
+        }
+        if matches!(lock_hit, Some(LockHit::Language) | Some(LockHit::Quick)) {
+            self.lock.top_pressed = lock_hit;
+        }
+    }
+
+    fn lock_pointer_release(
+        &mut self,
+        index: usize,
+        x: f32,
+        y: f32,
+        now: Instant,
+        screen: Option<&str>,
+    ) {
+        if self.lock.volume_pressed || self.lock.volume_osd.is_dragging() {
+            self.lock.volume_pressed = false;
+            let (lx, ly) = self
+                .lock_volume_local(index, x, y, now)
+                .unwrap_or((-1.0, -1.0));
+            let outcome = self.lock.volume_osd.pointer_release(lx, ly, &self.state.audio, now);
+            self.apply_lock_volume_outcome(outcome, now);
+            return;
+        }
+        if let Some(tile) = self.lock.power_pressed.take() {
+            let (width, _, _) = self.lock_surface_geometry(index).unwrap_or((0.0, 0.0, 1.0));
+            let count = self.lock.power.entries().len();
+            let card = power::card_rect(width, count, self.lock.power.y(now));
+            if power::hit(card, count, x, y) == Some(tile) {
+                let entries = self.lock.power.entries();
+                if let Some(entry) = entries.get(tile) {
+                    let kind = entry.kind;
+                    self.lock_power_activate(kind, now);
+                }
+            }
+            return;
+        }
+        if self.state.ui.power_open && self.lock.power.visible() {
+            return;
+        }
+        if self.lock.control.slider_dragging.is_some() {
+            if let Some((layout, card)) = self.lock_control_card_state(index, now) {
+                if let Some(id) = self.lock.control.slider_dragging {
+                    if let Some((cx, _)) = input::control_card_local(card, x, y) {
+                        if let Some(value) = layout.slider_fraction(id, cx) {
+                            self.lock.control.update_slider_drag(value);
+                        }
+                    }
+                }
+            }
+            self.finish_lock_slider_drag(now, false);
+            self.lock.control.pressed = None;
+            self.lock.control.press_pos = None;
+            self.lock_redraw_all();
+        } else if self.lock.ui.menu_open() {
+            let pressed = self.lock.control.pressed.take();
+            self.lock.control.press_pos = None;
+            if self.lock.control.drag_tile.is_some() {
+                let changed = self.lock.control.end_tile_drag();
+                let message = self.lock.control.persist_tiles_message();
+                if changed {
+                    send_daemon(message);
+                }
+                self.lock_redraw_all();
+            } else if let Some(hit) = pressed {
+                let mut activated = false;
+                if let Some((layout, card)) = self.lock_control_card_state(index, now) {
+                    if let Some((cx, cy)) = input::control_card_local(card, x, y) {
+                        if layout.hit_at(cx, cy) == Some(hit.clone()) {
+                            let was_net = self.lock.control.net_expanded;
+                            let outcome =
+                                self.lock.control.activate_hit(&hit, &self.state, screen);
+                            self.lock_apply_control_outcome(outcome, was_net, now);
+                            activated = true;
+                        }
+                    }
+                }
+                if !activated {
+                    self.lock_redraw_all();
+                }
+            }
+        }
+        let top = self.lock.top_pressed.take();
+        if let Some(top) = top {
+            let released_hit = if self.lock.ui.content_shown() {
+                self.lock_layout_for_surface(index, now)
+                    .and_then(|layout| layout.hit_at(x, y))
+            } else {
+                None
+            };
+            if released_hit == Some(top) {
+                match top {
+                    LockHit::Language => {
+                        if self.state.niri_available {
+                            let mut command = Command::new("niri");
+                            command
+                                .args(["msg", "action", "switch-layout", "next"])
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null());
+                            super::spawn_reap(command);
+                        }
+                        let _ = self.lock.ui.wake(now);
+                    }
+                    LockHit::Quick => {
+                        if self.lock.ui.menu_open() {
+                            self.lock_close_menu(now, true);
+                        } else {
+                            self.lock_open_menu(now);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn lock_control_key(&mut self, event: &KeyEvent, now: Instant, repeat: bool) -> bool {
+        if !self.lock.ui.menu_open() || self.lock.control.password_for.is_empty() {
+            return false;
+        }
+        let mut redraw = false;
+        let key = if repeat {
+            if event.keysym == Keysym::BackSpace {
+                Some(PasswordKey::Backspace)
+            } else {
+                None
+            }
+        } else if event.keysym == Keysym::Escape {
+            Some(PasswordKey::Escape)
+        } else if event.keysym == Keysym::BackSpace {
+            Some(PasswordKey::Backspace)
+        } else if event.keysym == Keysym::Return || event.keysym == Keysym::KP_Enter {
+            Some(PasswordKey::Enter)
+        } else {
+            None
+        };
+        if let Some(key) = key {
+            if let Some(message) = self.lock.control.password_key(&self.state, key) {
+                send_daemon(message);
+            }
+            let _ = self.lock.ui.wake(now);
+            self.lock_redraw_all();
+            return true;
+        }
+        if event.keysym == Keysym::Escape {
+            return true;
+        }
+        if !self.modifiers.ctrl && !self.modifiers.alt && !self.modifiers.logo {
+            if let Some(text) = event.utf8.as_deref() {
+                for ch in text.chars() {
+                    if !ch.is_control() {
+                        self.lock.control.password_push(ch);
+                        redraw = true;
+                    }
+                }
+            }
+        }
+        let _ = self.lock.ui.wake(now);
+        if redraw {
+            self.lock_redraw_all();
+        }
+        true
+    }
+
+    fn lock_pointer_axis(
+        &mut self,
+        index: usize,
+        x: f32,
+        y: f32,
+        vertical: &AxisScroll,
+        now: Instant,
+    ) {
+        let (notches, up) = if vertical.value120 != 0 {
+            (vertical.value120 as f32 / 120.0, vertical.value120 < 0)
+        } else if vertical.discrete != 0 {
+            (vertical.discrete as f32, vertical.discrete < 0)
+        } else if vertical.absolute != 0.0 {
+            (vertical.absolute as f32 / 10.0, vertical.absolute < 0.0)
+        } else {
+            return;
+        };
+        if notches == 0.0 {
+            return;
+        }
+        if let Some((lx, ly)) = self.lock_volume_local(index, x, y, now) {
+            if self.lock.volume_osd.hit_at(lx, ly) == Some(VolumeHit::Slider) {
+                let outcome = self.lock.volume_osd.wheel(up, &self.state.audio, now);
+                self.apply_lock_volume_outcome(outcome, now);
+                return;
+            }
+        }
+        let content_shown = self.lock.ui.content_shown();
+        let quick_hit = content_shown
+            && self
+                .lock_layout_for_surface(index, now)
+                .map_or(false, |layout| layout.quick.contains(x, y));
+        if quick_hit {
+            let message = input::quick_wheel_message(&self.state.audio, up);
+            send_daemon(message);
+            return;
+        }
+        if !self.lock.ui.menu_open() {
+            return;
+        }
+        let Some((layout, card)) = self.lock_control_card_state(index, now) else {
+            return;
+        };
+        let Some((cx, cy)) = input::control_card_local(card, x, y) else {
+            return;
+        };
+        if let Some(ControlHit::Slider(id)) = layout.hit_at(cx, cy) {
+            let wavy = matches!(id, ControlSlider::Volume | ControlSlider::Mic);
+            let target = slider_target(&self.state, id);
+            let (shown, _) = self.lock.control.slider_values(id, target, now, wavy);
+            let next = wheel_slider_target(shown, -notches);
+            self.lock.control.wheel_slider(id, next, now);
+            self.lock.control_sliders.queue(id, next, now);
+            self.lock.control.hover = Some(ControlHit::Slider(id));
+            self.lock_redraw_all();
+            return;
+        }
+        let mut scrolled = false;
+        let in_net = layout
+            .net_list_rect
+            .map_or(false, |rect| rect.contains(cx, cy));
+        if in_net && layout.net_max_scroll > 0.0 {
+            let next = (self.lock.control.net_scroll + notches * 28.0)
+                .clamp(0.0, layout.net_max_scroll);
+            if (next - self.lock.control.net_scroll).abs() > 0.001 {
+                self.lock.control.net_scroll = next;
+                scrolled = true;
+            }
+        } else if layout.max_scroll > 0.0 {
+            let next = (self.lock.control.scroll + notches * 42.0)
+                .clamp(0.0, layout.max_scroll);
+            if (next - self.lock.control.scroll).abs() > 0.001 {
+                self.lock.control.scroll = next;
+                scrolled = true;
+            }
+        }
+        if scrolled {
+            let hit = layout.hit_at(cx, cy);
+            self.lock.control.hover = hit;
+            self.lock_redraw_all();
+        }
+    }
+
     pub(super) fn lock_tick(&mut self, qh: &QueueHandle<App>, now: Instant) -> Option<Duration> {
         if let Some(deadline) = self.lock.retry_deadline {
             if now >= deadline {
@@ -696,11 +1484,58 @@ impl App {
             }
             if self.lock.ui.tick(now) {
                 redraw = true;
-                self.lock.menu_open = false;
+            }
+            if !self.lock.ui.content_shown() && self.lock.volume_osd.visible(now) {
+                let outcome = self.lock.volume_osd.dismiss(now);
+                if outcome.redraw {
+                    redraw = true;
+                }
+            }
+            let was_power_visible = self.lock.power.visible();
+            if self.state.ui.power_open && !was_power_visible {
+                if self.lock.ui.menu_open() {
+                    self.lock.ui.close_menu_immediate();
+                    self.lock_deactivate_control(now);
+                }
+                let changed = self.lock.ui.wake(now);
+                if changed {
+                    redraw = true;
+                }
+            }
+            let power_pending =
+                self.state.ui.power_close_pending && self.lock.ui.content_shown();
+            self.lock
+                .power
+                .sync(self.state.ui.power_open && self.lock.ui.content_shown(), power_pending, now);
+            if self.lock.power.animating(now) {
+                redraw = true;
+            }
+            let volume_outcome = self.lock.volume_osd.tick(now);
+            if volume_outcome.slider_delta != 0 || volume_outcome.set_volume.is_some() || volume_outcome.toggle_mute {
+                self.apply_lock_volume_outcome(volume_outcome, now);
+            } else if volume_outcome.redraw {
+                redraw = true;
             }
             self.lock_flush_force_close_power();
             if self.lock.ui.animating(now) {
                 redraw = true;
+            }
+            if self.lock.ui.menu_visible(now) {
+                if self.lock.control.animating(now)
+                    || self.lock.control.connecting_animating(&self.state)
+                {
+                    redraw = true;
+                }
+                if self.lock.control_scan_active {
+                    let next_scan = self.lock.control_scan_last + Duration::from_secs(15);
+                    if now >= next_scan {
+                        self.lock_request_control_scan(now);
+                    }
+                }
+                for message in self.lock.control_sliders.flush_due(now) {
+                    send_daemon(message);
+                    redraw = true;
+                }
             }
             if !self.lock.ui.content_shown() && !self.lock.cursor_hidden {
                 if let Some(pointer) = self.themed_pointer.as_ref() {
@@ -729,7 +1564,15 @@ impl App {
             delay = Some(delay.map_or(FRAME_INTERVAL, |existing| existing.min(FRAME_INTERVAL)));
         }
         if self.lock.state.phase() == LockPhase::Locked && !self.lock.surfaces.is_empty() {
-            if self.lock.ui.animating(now) || self.lock.background.blur_animating(now) {
+            let control_animating = self.lock.ui.menu_visible(now)
+                && (self.lock.control.animating(now)
+                    || self.lock.control.connecting_animating(&self.state));
+            if self.lock.ui.animating(now)
+                || self.lock.background.blur_animating(now)
+                || control_animating
+                || self.lock.power.animating(now)
+                || self.lock.volume_osd.animating(now)
+            {
                 delay = Some(
                     delay.map_or(FRAME_INTERVAL, |existing| existing.min(FRAME_INTERVAL)),
                 );
@@ -737,6 +1580,31 @@ impl App {
                 let wait = deadline
                     .saturating_duration_since(now)
                     .max(Duration::from_millis(1));
+                delay = Some(delay.map_or(wait, |existing: Duration| existing.min(wait)));
+            }
+            if self.lock.ui.menu_visible(now) {
+                if let Some(deadline) = self.lock.control_sliders.next_due() {
+                    let wait = deadline
+                        .saturating_duration_since(now)
+                        .max(Duration::from_millis(1));
+                    delay = Some(delay.map_or(wait, |existing: Duration| existing.min(wait)));
+                }
+                if self.lock.control_scan_active {
+                    let next_scan = self.lock.control_scan_last + Duration::from_secs(15);
+                    let wait = next_scan
+                        .saturating_duration_since(now)
+                        .max(Duration::from_millis(1));
+                    delay = Some(delay.map_or(wait, |existing: Duration| existing.min(wait)));
+                }
+            }
+            if let Some(deadline) = self.lock.power.next_deadline(now) {
+                let wait = deadline
+                    .saturating_duration_since(now)
+                    .max(Duration::from_millis(1));
+                delay = Some(delay.map_or(wait, |existing: Duration| existing.min(wait)));
+            }
+            if let Some(wait) = self.lock.volume_osd.next_deadline(now) {
+                let wait = wait.max(Duration::from_millis(1));
                 delay = Some(delay.map_or(wait, |existing: Duration| existing.min(wait)));
             }
             let content_shown = self.lock.ui.content_shown();
@@ -775,6 +1643,8 @@ impl App {
         }
         let scale = surface.scale.render_scale();
         let avatar_present = !self.state.avatar_path.is_empty();
+        let language = self.state.language_label();
+        let battery_present = self.battery.present;
         Some(render::build_layout(
             &self.fonts,
             scale,
@@ -783,6 +1653,8 @@ impl App {
             &self.lock.ui,
             avatar_present,
             &self.lock.username,
+            &language,
+            battery_present,
             now,
         ))
     }
@@ -824,10 +1696,14 @@ impl App {
         let now = Instant::now();
         let x = event.position.0 as f32;
         let y = event.position.1 as f32;
+        let screen = self
+            .output_state
+            .info(&self.lock.surfaces[index].output)
+            .and_then(|info| info.name);
         match event.kind {
             PointerEventKind::Enter { .. } => {
                 self.lock.focused_output = Some(output_id);
-                self.lock_update_cursor(conn, true);
+                self.lock_pointer_motion_ui(conn, index, x, y, now, true);
             }
             PointerEventKind::Motion { .. } => {
                 self.lock.focused_output = Some(output_id);
@@ -835,9 +1711,9 @@ impl App {
                 if changed {
                     self.lock_redraw_all();
                 }
-                self.lock_update_cursor(conn, false);
+                self.lock_pointer_motion_ui(conn, index, x, y, now, false);
             }
-            PointerEventKind::Press { .. } => {
+            PointerEventKind::Press { button, .. } => {
                 self.lock.focused_output = Some(output_id);
                 let action = self
                     .lock
@@ -846,7 +1722,7 @@ impl App {
                 match action {
                     WakeAction::Wake => {
                         self.lock_send_wake(now);
-                        self.lock_update_cursor(conn, false);
+                        self.lock_pointer_motion_ui(conn, index, x, y, now, false);
                     }
                     WakeAction::Consume | WakeAction::Release => {}
                     WakeAction::Pass => {
@@ -854,25 +1730,45 @@ impl App {
                         if changed {
                             self.lock_redraw_all();
                         }
-                        if let Some(layout) = self.lock_layout_for_surface(index, now) {
-                            if layout.hit_at(x, y) == Some(LockHit::Password) {
-                                let _ = self.lock.ui.wake(now);
+                        if button == 272 {
+                            if let Some(layout) = self.lock_layout_for_surface(index, now) {
+                                if layout.hit_at(x, y) == Some(LockHit::Password) {
+                                    let _ = self.lock.ui.wake(now);
+                                }
                             }
+                            self.lock_pointer_press(index, x, y, now);
                         }
                         self.lock_update_cursor(conn, false);
                     }
                 }
             }
             PointerEventKind::Leave { .. } => {
+                let mut redraw = false;
+                if self.lock.hover.take().is_some() {
+                    redraw = true;
+                }
+                if self.lock.control.hover.take().is_some() {
+                    redraw = true;
+                }
+                if self.lock.volume_osd.is_dragging() {
+                    let outcome = self.lock.volume_osd.pointer_cancel();
+                    self.apply_lock_volume_outcome(outcome, now);
+                }
+                if redraw {
+                    self.lock_redraw_all();
+                }
                 self.lock_update_cursor(conn, false);
             }
-            PointerEventKind::Release { .. } => {
+            PointerEventKind::Release { button, .. } => {
                 let action = self
                     .lock
                     .wake_guard
                     .pointer_release(self.lock.daemon_wake_guard);
                 if action == WakeAction::Release {
                     self.lock_send_wake_release();
+                } else if action == WakeAction::Pass && button == 272 {
+                    self.lock_pointer_release(index, x, y, now, screen.as_deref());
+                    self.lock_update_cursor(conn, false);
                 }
             }
             PointerEventKind::Axis { vertical, .. } => {
@@ -882,11 +1778,12 @@ impl App {
                     self.lock_send_wake(now);
                     self.lock_update_cursor(conn, false);
                 } else if action == WakeAction::Pass {
-                    let _ = vertical;
                     let changed = self.lock.ui.wake(now);
                     if changed {
                         self.lock_redraw_all();
                     }
+                    self.lock_pointer_axis(index, x, y, &vertical, now);
+                    self.lock_update_cursor(conn, false);
                 }
             }
         }
@@ -910,14 +1807,23 @@ impl App {
             WakeAction::Consume | WakeAction::Release => return,
             WakeAction::Pass => {}
         }
+        if self.lock_power_key(event, now) {
+            self.lock_update_cursor(conn, false);
+            return;
+        }
+        if self.lock_control_key(event, now, false) {
+            self.lock_update_cursor(conn, false);
+            return;
+        }
         if event.keysym == Keysym::Escape {
-            let resolution = input::resolve_escape(self.lock.menu_open, self.state.ui.power_open);
+            let resolution =
+                input::resolve_escape(self.lock.ui.menu_open(), self.state.ui.power_open);
             if resolution.consumed {
                 if resolution.close_power {
                     send_daemon(json!({"op": "ui.power.requestClose"}));
                 }
                 if resolution.close_menu {
-                    self.lock.menu_open = false;
+                    self.lock_close_menu(now, true);
                 }
             }
         }
@@ -959,7 +1865,14 @@ impl App {
         if self.lock.daemon_wake_guard && !self.lock.wake_guard.used() {
             return;
         }
+        if self.state.ui.power_open {
+            return;
+        }
         let now = Instant::now();
+        if self.lock_control_key(event, now, true) {
+            self.lock_update_cursor(conn, false);
+            return;
+        }
         if event.keysym == Keysym::BackSpace {
             if self.lock.ui.backspace(now) {
                 self.lock_update_cursor(conn, false);

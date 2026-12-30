@@ -1,13 +1,19 @@
+use std::rc::Rc;
 use std::time::Instant;
 
 use tiny_skia::Pixmap;
 
 use super::background::{self, BlurCache, LockBackground};
-use super::input::{self, LayoutMetrics, LockLayout};
+use super::input::{self, LayoutMetrics, LockHit, LockLayout};
+use super::power::{self, PowerMenu};
 use super::session::UiSession;
+use crate::bar::control_center::{
+    draw_control_center_with_max_height, ControlCenter, ControlLayout,
+};
 use crate::bar::draw::{self, Painter};
 use crate::bar::icons::{Fonts, IconCache};
-use crate::bar::model::{Color, DaemonState, Theme};
+use crate::bar::model::{BatteryState, Color, DaemonState, Theme};
+use crate::bar::volume_osd::{draw_volume_surface, CARD_HEIGHT as VOL_CARD_H, CARD_WIDTH as VOL_CARD_W};
 
 const CLOCK_PX: f32 = 96.0;
 const USERNAME_PX: f32 = 14.0;
@@ -31,6 +37,21 @@ fn fade(color: Color, opacity: f32) -> Color {
     }
 }
 
+fn text_width(fonts: &Fonts, scale: f32, text: &str, size: f32) -> f32 {
+    if fonts.text.is_none() {
+        return 0.0;
+    }
+    let px = size * scale;
+    let mut width = 0.0;
+    for ch in text.chars() {
+        if let Some(glyph) = fonts.glyph(false, ch, px) {
+            width += glyph.advance;
+        }
+    }
+    width / scale
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_layout(
     fonts: &Fonts,
     scale: f32,
@@ -39,6 +60,8 @@ pub(super) fn build_layout(
     ui: &UiSession,
     avatar_present: bool,
     username: &str,
+    language: &str,
+    battery_present: bool,
     now: Instant,
 ) -> LockLayout {
     let avatar_h = if avatar_present {
@@ -67,7 +90,8 @@ pub(super) fn build_layout(
         failure_h,
         height_progress: ui.height_progress(now),
     };
-    LockLayout::compute(width, height, &metrics)
+    let language_w = text_width(fonts, scale, language, 12.0);
+    LockLayout::compute(width, height, &metrics).with_top_controls(language_w, battery_present)
 }
 
 pub(super) struct LockScene<'a> {
@@ -76,14 +100,22 @@ pub(super) struct LockScene<'a> {
     pub scale: f32,
     pub now: Instant,
     pub state: &'a DaemonState,
+    pub battery: &'a BatteryState,
     pub ui: &'a UiSession,
     pub clock_text: &'a str,
     pub username: &'a str,
     pub avatar: Option<&'a Pixmap>,
+    pub hover: Option<LockHit>,
     pub fonts: &'a Fonts,
     pub icons: &'a mut IconCache,
     pub background: &'a LockBackground,
     pub blur_cache: &'a mut Option<BlurCache>,
+    pub control: &'a mut ControlCenter,
+    pub control_cache: &'a mut Option<Pixmap>,
+    pub control_layout: &'a mut Option<ControlLayout>,
+    pub power: &'a mut PowerMenu,
+    pub volume_osd: &'a mut super::super::volume_osd::VolumeOsd,
+    pub volume_cache: &'a mut Option<Pixmap>,
 }
 
 pub(super) fn draw_lock_scene(
@@ -103,16 +135,74 @@ pub(super) fn draw_lock_scene(
         scale,
         now,
         state,
+        battery,
         ui,
         clock_text,
         username,
         avatar,
+        hover,
         fonts,
         icons,
         background,
         blur_cache,
+        control,
+        control_cache,
+        control_layout,
+        power,
+        volume_osd,
+        volume_cache,
     } = scene;
     let theme = &state.theme;
+    let control_draw = if ui.menu_visible(now) {
+        let offset = ui.menu_offset(now);
+        let reuse = control_cache.take();
+        let (pix, layout) = draw_control_center_with_max_height(
+            state,
+            control,
+            theme,
+            fonts,
+            icons,
+            height,
+            scale,
+            Some(input::LOCK_CARD_MAX_HEIGHT),
+            now,
+            reuse,
+        );
+        let card = input::control_card_rect(width, scale, layout.card_width, layout.card_height, offset);
+        let opacity = if theme.transparent {
+            1.0
+        } else {
+            (1.0 - offset).clamp(0.0, 1.0)
+        };
+        *control_layout = Some(layout);
+        Some((pix, card, opacity))
+    } else {
+        *control_layout = None;
+        control_cache.take();
+        None
+    };
+    let vol_h = VOL_CARD_H + 64.0;
+    let volume_draw = if volume_osd.visible(now) {
+        let reuse = volume_cache.take();
+        let pix = draw_volume_surface(
+            &state.audio,
+            volume_osd,
+            fonts,
+            icons,
+            theme,
+            VOL_CARD_W,
+            vol_h,
+            scale,
+            now,
+            reuse,
+        );
+        let x = (width - VOL_CARD_W) / 2.0;
+        let y = height - vol_h;
+        Some((pix, x, y))
+    } else {
+        volume_cache.take();
+        None
+    };
     let mut painter = Painter::new(pixmap, scale, fonts, icons);
     painter.fill_rect(0.0, 0.0, width, height, lock_background(theme));
     let content_shown = ui.content_shown();
@@ -138,7 +228,20 @@ pub(super) fn draw_lock_scene(
         );
     }
     let avatar_present = !state.avatar_path.is_empty();
-    let layout = build_layout(fonts, scale, width, height, ui, avatar_present, username, now);
+    let language = state.language_label();
+    let battery_present = battery.present;
+    let layout = build_layout(
+        fonts,
+        scale,
+        width,
+        height,
+        ui,
+        avatar_present,
+        username,
+        &language,
+        battery_present,
+        now,
+    );
     let opacity = ui.opacity_progress(now);
     if !state.lock_blur_enabled && opacity > 0.01 {
         let base = theme
@@ -178,6 +281,45 @@ pub(super) fn draw_lock_scene(
         ui,
         opacity,
     );
+    draw_top_controls(
+        &mut painter,
+        &layout,
+        state,
+        battery,
+        &language,
+        opacity,
+        hover == Some(LockHit::Quick) && !ui.menu_open(),
+    );
+    if power.visible() && ui.content_shown() {
+        draw_power_menu(&mut painter, power, width, now, theme);
+    }
+    if let Some((pix, x, y)) = volume_draw {
+        let rc = Rc::new(pix);
+        painter.draw_pixmap_at_opacity(&rc, x, y, 1.0);
+        *volume_cache = Rc::try_unwrap(rc).ok();
+    }
+    if let Some((pix, card, opacity)) = control_draw {
+        if opacity > 0.0 {
+            let clip_h = (height - input::TOP_CONTROLS_HEIGHT).max(1.0);
+            painter.set_clip_rounded(
+                0.0,
+                input::TOP_CONTROLS_HEIGHT,
+                width,
+                clip_h,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            );
+            let rc = Rc::new(pix);
+            painter.draw_pixmap_at_opacity(&rc, card.x, card.y, opacity);
+            painter.clear_clip();
+            *control_cache = Rc::try_unwrap(rc).ok();
+        } else {
+            *control_cache = Some(pix);
+        }
+    }
     let dim = ui.dim_opacity(now);
     if dim > 0.0 {
         painter.fill_rect(
@@ -189,6 +331,156 @@ pub(super) fn draw_lock_scene(
         );
     }
     painter.into_pixmap()
+}
+
+fn draw_power_menu(
+    painter: &mut Painter<'_>,
+    power: &PowerMenu,
+    output_width: f32,
+    now: Instant,
+    theme: &Theme,
+) {
+    let entries = power.entries();
+    let opacity = power.opacity(now);
+    if opacity <= 0.001 || entries.is_empty() {
+        return;
+    }
+    let card = power::card_rect(output_width, entries.len(), power.y(now));
+    let cat = |c: Color| fade(c, opacity);
+    let radius = theme.shape_extra_large();
+    let card_bg = theme.surface_container_low.with_alpha(theme.surface_alpha());
+    painter.fill_rrect(card.x, card.y, card.w, card.h, radius, cat(card_bg));
+    painter.stroke_rrect(
+        card.x,
+        card.y,
+        card.w,
+        card.h,
+        radius,
+        1.0,
+        cat(theme.outline_variant_role),
+    );
+    for (index, entry) in entries.iter().enumerate() {
+        let tile = power::tile_rect(card, index);
+        let active = power.selected == index || power.hover == Some(index);
+        let bg = if active {
+            theme.secondary_container
+        } else {
+            theme.surface_container.with_alpha(theme.surface_alpha())
+        };
+        let fg = if active {
+            theme.on_secondary_container
+        } else {
+            theme.on_surface
+        };
+        let tile_radius = theme.shape_large();
+        painter.fill_rrect(tile.x, tile.y, tile.w, tile.h, tile_radius, cat(bg));
+        let border = if active {
+            theme.outline
+        } else {
+            theme.outline_variant_role
+        };
+        painter.stroke_rrect(tile.x, tile.y, tile.w, tile.h, tile_radius, 1.0, cat(border));
+        let cx = tile.x + tile.w / 2.0;
+        let icon_cy = tile.y + tile.h / 2.0 - 8.0;
+        painter.draw_material_icon(entry.icon, cx, icon_cy, 34.0, cat(fg));
+        let label_cy = icon_cy + 17.0 + 8.0 + 5.0;
+        let letter_spacing = 2.0;
+        let char_widths: Vec<f32> = entry
+            .name
+            .chars()
+            .map(|ch| {
+                let mut buf = [0u8; 4];
+                let s = ch.encode_utf8(&mut buf);
+                painter.text_width(s, 10.0)
+            })
+            .collect();
+        let total: f32 = char_widths.iter().sum::<f32>()
+            + letter_spacing * entry.name.chars().count().saturating_sub(1) as f32;
+        let mut x = cx - total / 2.0;
+        for (ch, w) in entry.name.chars().zip(char_widths.iter()) {
+            let mut buf = [0u8; 4];
+            let s = ch.encode_utf8(&mut buf);
+            painter.draw_text_left(s, x, label_cy + 5.0, 10.0, cat(fg));
+            x += w + letter_spacing;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_top_controls(
+    painter: &mut Painter<'_>,
+    layout: &LockLayout,
+    state: &DaemonState,
+    battery: &BatteryState,
+    language: &str,
+    opacity: f32,
+    qs_hover: bool,
+) {
+    if opacity <= 0.01 {
+        return;
+    }
+    let theme = &state.theme;
+    let cat = |c: Color| fade(c, opacity);
+    let lang = layout.language;
+    if lang.w > 0.0 && lang.h > 0.0 {
+        painter.draw_text_centered(
+            language,
+            lang.x + lang.w / 2.0,
+            lang.y + lang.h / 2.0,
+            12.0,
+            cat(theme.fg),
+        );
+    }
+    let quick = layout.quick;
+    if quick.w <= 0.0 || quick.h <= 0.0 {
+        return;
+    }
+    if qs_hover {
+        painter.fill_rrect(
+            quick.x,
+            quick.y,
+            quick.w,
+            quick.h,
+            theme.shape_full(),
+            cat(theme.fg),
+        );
+    }
+    let row_w = input::top_quick_row_width(battery.present);
+    let row_x = quick.x + (quick.w - row_w) / 2.0;
+    let cy = quick.y + quick.h / 2.0;
+    let audio_color = if qs_hover { theme.bg } else { theme.fg };
+    painter.draw_material_icon(
+        input::quick_audio_icon(&state.audio),
+        row_x + input::TOP_ICON_SIZE / 2.0,
+        cy,
+        input::TOP_ICON_SIZE,
+        cat(audio_color),
+    );
+    let net_x = row_x + input::TOP_ICON_SIZE + input::TOP_ROW_SPACING;
+    let net_color = if qs_hover {
+        theme.bg
+    } else if state.network_online() {
+        theme.fg
+    } else {
+        theme.muted2
+    };
+    painter.draw_material_icon(
+        input::quick_network_icon(state),
+        net_x + input::TOP_ICON_SIZE / 2.0,
+        cy,
+        input::TOP_ICON_SIZE,
+        cat(net_color),
+    );
+    if let Some(bat_name) = input::quick_battery_icon(battery) {
+        let bat_x = net_x + input::TOP_ICON_SIZE + input::TOP_ROW_SPACING;
+        painter.draw_material_icon(
+            &bat_name,
+            bat_x + input::TOP_ICON_SIZE / 2.0,
+            cy,
+            input::TOP_ICON_SIZE,
+            cat(audio_color),
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

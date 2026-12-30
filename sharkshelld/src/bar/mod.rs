@@ -4180,8 +4180,10 @@ impl App {
                         }
                     }
                     self.control.sync_from_daemon(&self.state);
+                    self.lock.control.sync_from_daemon(&self.state);
                     if kind == "settings_state" && self.state.settings_ready {
                         self.control.load_tiles(&self.state.settings_data);
+                        self.lock.control.load_tiles(&self.state.settings_data);
                     }
                     if self.control_surface.is_some() && (state_changed || is_theme) {
                         self.redraw_control();
@@ -4251,14 +4253,31 @@ impl App {
                         self.state.control_slider_drags,
                     );
                     self.apply_volume_outcome(qh, outcome);
+                    if self.state.locked {
+                        if self.lock.ui.content_shown() {
+                            let outcome = self.lock.volume_osd.on_audio(
+                                now,
+                                &prev,
+                                &audio,
+                                false,
+                                false,
+                                self.state.control_slider_drags,
+                            );
+                            self.apply_lock_volume_outcome(outcome, now);
+                        } else {
+                            self.lock.volume_osd.reset_hidden(now);
+                        }
+                    }
                     self.update_vis_wanted();
                     self.redraw_all();
+                    self.lock_redraw_all();
                 }
             }
             AppEvent::Battery(battery) => {
                 if self.battery != battery {
                     self.battery = battery;
                     self.redraw_all();
+                    self.lock_redraw_all();
                 }
             }
             AppEvent::VisFrame(generation, arr) => self.handle_vis_frame(generation, arr),
