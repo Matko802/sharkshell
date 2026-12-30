@@ -16,6 +16,147 @@ let
     breeze
     breeze.qt5
   ]);
+  calibrationScript = pkgs.writeShellScript "sharkshell-battery-calibration" ''
+    set -eu
+    state_dir="/var/lib/sharkshell"
+    stamp="$state_dir/battery-calibration.stamp"
+    backup="$state_dir/battery-calibration-thresholds"
+    interval=${toString (cfg.batteryCalibration.intervalDays * 86400)}
+    tlp=${config.services.tlp.package}/bin/tlp
+    cat=${pkgs.coreutils}/bin/cat
+    date=${pkgs.coreutils}/bin/date
+    mkdir=${pkgs.coreutils}/bin/mkdir
+    rm=${pkgs.coreutils}/bin/rm
+    sleep=${pkgs.coreutils}/bin/sleep
+
+    restore_thresholds() {
+      if [ ! -f "$backup" ]; then
+        return 0
+      fi
+      while IFS='|' read -r dir start end; do
+        if [ -z "$dir" ]; then
+          continue
+        fi
+        if [ "$start" != "-" ] && [ -e "$dir/charge_control_start_threshold" ]; then
+          printf '%s\n' "$start" > "$dir/charge_control_start_threshold"
+        fi
+        if [ "$end" != "-" ] && [ -e "$dir/charge_control_end_threshold" ]; then
+          printf '%s\n' "$end" > "$dir/charge_control_end_threshold"
+        fi
+      done < "$backup"
+      $rm -f "$backup"
+    }
+
+    save_thresholds() {
+      $rm -f "$backup"
+      for dir in /sys/class/power_supply/*; do
+        if [ ! -r "$dir/type" ]; then
+          continue
+        fi
+        if [ "$($cat "$dir/type")" != "Battery" ]; then
+          continue
+        fi
+        if [ ! -e "$dir/charge_control_end_threshold" ]; then
+          continue
+        fi
+        start="-"
+        if [ -r "$dir/charge_control_start_threshold" ]; then
+          start=$($cat "$dir/charge_control_start_threshold")
+        fi
+        end=$($cat "$dir/charge_control_end_threshold")
+        printf '%s|%s|%s\n' "$dir" "$start" "$end" >> "$backup"
+      done
+    }
+
+    ac_online() {
+      for dir in /sys/class/power_supply/*; do
+        if [ ! -r "$dir/type" ]; then
+          continue
+        fi
+        if [ "$($cat "$dir/type")" = "Battery" ]; then
+          continue
+        fi
+        if [ ! -r "$dir/online" ]; then
+          continue
+        fi
+        if [ "$($cat "$dir/online")" = "1" ]; then
+          return 0
+        fi
+      done
+      return 1
+    }
+
+    $mkdir -p "$state_dir"
+
+    if [ -f "$backup" ]; then
+      restore_thresholds
+    fi
+
+    now=$($date +%s)
+    if [ ! -f "$stamp" ]; then
+      printf '%s\n' "$now" > "$stamp"
+      exit 0
+    fi
+
+    last=$($cat "$stamp" 2>/dev/null || printf '0')
+    if [ $((now - last)) -lt "$interval" ]; then
+      exit 0
+    fi
+
+    if ! ac_online; then
+      exit 0
+    fi
+
+    battery_present=0
+    for dir in /sys/class/power_supply/*; do
+      if [ ! -r "$dir/type" ]; then
+        continue
+      fi
+      if [ "$($cat "$dir/type")" = "Battery" ] && [ -e "$dir/charge_control_end_threshold" ]; then
+        battery_present=1
+        break
+      fi
+    done
+    if [ "$battery_present" -ne 1 ]; then
+      exit 0
+    fi
+
+    printf '%s\n' "$now" > "$stamp"
+    save_thresholds
+    if ! "$tlp" recalibrate; then
+      restore_thresholds
+      exit 1
+    fi
+
+    waited=0
+    while [ "$waited" -lt 21600 ]; do
+      if ! ac_online; then
+        break
+      fi
+      full=0
+      for dir in /sys/class/power_supply/*; do
+        if [ ! -r "$dir/type" ]; then
+          continue
+        fi
+        if [ "$($cat "$dir/type")" != "Battery" ]; then
+          continue
+        fi
+        status=$($cat "$dir/status" 2>/dev/null || true)
+        capacity=$($cat "$dir/capacity" 2>/dev/null || printf '0')
+        if [ "$status" = "Full" ] || [ "$capacity" -ge 100 ]; then
+          full=1
+          break
+        fi
+      done
+      if [ "$full" -eq 1 ]; then
+        break
+      fi
+      $sleep 30
+      waited=$((waited + 30))
+    done
+
+    restore_thresholds
+  '';
 in {
   imports = [ qtengine.nixosModules.default ];
 
@@ -97,6 +238,20 @@ in {
         type = lib.types.nullOr (lib.types.ints.between 0 100);
         default = null;
         description = "Default battery charge end threshold percentage applied when the battery appears.";
+      };
+    };
+
+    batteryCalibration = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Periodically recalibrate the battery with TLP while on AC power.";
+      };
+
+      intervalDays = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 90;
+        description = "Minimum number of days between automatic battery recalibrations.";
       };
     };
   };
@@ -191,8 +346,30 @@ in {
 
     services.tlp.enable = lib.mkIf cfg.powerProfiles (lib.mkDefault true);
     services.tlp.pd.enable = lib.mkIf cfg.powerProfiles (lib.mkDefault true);
+    services.tlp.settings = lib.mkIf cfg.powerProfiles {
+      TLP_AUTO_SWITCH = lib.mkDefault 1;
+    };
     services.power-profiles-daemon.enable = lib.mkIf cfg.powerProfiles (lib.mkForce false);
     services.upower.enable = lib.mkDefault true;
+
+    systemd.services.sharkshell-battery-calibration = lib.mkIf (cfg.batteryCalibration.enable && config.services.tlp.enable) {
+      description = "Periodic battery recalibration";
+      serviceConfig = {
+        Type = "oneshot";
+        StateDirectory = "sharkshell";
+        TimeoutStartSec = "infinity";
+        ExecStart = calibrationScript;
+      };
+    };
+
+    systemd.timers.sharkshell-battery-calibration = lib.mkIf (cfg.batteryCalibration.enable && config.services.tlp.enable) {
+      description = "Periodic battery recalibration timer";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "daily";
+        Persistent = true;
+      };
+    };
 
     assertions = [
       {
