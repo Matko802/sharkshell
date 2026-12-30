@@ -228,6 +228,7 @@ enum AppEvent {
     LockVideoFrame(u64, u32, u32, Vec<u8>),
     LockVideoExit(u64),
     LockCoverLoaded(u64, String, Result<Pixmap, String>),
+    LockAvatarLoaded(u64, (String, u32), Option<Pixmap>),
 }
 
 struct ScaleState {
@@ -4931,6 +4932,17 @@ impl App {
                 let old_menu_open = self.toast_menu_open();
                 let old_brightness = self.state.brightness;
                 let old_keyboard_brightness = self.state.keyboard_brightness;
+                let old_brightness_available = self.state.brightness_available;
+                let old_keyboard_brightness_available = self.state.keyboard_brightness_available;
+                let old_language = self.state.language_label();
+                let old_audio = self.state.audio.clone();
+                let old_playing = self
+                    .state
+                    .media_current
+                    .as_ref()
+                    .map(|media| media.is_playing)
+                    .unwrap_or(false);
+                let old_vis_follow = self.state.vis_follow_music;
                 let settings_changed = self.settings.apply_message(value);
                 let state_changed = self.state.apply_message(value);
                 let brightness_changed = (kind == "stats" || kind == "brightness")
@@ -4939,6 +4951,24 @@ impl App {
                 let keyboard_changed = (kind == "stats" || kind == "keyboard_brightness")
                     && self.state.keyboard_brightness_available
                     && (self.state.keyboard_brightness - old_keyboard_brightness).abs() > 0.0005;
+                let lock_signals = lock::LockDaemonSignals {
+                    language_changed: self.state.language_label() != old_language,
+                    audio_changed: self.state.audio != old_audio,
+                    playing_changed: self
+                        .state
+                        .media_current
+                        .as_ref()
+                        .map(|media| media.is_playing)
+                        .unwrap_or(false)
+                        != old_playing,
+                    brightness_changed: old_brightness_available
+                        != self.state.brightness_available
+                        || brightness_changed,
+                    keyboard_brightness_changed: old_keyboard_brightness_available
+                        != self.state.keyboard_brightness_available
+                        || keyboard_changed,
+                    liquid_settings_changed: self.state.vis_follow_music != old_vis_follow,
+                };
                 let menu_open = self.toast_menu_open();
                 if menu_open && !old_menu_open {
                     self.hide_toasts(true);
@@ -5003,11 +5033,22 @@ impl App {
                     if self.menu.is_some() && (!self.state.ui.bar_shown || self.state.locked) {
                         self.close_tray_menu();
                     }
+                    let now = Instant::now();
+                    let mut lock_redraw = false;
                     if self.state.locked {
-                        self.lock_sync_daemon_ui(Instant::now(), true);
+                        lock_redraw = self.lock_sync_daemon_ui(now, true);
                     }
+                    let lock_menu_visible =
+                        self.state.locked && self.lock.ui.menu_visible(now);
+                    lock_redraw |= lock::lock_daemon_redraw_needed(
+                        kind,
+                        lock_menu_visible,
+                        &lock_signals,
+                    );
                     self.redraw_all();
-                    self.lock_redraw_all();
+                    if lock_redraw {
+                        self.lock_redraw_all();
+                    }
                     if self.menu.is_some() {
                         self.redraw_menu_and_refresh();
                     }
@@ -5212,6 +5253,9 @@ impl App {
             }
             AppEvent::LockCoverLoaded(generation, path, result) => {
                 self.lock_handle_cover_loaded(generation, path, result);
+            }
+            AppEvent::LockAvatarLoaded(generation, key, result) => {
+                self.lock_handle_avatar_loaded(generation, key, result);
             }
         }
     }

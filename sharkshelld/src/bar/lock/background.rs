@@ -16,8 +16,8 @@ use super::super::model::{Color, DaemonState};
 use super::super::AppEvent;
 use crate::gpu::{self, Command as GpuCommand};
 use crate::wallpaper_media::{
-    blur_pixmap, current_source, load_media, push_pixmap_scene, rgba_into_pixmap, spawn_video,
-    video_decode_size, LoadedMedia, Media, MediaKind, StaticOverview, StaticSource, VideoEvent,
+    blur_pixmap, current_source, load_media_without_overviews, push_pixmap_scene, rgba_into_pixmap,
+    spawn_video, video_decode_size, LoadedMedia, Media, MediaKind, StaticSource, VideoEvent,
 };
 
 pub(crate) const MAX_BLUR_RADIUS: f32 = 32.0;
@@ -26,6 +26,7 @@ pub(crate) const SCRIM_ALPHA: u8 = 64;
 pub(crate) const LIQUID_TICK_MS: f64 = 66.0;
 pub(crate) const LIQUID_CROSSFADE_MS: f64 = 1000.0;
 pub(crate) const LIQUID_ROTATION_PERIOD_MS: f64 = 8_190_000.0;
+const BLUR_REFRESH_INTERVAL: Duration = Duration::from_millis(200);
 const PERIOD_A_MS: f64 = 130_000.0;
 const PERIOD_B_MS: f64 = 90_000.0;
 const PERIOD_C_MS: f64 = 70_000.0;
@@ -489,9 +490,6 @@ pub(crate) enum BlurSourceKey {
         previous: usize,
         viewport: [u32; 2],
         ratios: [u32; 2],
-        cosines: [u32; 3],
-        sines: [u32; 3],
-        crossfade: u32,
         background: [u8; 4],
         light: bool,
     },
@@ -574,6 +572,8 @@ pub(crate) struct LockBackground {
     blur: BlurAnimation,
     media_serial: u64,
     liquid_serial: u64,
+    blur_serial: u64,
+    blur_refreshed_at: Option<Instant>,
     output_visible: bool,
 }
 
@@ -595,6 +595,8 @@ impl Default for LockBackground {
             blur: BlurAnimation::default(),
             media_serial: 0,
             liquid_serial: 0,
+            blur_serial: 0,
+            blur_refreshed_at: None,
             output_visible: false,
         }
     }
@@ -617,7 +619,26 @@ impl LockBackground {
         self.blur = BlurAnimation::default();
         self.media_serial = self.media_serial.wrapping_add(1);
         self.liquid_serial = self.liquid_serial.wrapping_add(1);
+        self.invalidate_blur();
         self.output_visible = false;
+    }
+
+    fn invalidate_blur(&mut self) {
+        self.blur_serial = self.blur_serial.wrapping_add(1);
+        self.blur_refreshed_at = None;
+    }
+
+    fn note_blur_frame(&mut self, now: Instant) -> bool {
+        let due = match self.blur_refreshed_at {
+            Some(last) => now.saturating_duration_since(last) >= BLUR_REFRESH_INTERVAL,
+            None => true,
+        };
+        if !due {
+            return false;
+        }
+        self.blur_serial = self.blur_serial.wrapping_add(1);
+        self.blur_refreshed_at = Some(now);
+        true
     }
 
     fn stop_video(&mut self) {
@@ -630,6 +651,10 @@ impl LockBackground {
 
     fn wallpaper_paused(&self, state: &DaemonState) -> bool {
         !self.output_visible || (liquid_active(state) && self.liquid.is_ready())
+    }
+
+    fn blurred_visible(&self, state: &DaemonState, content_shown: bool, now: Instant) -> bool {
+        content_shown && state.lock_blur_enabled && self.blur.value(now) > BLUR_EPSILON
     }
 
     fn update_video_pause(&self, state: &DaemonState) {
@@ -714,11 +739,12 @@ impl LockBackground {
             self.media = None;
             self.load_generation += 1;
             self.media_serial = self.media_serial.wrapping_add(1);
+            self.invalidate_blur();
             if !path.is_empty() {
                 let generation = self.load_generation;
                 let tx = tx.clone();
                 thread::spawn(move || {
-                    let result = load_media(&path);
+                    let result = load_media_without_overviews(&path);
                     let _ = tx.send(AppEvent::LockMediaLoaded(generation, result));
                 });
             }
@@ -739,6 +765,7 @@ impl LockBackground {
             self.requested_cover_ratio = ratio;
             self.cover_generation += 1;
             self.liquid_serial = self.liquid_serial.wrapping_add(1);
+            self.invalidate_blur();
             if want_cover.is_empty() {
                 self.liquid.cleared();
             } else {
@@ -756,6 +783,7 @@ impl LockBackground {
             self.requested_cover_ratio = ratio;
             if self.liquid.update_ratio(&want_cover, ratio) {
                 self.liquid_serial = self.liquid_serial.wrapping_add(1);
+                self.invalidate_blur();
                 dirty = true;
             }
         }
@@ -787,6 +815,7 @@ impl LockBackground {
             Err(err) => {
                 eprintln!("sharkshelld: lock wallpaper load failed: {}", err);
                 self.media = None;
+                self.invalidate_blur();
                 return true;
             }
         };
@@ -796,8 +825,7 @@ impl LockBackground {
         match loaded {
             LoadedMedia::Static {
                 pixmap,
-                overview_dark,
-                overview_light,
+                overview: _,
                 cache_path,
                 source_path,
             } => {
@@ -807,10 +835,7 @@ impl LockBackground {
                         cache_path,
                         source_path,
                     }),
-                    overview: Some(StaticOverview {
-                        dark: Rc::new(overview_dark),
-                        light: Rc::new(overview_light),
-                    }),
+                    overview: None,
                 });
             }
             LoadedMedia::Animated { frames, delays } => {
@@ -844,10 +869,12 @@ impl LockBackground {
             }
         }
         self.media_serial = self.media_serial.wrapping_add(1);
+        self.invalidate_blur();
         self.update_video_pause(state);
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn on_video_frame(
         &mut self,
         generation: u64,
@@ -855,6 +882,9 @@ impl LockBackground {
         height: u32,
         data: Vec<u8>,
         paused: bool,
+        state: &DaemonState,
+        content_shown: bool,
+        now: Instant,
     ) -> bool {
         if generation != self.media_generation || paused {
             return false;
@@ -874,8 +904,10 @@ impl LockBackground {
         }
         if accepted {
             self.media_serial = self.media_serial.wrapping_add(1);
+            let refreshed = self.note_blur_frame(now);
+            return refreshed || !self.blurred_visible(state, content_shown, now);
         }
-        accepted
+        false
     }
 
     pub(crate) fn on_video_exit(&mut self, generation: u64) -> bool {
@@ -903,6 +935,7 @@ impl LockBackground {
         };
         if changed {
             self.liquid_serial = self.liquid_serial.wrapping_add(1);
+            self.invalidate_blur();
         }
         changed
     }
@@ -920,9 +953,14 @@ impl LockBackground {
         let mut dirty = false;
         let paused = self.wallpaper_paused(state);
         if !paused {
-            if let Some(media) = self.media.as_mut() {
-                if media.advance_animation(now) {
-                    self.media_serial = self.media_serial.wrapping_add(1);
+            let advanced = self
+                .media
+                .as_mut()
+                .is_some_and(|media| media.advance_animation(now));
+            if advanced {
+                self.media_serial = self.media_serial.wrapping_add(1);
+                let refreshed = self.note_blur_frame(now);
+                if refreshed || !self.blurred_visible(state, content_shown, now) {
                     dirty = true;
                 }
             }
@@ -954,6 +992,7 @@ impl LockBackground {
         }
         if running {
             self.liquid_serial = self.liquid_serial.wrapping_add(1);
+            self.note_blur_frame(now);
         }
         self.liquid_running = running;
         if self.blur.tick(now) {
@@ -1017,6 +1056,28 @@ impl LockBackground {
         Some(BlurSourceKey::Wallpaper {
             serial: self.media_serial,
             source: Rc::as_ptr(source) as usize,
+            pos_x: pos_x.to_bits(),
+            pos_y: pos_y.to_bits(),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn blur_source_key(
+        &self,
+        state: &DaemonState,
+        liquid_ready: bool,
+        width: f32,
+        height: f32,
+    ) -> Option<BlurSourceKey> {
+        if liquid_ready {
+            let frame = self.liquid.frame(state, [width, height])?;
+            return Some(liquid_source_key(self.blur_serial, &frame));
+        }
+        self.media.as_ref().and_then(current_source)?;
+        let (pos_x, pos_y) = effective_position(state);
+        Some(BlurSourceKey::Wallpaper {
+            serial: self.blur_serial,
+            source: self.media_generation as usize,
             pos_x: pos_x.to_bits(),
             pos_y: pos_y.to_bits(),
         })
@@ -1273,7 +1334,10 @@ impl LockBackground {
             scrim,
         };
         let blur_enabled = state.lock_blur_enabled && content_shown;
-        if let Some(source_key) = source.as_ref().filter(|_| blur_enabled) {
+        let blur_source = blur_enabled
+            .then(|| self.blur_source_key(state, liquid_ready, width, height))
+            .flatten();
+        if let Some(blur_source) = blur_source.as_ref() {
             if self.blur.animating(now) {
                 let target = self.blur.target_value();
                 let from = self.blur.from_value();
@@ -1306,7 +1370,7 @@ impl LockBackground {
                 }
                 if progress >= 0.9995 && target_blur {
                     let key = self.blurred_base_key(
-                        source_key,
+                        blur_source,
                         target,
                         width,
                         height,
@@ -1350,7 +1414,7 @@ impl LockBackground {
                 };
                 let from_key = from_blur.then(|| {
                     self.blurred_base_key(
-                        source_key,
+                        blur_source,
                         from,
                         width,
                         height,
@@ -1362,7 +1426,7 @@ impl LockBackground {
                 });
                 let to_key = target_blur.then(|| {
                     self.blurred_base_key(
-                        source_key,
+                        blur_source,
                         target,
                         width,
                         height,
@@ -1454,7 +1518,7 @@ impl LockBackground {
             let radius = self.blur.value(now);
             if radius > BLUR_EPSILON {
                 let key = self.blurred_base_key(
-                    source_key,
+                    blur_source,
                     radius,
                     width,
                     height,
@@ -1527,19 +1591,7 @@ impl LockBackground {
         } else {
             None
         };
-        let source_key = if let Some(frame) = frame.as_ref() {
-            liquid_source_key(self.liquid_serial, frame)
-        } else if let Some(source) = self.media.as_ref().and_then(current_source) {
-            let (pos_x, pos_y) = effective_position(state);
-            BlurSourceKey::Wallpaper {
-                serial: self.media_serial,
-                source: Rc::as_ptr(source) as usize,
-                pos_x: pos_x.to_bits(),
-                pos_y: pos_y.to_bits(),
-            }
-        } else {
-            return None;
-        };
+        let source_key = self.blur_source_key(state, liquid_ready, width, height)?;
         let (half_w, half_h) = blur_size(px_w, px_h);
         let key = BlurKey {
             source: source_key,
@@ -1597,17 +1649,6 @@ fn liquid_source_key(serial: u64, frame: &LiquidFrame) -> BlurSourceKey {
         previous: Rc::as_ptr(&frame.previous) as usize,
         viewport: [frame.viewport[0].to_bits(), frame.viewport[1].to_bits()],
         ratios: [frame.ratios[0].to_bits(), frame.ratios[1].to_bits()],
-        cosines: [
-            frame.cosines[0].to_bits(),
-            frame.cosines[1].to_bits(),
-            frame.cosines[2].to_bits(),
-        ],
-        sines: [
-            frame.sines[0].to_bits(),
-            frame.sines[1].to_bits(),
-            frame.sines[2].to_bits(),
-        ],
-        crossfade: frame.crossfade.to_bits(),
         background: frame.background,
         light: frame.light,
     }
@@ -1850,5 +1891,102 @@ mod tests {
         assert!(is_light_color(Color::rgba(200, 200, 200, 255)));
         assert!(!is_light_color(Color::rgba(128, 128, 128, 255)));
         assert!(!is_light_color(Color::rgba(20, 19, 19, 255)));
+    }
+
+    #[test]
+    fn blur_refresh_throttles_animated_sources() {
+        let mut bg = LockBackground::default();
+        let start = Instant::now();
+        assert!(bg.note_blur_frame(start));
+        let first = bg.blur_serial;
+        assert!(!bg.note_blur_frame(start + Duration::from_millis(100)));
+        assert_eq!(bg.blur_serial, first);
+        assert!(bg.note_blur_frame(start + BLUR_REFRESH_INTERVAL));
+        let second = bg.blur_serial;
+        assert_ne!(second, first);
+        bg.invalidate_blur();
+        assert!(bg.blur_refreshed_at.is_none());
+        assert!(bg.note_blur_frame(start + Duration::from_millis(300)));
+        assert_ne!(bg.blur_serial, second);
+    }
+
+    #[test]
+    fn liquid_blur_key_stays_stable_until_blur_refresh() {
+        let mut bg = LockBackground::default();
+        let mut s = state();
+        s.vis_follow_music = true;
+        s.theme.cover_path = "/cover.png".into();
+        assert!(bg.liquid.set_path("/cover.png", 1.0));
+        assert!(bg
+            .liquid
+            .handle_active_ready("/cover.png", Rc::new(Pixmap::new(2, 2).unwrap())));
+        let key = bg.blur_source_key(&s, true, 100.0, 100.0).unwrap();
+        bg.liquid.tick(66.0);
+        bg.liquid_serial = bg.liquid_serial.wrapping_add(1);
+        assert_eq!(bg.blur_source_key(&s, true, 100.0, 100.0).unwrap(), key);
+        bg.blur_serial = bg.blur_serial.wrapping_add(1);
+        assert_ne!(bg.blur_source_key(&s, true, 100.0, 100.0).unwrap(), key);
+    }
+
+    #[test]
+    fn blurred_visibility_requires_shown_enabled_radius() {
+        let mut bg = LockBackground::default();
+        let mut s = state();
+        let start = Instant::now();
+        s.lock_blur_enabled = true;
+        assert!(!bg.blurred_visible(&s, true, start));
+        assert!(bg.blur.set_target(16.0, start));
+        let done = start + BLUR_DURATION;
+        assert!(bg.blurred_visible(&s, true, done));
+        assert!(!bg.blurred_visible(&s, false, done));
+        s.lock_blur_enabled = false;
+        assert!(!bg.blurred_visible(&s, true, done));
+    }
+
+    #[test]
+    fn blurred_video_redraws_are_throttled() {
+        let mut bg = LockBackground::default();
+        let mut s = state();
+        let start = Instant::now();
+        s.lock_blur_enabled = true;
+        assert!(bg.blur.set_target(16.0, start));
+        let now = start + BLUR_DURATION;
+        bg.media_generation = 1;
+        bg.media = Some(Media {
+            kind: MediaKind::Video { frame: None },
+            overview: None,
+        });
+        let frame = || vec![0u8; 16];
+        assert!(bg.on_video_frame(1, 2, 2, frame(), false, &s, true, now));
+        assert!(!bg.on_video_frame(
+            1,
+            2,
+            2,
+            frame(),
+            false,
+            &s,
+            true,
+            now + Duration::from_millis(100)
+        ));
+        assert!(bg.on_video_frame(
+            1,
+            2,
+            2,
+            frame(),
+            false,
+            &s,
+            true,
+            now + BLUR_REFRESH_INTERVAL
+        ));
+        assert!(bg.on_video_frame(
+            1,
+            2,
+            2,
+            frame(),
+            false,
+            &s,
+            false,
+            now + BLUR_REFRESH_INTERVAL
+        ));
     }
 }

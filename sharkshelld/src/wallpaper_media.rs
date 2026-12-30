@@ -28,8 +28,7 @@ static CACHE_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 pub(crate) enum LoadedMedia {
     Static {
         pixmap: Pixmap,
-        overview_dark: Pixmap,
-        overview_light: Pixmap,
+        overview: Option<(Pixmap, Pixmap)>,
         cache_path: Option<PathBuf>,
         source_path: String,
     },
@@ -430,6 +429,14 @@ pub(crate) fn is_video_extension(ext: &str) -> bool {
 }
 
 pub(crate) fn load_media(path: &str) -> Result<LoadedMedia, String> {
+    load_media_with_overviews(path, true)
+}
+
+pub(crate) fn load_media_without_overviews(path: &str) -> Result<LoadedMedia, String> {
+    load_media_with_overviews(path, false)
+}
+
+fn load_media_with_overviews(path: &str, overviews: bool) -> Result<LoadedMedia, String> {
     let file_path = Path::new(path);
     if !file_path.is_file() {
         return Err(format!("not a file: {}", path));
@@ -440,13 +447,13 @@ pub(crate) fn load_media(path: &str) -> Result<LoadedMedia, String> {
         return Ok(LoadedMedia::Video { width, height });
     }
     if ext == "gif" {
-        return load_animation(file_path, &ext);
+        return load_animation(file_path, &ext, overviews);
     }
     if ext == "webp" {
         let file = File::open(file_path).map_err(|err| err.to_string())?;
         let decoder = WebPDecoder::new(BufReader::new(file)).map_err(|err| err.to_string())?;
         if decoder.has_animation() {
-            return load_animation(file_path, &ext);
+            return load_animation(file_path, &ext, overviews);
         }
     }
     let cache_path = decoded_cache_path(file_path);
@@ -456,6 +463,7 @@ pub(crate) fn load_media(path: &str) -> Result<LoadedMedia, String> {
                 pixmap,
                 path.to_string(),
                 Some(cache.clone()),
+                overviews,
             ));
         }
     }
@@ -466,27 +474,38 @@ pub(crate) fn load_media(path: &str) -> Result<LoadedMedia, String> {
     if let Some(cache) = cache_path.as_ref() {
         write_cached_pixmap(cache, pixmap.width(), pixmap.height(), pixmap.data());
     }
-    Ok(loaded_static(pixmap, path.to_string(), cache_path))
+    Ok(loaded_static(
+        pixmap,
+        path.to_string(),
+        cache_path,
+        overviews,
+    ))
 }
 
 pub(crate) fn loaded_static(
     pixmap: Pixmap,
     source_path: String,
     cache_path: Option<PathBuf>,
+    overviews: bool,
 ) -> LoadedMedia {
-    let overview_dark = blur_overview(&pixmap, true);
-    let overview_light = blur_overview(&pixmap, false);
+    let overview = if overviews {
+        Some((
+            blur_overview(&pixmap, true),
+            blur_overview(&pixmap, false),
+        ))
+    } else {
+        None
+    };
     LoadedMedia::Static {
         pixmap,
-        overview_dark,
-        overview_light,
+        overview,
         cache_path,
         source_path,
     }
 }
 
 pub(crate) fn reload_static_pixmap(path: &str) -> Option<Pixmap> {
-    match load_media(path).ok()? {
+    match load_media_without_overviews(path).ok()? {
         LoadedMedia::Static { pixmap, .. } => Some(pixmap),
         _ => None,
     }
@@ -559,7 +578,7 @@ fn write_cached_pixmap(path: &Path, width: u32, height: u32, data: &[u8]) {
     }
 }
 
-fn load_animation(path: &Path, ext: &str) -> Result<LoadedMedia, String> {
+fn load_animation(path: &Path, ext: &str, overviews: bool) -> Result<LoadedMedia, String> {
     let file = File::open(path).map_err(|err| err.to_string())?;
     let reader = BufReader::new(file);
     let frames = if ext == "gif" {
@@ -603,6 +622,7 @@ fn load_animation(path: &Path, ext: &str) -> Result<LoadedMedia, String> {
             pixmap,
             path.to_string_lossy().into_owned(),
             None,
+            overviews,
         ));
     }
     Ok(LoadedMedia::Animated {
@@ -839,6 +859,20 @@ mod tests {
         let blurred = blur_pixmap(&source, 360, 0.0);
         assert_eq!(blurred.width(), 1);
         assert_eq!(blurred.height(), 1);
+    }
+
+    #[test]
+    fn static_loader_skips_optional_overviews() {
+        let plain = loaded_static(Pixmap::new(8, 8).unwrap(), "a".into(), None, false);
+        match plain {
+            LoadedMedia::Static { overview, .. } => assert!(overview.is_none()),
+            _ => panic!("expected static media"),
+        }
+        let with_overviews = loaded_static(Pixmap::new(8, 8).unwrap(), "b".into(), None, true);
+        match with_overviews {
+            LoadedMedia::Static { overview, .. } => assert!(overview.is_some()),
+            _ => panic!("expected static media"),
+        }
     }
 
     #[test]

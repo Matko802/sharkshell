@@ -7,6 +7,7 @@ mod session;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -47,6 +48,37 @@ const RETRY_MAX: Duration = Duration::from_secs(5);
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 const ACTIVITY_INTERVAL: Duration = Duration::from_millis(200);
 
+#[derive(Default)]
+pub(super) struct LockDaemonSignals {
+    pub language_changed: bool,
+    pub audio_changed: bool,
+    pub playing_changed: bool,
+    pub brightness_changed: bool,
+    pub keyboard_brightness_changed: bool,
+    pub liquid_settings_changed: bool,
+}
+
+pub(super) fn lock_daemon_redraw_needed(
+    kind: &str,
+    menu_visible: bool,
+    signals: &LockDaemonSignals,
+) -> bool {
+    match kind {
+        "snapshot" | "niri" => signals.language_changed,
+        "niri_status" | "bar_ui" | "bar_notif" => false,
+        "theme" | "transparency" | "corner" | "net" | "bar_lock" | "ui_state"
+        | "wallpaper_state" | "avatar" | "blur" | "idle" | "ipc" => true,
+        "media" => signals.playing_changed,
+        "audio" => signals.audio_changed,
+        "stats" => signals.brightness_changed || signals.keyboard_brightness_changed,
+        "brightness" => signals.brightness_changed,
+        "keyboard_brightness" => signals.keyboard_brightness_changed,
+        "visualizer" => signals.liquid_settings_changed,
+        "notifications" | "bluetooth" | "perf" | "rgb" | "settings_state" => menu_visible,
+        _ => false,
+    }
+}
+
 pub(crate) struct LockSurface {
     output: wl_output::WlOutput,
     lock_surface: ExtSessionLockSurfaceV1,
@@ -81,6 +113,8 @@ pub(crate) struct LockRuntime {
     username: String,
     avatar: Option<Rc<Pixmap>>,
     avatar_key: Option<(String, u32)>,
+    avatar_pending_key: Option<(String, u32)>,
+    avatar_generation: u64,
     wake_guard: WakeGuard,
     daemon_wake_guard: bool,
     last_activity_sent: Option<Instant>,
@@ -118,6 +152,8 @@ impl LockRuntime {
             username: auth::username(),
             avatar: None,
             avatar_key: None,
+            avatar_pending_key: None,
+            avatar_generation: 0,
             wake_guard: WakeGuard::default(),
             daemon_wake_guard: false,
             last_activity_sent: None,
@@ -288,15 +324,22 @@ impl App {
         if !self.lock_locked() {
             return;
         }
+        let now = Instant::now();
         let paused = self
             .lock
             .background
             .liquid_wallpaper_paused(&self.state);
-        if self
-            .lock
-            .background
-            .on_video_frame(generation, width, height, data, paused)
-        {
+        let content_shown = self.lock.ui.content_shown();
+        if self.lock.background.on_video_frame(
+            generation,
+            width,
+            height,
+            data,
+            paused,
+            &self.state,
+            content_shown,
+            now,
+        ) {
             self.lock_redraw_all();
         }
     }
@@ -346,16 +389,58 @@ impl App {
         let target_px = ((input::AVATAR_SIZE * max_scale.ceil()) as u32).clamp(96, 512);
         let path = self.state.avatar_path.clone();
         let key = (path.clone(), target_px);
-        if self.lock.avatar_key.as_ref() == Some(&key) {
+        if self.lock.avatar_key.as_ref() == Some(&key)
+            || self.lock.avatar_pending_key.as_ref() == Some(&key)
+        {
             return false;
         }
-        self.lock.avatar = if path.is_empty() {
-            None
-        } else {
-            decode_pixmap_file_cover(Path::new(&path), target_px).map(Rc::new)
-        };
+        self.lock.avatar_generation = self.lock.avatar_generation.wrapping_add(1);
+        let generation = self.lock.avatar_generation;
+        if path.is_empty() {
+            self.lock.avatar_pending_key = None;
+            let changed = self.lock.avatar.take().is_some();
+            self.lock.avatar_key = Some(key);
+            return changed;
+        }
+        let mut changed = false;
+        if self
+            .lock
+            .avatar_key
+            .as_ref()
+            .is_some_and(|(current, _)| current != &path)
+        {
+            self.lock.avatar_key = None;
+            if self.lock.avatar.take().is_some() {
+                changed = true;
+            }
+        }
+        self.lock.avatar_pending_key = Some(key.clone());
+        let tx = self.event_tx.clone();
+        thread::spawn(move || {
+            let result = decode_pixmap_file_cover(Path::new(&path), target_px);
+            let _ = tx.send(super::AppEvent::LockAvatarLoaded(generation, key, result));
+        });
+        changed
+    }
+
+    pub(super) fn lock_handle_avatar_loaded(
+        &mut self,
+        generation: u64,
+        key: (String, u32),
+        result: Option<Pixmap>,
+    ) {
+        if generation != self.lock.avatar_generation {
+            return;
+        }
+        if self.lock.avatar_pending_key.as_ref() != Some(&key) {
+            return;
+        }
+        self.lock.avatar_pending_key = None;
+        self.lock.avatar = result.map(Rc::new);
         self.lock.avatar_key = Some(key);
-        true
+        if self.lock_locked() && !self.lock.surfaces.is_empty() {
+            self.lock_redraw_all();
+        }
     }
 
     pub(super) fn lock_sync_daemon_ui(&mut self, now: Instant, animate: bool) -> bool {
@@ -2308,6 +2393,96 @@ impl Dispatch2<ExtSessionLockSurfaceV1, App> for () {
         } = event
         {
             state.lock_on_configure(proxy, serial, width, height);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stats_redraw_only_for_visible_brightness_changes() {
+        let plain = LockDaemonSignals::default();
+        assert!(!lock_daemon_redraw_needed("stats", false, &plain));
+        assert!(!lock_daemon_redraw_needed("stats", true, &plain));
+        let brightness = LockDaemonSignals {
+            brightness_changed: true,
+            ..Default::default()
+        };
+        assert!(lock_daemon_redraw_needed("stats", false, &brightness));
+        assert!(lock_daemon_redraw_needed("brightness", false, &brightness));
+        let keyboard = LockDaemonSignals {
+            keyboard_brightness_changed: true,
+            ..Default::default()
+        };
+        assert!(lock_daemon_redraw_needed("stats", false, &keyboard));
+        assert!(lock_daemon_redraw_needed(
+            "keyboard_brightness",
+            false,
+            &keyboard
+        ));
+    }
+
+    #[test]
+    fn irrelevant_daemon_messages_skip_lock_redraw() {
+        let plain = LockDaemonSignals::default();
+        for kind in ["bar_ui", "bar_notif", "niri_status"] {
+            assert!(!lock_daemon_redraw_needed(kind, true, &plain));
+        }
+        for kind in [
+            "notifications",
+            "bluetooth",
+            "perf",
+            "rgb",
+            "settings_state",
+        ] {
+            assert!(!lock_daemon_redraw_needed(kind, false, &plain));
+            assert!(lock_daemon_redraw_needed(kind, true, &plain));
+        }
+        let language = LockDaemonSignals {
+            language_changed: true,
+            ..Default::default()
+        };
+        assert!(!lock_daemon_redraw_needed("snapshot", false, &plain));
+        assert!(lock_daemon_redraw_needed("snapshot", false, &language));
+        assert!(lock_daemon_redraw_needed("niri", false, &language));
+    }
+
+    #[test]
+    fn media_audio_and_visualizer_redraw_only_on_lock_relevant_changes() {
+        let plain = LockDaemonSignals::default();
+        assert!(!lock_daemon_redraw_needed("media", false, &plain));
+        assert!(!lock_daemon_redraw_needed("audio", false, &plain));
+        assert!(!lock_daemon_redraw_needed("visualizer", true, &plain));
+        let signals = LockDaemonSignals {
+            playing_changed: true,
+            audio_changed: true,
+            liquid_settings_changed: true,
+            ..Default::default()
+        };
+        assert!(lock_daemon_redraw_needed("media", false, &signals));
+        assert!(lock_daemon_redraw_needed("audio", false, &signals));
+        assert!(lock_daemon_redraw_needed("visualizer", false, &signals));
+    }
+
+    #[test]
+    fn lock_content_messages_always_redraw() {
+        let plain = LockDaemonSignals::default();
+        for kind in [
+            "theme",
+            "transparency",
+            "corner",
+            "net",
+            "bar_lock",
+            "ui_state",
+            "wallpaper_state",
+            "avatar",
+            "blur",
+            "idle",
+            "ipc",
+        ] {
+            assert!(lock_daemon_redraw_needed(kind, false, &plain));
         }
     }
 }

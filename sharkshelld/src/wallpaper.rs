@@ -909,8 +909,7 @@ impl App {
                 match loaded {
                     LoadedMedia::Static {
                         pixmap,
-                        overview_dark,
-                        overview_light,
+                        overview,
                         cache_path,
                         source_path,
                     } => {
@@ -920,9 +919,9 @@ impl App {
                                 cache_path,
                                 source_path,
                             }),
-                            overview: Some(StaticOverview {
-                                dark: Rc::new(overview_dark),
-                                light: Rc::new(overview_light),
+                            overview: overview.map(|(dark, light)| StaticOverview {
+                                dark: Rc::new(dark),
+                                light: Rc::new(light),
                             }),
                         });
                     }
