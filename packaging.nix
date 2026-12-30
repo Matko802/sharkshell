@@ -1,11 +1,12 @@
-{ pkgs, lib }:
+{ pkgs, lib, sourceOnly ? false }:
 let
   version = (lib.importTOML ./sharkshelld/Cargo.toml).package.version;
+  sourceAttrs = lib.optionalAttrs sourceOnly { allowSubstitutes = false; };
 
-  qsConfig = pkgs.runCommand "sharkshell-config-${version}" {
+  qsConfig = pkgs.runCommand "sharkshell-config-${version}" ({
     src = pkgs.lib.cleanSource ./config;
     nativeBuildInputs = [ pkgs.qt6.qtshadertools ];
-  } ''
+  } // sourceAttrs) ''
     mkdir -p $out/quickshell
     cp -r $src/. $out/quickshell/
     chmod -R u+w $out/quickshell/shaders
@@ -13,18 +14,20 @@ let
     test -s $out/quickshell/shaders/liquid.frag.qsb
   '';
 
-  matugenConfig = pkgs.runCommand "sharkshell-matugen-config-${version}" { src = ./matugen; } ''
+  matugenConfig = pkgs.runCommand "sharkshell-matugen-config-${version}" ({
+    src = ./matugen;
+  } // sourceAttrs) ''
     mkdir -p $out/matugen/templates
     cp $src/templates/kitty.conf $src/templates/niri-borders.kdl $src/templates/metrolist.properties $out/matugen/templates/
     sed "s|@TEMPLATE_DIR@|$out/matugen/templates|g" $src/config.toml > $out/matugen/config.toml
   '';
 
-  sharkshelld = pkgs.callPackage ./sharkshelld.nix { };
+  sharkshelld = pkgs.callPackage ./sharkshelld.nix { inherit sourceOnly; };
 
   departureFont = pkgs.nerd-fonts.departure-mono;
   departureFontFile = "${departureFont}/share/fonts/opentype/NerdFonts/DepartureMono/DepartureMonoNerdFont-Regular.otf";
 
-  sharkColorsBin = pkgs.runCommand "shark-colors-${version}" { } ''
+  sharkColorsBin = pkgs.runCommand "shark-colors-${version}" sourceAttrs ''
     mkdir -p $out/bin
     ln -s ${sharkshelld}/bin/shark-colors $out/bin/shark-colors
   '';
@@ -45,7 +48,7 @@ let
     "calculator"
   ];
 
-  sharkshell = pkgs.symlinkJoin {
+  sharkshell = pkgs.symlinkJoin ({
     name = "sharkshell-${version}";
     paths = [ pkgs.quickshell sharkColorsBin sharkshelld ];
     buildInputs = [ pkgs.makeWrapper ];
@@ -115,7 +118,7 @@ let
       license = pkgs.lib.licenses.mit;
       platforms = pkgs.lib.platforms.linux;
     };
-  };
+  } // sourceAttrs);
 in {
   inherit qsConfig sharkshell matugenConfig sharkColorsBin sharkshelld;
 }

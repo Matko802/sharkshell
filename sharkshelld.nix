@@ -1,8 +1,9 @@
-{ pkgs }:
+{ pkgs, sourceOnly ? false }:
 let
   version = (pkgs.lib.importTOML ./sharkshelld/Cargo.toml).package.version;
   departureFontFile = "${pkgs.nerd-fonts.departure-mono}/share/fonts/opentype/NerdFonts/DepartureMono/DepartureMonoNerdFont-Regular.otf";
-  depsSrc = pkgs.runCommand "source" { } ''
+  sourceAttrs = pkgs.lib.optionalAttrs sourceOnly { allowSubstitutes = false; };
+  depsSrc = pkgs.runCommand "source" sourceAttrs ''
     mkdir -p $out/src/gpu
     cp ${./sharkshelld/Cargo.toml} $out/Cargo.toml
     cp ${./sharkshelld/Cargo.lock} $out/Cargo.lock
@@ -14,7 +15,7 @@ let
     printf 'fn main() {}\n' > $out/src/colors.rs
     printf 'fn main() {}\n' > $out/src/gamescope_clipboard.rs
   '';
-  appSrc = pkgs.runCommand "source" { } ''
+  appSrc = pkgs.runCommand "source" sourceAttrs ''
     mkdir -p $out/fonts $out/assets
     cp ${./sharkshelld/Cargo.toml} $out/Cargo.toml
     cp ${./sharkshelld/Cargo.lock} $out/Cargo.lock
@@ -25,7 +26,7 @@ let
     cp ${./config/fonts/material-icons-outlined.otf} $out/fonts/material-icons-outlined.otf
     cp ${./config/assets/watchshark.png} $out/assets/watchshark.png
   '';
-  deps = pkgs.rustPlatform.buildRustPackage {
+  deps = pkgs.rustPlatform.buildRustPackage ({
     pname = "sharkshelld-deps";
     inherit version;
     src = depsSrc;
@@ -38,9 +39,9 @@ let
       mkdir -p $out
       cp -r target/. $out/
     '';
-  };
+  } // sourceAttrs);
 in
-pkgs.rustPlatform.buildRustPackage {
+pkgs.rustPlatform.buildRustPackage ({
   pname = "sharkshelld";
   inherit version;
 
@@ -76,4 +77,4 @@ pkgs.rustPlatform.buildRustPackage {
     platforms = pkgs.lib.platforms.linux;
     mainProgram = "sharkshelld";
   };
-}
+} // sourceAttrs)

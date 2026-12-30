@@ -1,0 +1,48 @@
+name: build
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: cachix/cachix-action@v18
+        with:
+          name: matko802
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Build sharkshell and sharkshelld
+        run: nix build .#sharkshell .#sharkshelld --no-link --print-build-logs
+      - name: Push to Cachix
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: nix path-info -r .#sharkshell .#sharkshelld | xargs -r cachix push matko802
+      - name: Advance release branch
+        if: github.ref == 'refs/heads/main'
+        run: |
+          for attempt in 1 2 3; do
+            git fetch origin release:refs/remotes/origin/release 2>/dev/null || true
+            if git show-ref --verify --quiet refs/remotes/origin/release; then
+              if ! git merge-base --is-ancestor origin/release HEAD; then
+                echo "release already points at a newer commit"
+                exit 0
+              fi
+            fi
+            if git push origin HEAD:refs/heads/release; then
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1

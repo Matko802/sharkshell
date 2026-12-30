@@ -103,6 +103,8 @@ in {
 
   config = lib.mkIf cfg.enable {
     environment.systemPackages = [ cfg.package ] ++ cfg.extraPackages ++ themePackages;
+    nix.settings.extra-substituters = [ "https://matko802.cachix.org" ];
+    nix.settings.extra-trusted-public-keys = [ "matko802.cachix.org-1:XgfwWEXjAMFMhj2ukAN/33IHbXAmJj3A/LPJ4xdgFSk=" ];
     environment.variables.QUICKSHELL_FONT = cfg.fontName;
     environment.sessionVariables = {
       XCURSOR_THEME = "Adwaita";
