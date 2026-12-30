@@ -38,21 +38,32 @@ const HOLD_RELEASE: f32 = 0.01;
 const WAVE_THRESHOLD: f32 = 0.005;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VolumeHit {
+pub enum OsdKind {
+    Volume,
+    Brightness,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OsdHit {
     Icon,
     Slider,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct VolumeOutcome {
+pub type VolumeHit = OsdHit;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OsdOutcome {
     pub redraw: bool,
     pub show_surfaces: bool,
     pub destroy_surfaces: bool,
     pub play_sound: bool,
     pub set_volume: Option<i32>,
+    pub set_brightness: Option<f32>,
     pub toggle_mute: bool,
     pub slider_delta: i64,
 }
+
+pub type VolumeOutcome = OsdOutcome;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SliderGeometry {
@@ -66,7 +77,7 @@ pub struct SliderGeometry {
     pub remaining_opacity: f32,
 }
 
-pub fn outcome_messages(outcome: &VolumeOutcome) -> Vec<serde_json::Value> {
+pub fn outcome_messages(outcome: &OsdOutcome) -> Vec<serde_json::Value> {
     let mut messages = Vec::new();
     if outcome.slider_delta != 0 {
         messages.push(serde_json::json!({
@@ -80,12 +91,26 @@ pub fn outcome_messages(outcome: &VolumeOutcome) -> Vec<serde_json::Value> {
             "value": value
         }));
     }
+    if let Some(value) = outcome.set_brightness {
+        messages.push(serde_json::json!({
+            "op": "brightness.set",
+            "value": value
+        }));
+    }
     if outcome.toggle_mute {
         messages.push(serde_json::json!({
             "op": "audio.toggleMute"
         }));
     }
     messages
+}
+
+fn clamped_brightness(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 fn bezier_eval(values: &[f32; 6], progress: f32) -> f32 {
@@ -291,7 +316,8 @@ struct CardColors {
 }
 
 #[derive(Clone, Debug)]
-pub struct VolumeOsd {
+pub struct Osd {
+    kind: OsdKind,
     arm_at: Instant,
     shown: bool,
     enter_pending: bool,
@@ -325,9 +351,10 @@ pub struct VolumeOsd {
     slider_visual: ScalarAnim,
 }
 
-impl VolumeOsd {
-    pub fn new(now: Instant) -> Self {
-        VolumeOsd {
+impl Osd {
+    fn new(kind: OsdKind, now: Instant) -> Self {
+        Osd {
+            kind,
             arm_at: now + ARM_DELAY,
             shown: false,
             enter_pending: false,
@@ -362,19 +389,21 @@ impl VolumeOsd {
         }
     }
 
-    pub fn on_audio(
+    fn on_change(
         &mut self,
         now: Instant,
-        prev: &AudioState,
-        next: &AudioState,
+        prev: f32,
+        next: f32,
+        changed: bool,
         locked: bool,
         control_open: bool,
         slider_drags: i64,
-    ) -> VolumeOutcome {
+    ) -> OsdOutcome {
         self.last_now = now;
-        let clamped = clamped_from_audio(next);
+        let prev = prev.clamp(0.0, 1.0);
+        let clamped = next.clamp(0.0, 1.0);
         self.last_clamped = clamped;
-        let old_shown = self.shown_from(clamped_from_audio(prev), now);
+        let old_shown = self.shown_from(prev, now);
         if self.held && (clamped - self.held_value).abs() <= HOLD_RELEASE {
             self.held = false;
             self.hold_until = None;
@@ -391,9 +420,8 @@ impl VolumeOsd {
                 self.pulse(now);
             }
         }
-        let changed = prev.vol != next.vol || prev.muted != next.muted;
         if now < self.arm_at || locked || control_open || !changed {
-            return VolumeOutcome::default();
+            return OsdOutcome::default();
         }
         let was_visible = self.visible(now);
         let was_shown = self.shown;
@@ -405,24 +433,40 @@ impl VolumeOsd {
         } else if !was_shown {
             self.start_open(now);
         }
-        let play_sound = slider_drags == 0
+        let play_sound = self.kind == OsdKind::Volume
+            && slider_drags == 0
             && self
                 .last_sound
                 .map_or(true, |last| now.saturating_duration_since(last) >= SOUND_DEBOUNCE);
         if play_sound {
             self.last_sound = Some(now);
         }
-        VolumeOutcome {
+        OsdOutcome {
             redraw: true,
             show_surfaces: true,
             play_sound,
-            ..VolumeOutcome::default()
+            ..OsdOutcome::default()
         }
     }
 
-    pub fn tick(&mut self, now: Instant) -> VolumeOutcome {
+    fn set_value_outcome(&self, redraw: bool, value: f32, slider_delta: i64) -> OsdOutcome {
+        let value = value.clamp(0.0, 1.0);
+        let (set_volume, set_brightness) = match self.kind {
+            OsdKind::Volume => (Some(round_pct(value)), None),
+            OsdKind::Brightness => (None, Some(value)),
+        };
+        OsdOutcome {
+            redraw,
+            set_volume,
+            set_brightness,
+            slider_delta,
+            ..OsdOutcome::default()
+        }
+    }
+
+    pub fn tick(&mut self, now: Instant) -> OsdOutcome {
         self.last_now = now;
-        let mut outcome = VolumeOutcome::default();
+        let mut outcome = OsdOutcome::default();
         if self.shown {
             if let Some(hide_at) = self.hide_at {
                 if now >= hide_at {
@@ -661,8 +705,8 @@ impl VolumeOsd {
         }
     }
 
-    fn resolve_colors(&mut self, audio: &AudioState, theme: &Theme, now: Instant) -> CardColors {
-        let muted = audio.muted || audio.vol <= 0;
+    fn resolve_colors(&mut self, alert: bool, theme: &Theme, now: Instant) -> CardColors {
+        let muted = alert;
         let card = theme.surface_container.with_alpha(theme.surface_alpha());
         let circle = if muted {
             theme.error_container
@@ -725,32 +769,32 @@ impl VolumeOsd {
         }
     }
 
-    pub fn hit_at(&self, x: f32, y: f32) -> Option<VolumeHit> {
+    pub fn hit_at(&self, x: f32, y: f32) -> Option<OsdHit> {
         if (14.0..50.0).contains(&x) && (10.0..46.0).contains(&y) {
-            Some(VolumeHit::Icon)
+            Some(OsdHit::Icon)
         } else if (64.0..306.0).contains(&x) && (10.0..46.0).contains(&y) {
-            Some(VolumeHit::Slider)
+            Some(OsdHit::Slider)
         } else {
             None
         }
     }
 
-    pub fn slider_shown(&self, audio: &AudioState, now: Instant) -> f32 {
-        self.shown_from(clamped_from_audio(audio), now)
+    pub fn slider_shown(&self, value: f32, now: Instant) -> f32 {
+        self.shown_from(value.clamp(0.0, 1.0), now)
     }
 
     pub fn slider_geometry(
         &self,
         width: f32,
         scale: f32,
-        audio: &AudioState,
+        value: f32,
         now: Instant,
     ) -> SliderGeometry {
         let track_h = even(SLIDER_HEIGHT / 6.0, scale);
         let handle_w = even(SLIDER_HEIGHT / 9.0, scale);
         let handle_h = even(SLIDER_HEIGHT / 2.0, scale);
         let gap = snap(SLIDER_HEIGHT / 6.0, scale);
-        let visual = self.visual_value(audio, now);
+        let visual = self.visual_value(value, now);
         let clamped_x = (visual * width).clamp(0.0, width);
         let handle_x = snap(clamped_x - handle_w / 2.0, scale);
         let fill = (handle_x - gap).max(0.0);
@@ -794,21 +838,15 @@ impl VolumeOsd {
         (elapsed / cycle).rem_euclid(1.0)
     }
 
-    pub fn pointer_press(
-        &mut self,
-        x: f32,
-        y: f32,
-        audio: &AudioState,
-        now: Instant,
-    ) -> VolumeOutcome {
+    fn pointer_press(&mut self, x: f32, y: f32, value: f32, now: Instant) -> OsdOutcome {
         self.last_now = now;
-        self.last_clamped = clamped_from_audio(audio);
+        self.last_clamped = value.clamp(0.0, 1.0);
         match self.hit_at(x, y) {
-            Some(VolumeHit::Icon) => {
+            Some(OsdHit::Icon) => {
                 self.pressed_icon = true;
-                VolumeOutcome::default()
+                OsdOutcome::default()
             }
-            Some(VolumeHit::Slider) => {
+            Some(OsdHit::Slider) => {
                 self.pressed_icon = false;
                 self.drag_value = ((x - SLIDER_X) / SLIDER_WIDTH).clamp(0.0, 1.0);
                 self.held = false;
@@ -816,49 +854,29 @@ impl VolumeOsd {
                 self.dragging = true;
                 self.hide_at = Some(now + HIDE_DELAY);
                 self.raise_drag_wave(now);
-                VolumeOutcome {
-                    redraw: true,
-                    set_volume: Some(round_pct(self.drag_value)),
-                    slider_delta: 1,
-                    ..VolumeOutcome::default()
-                }
+                self.set_value_outcome(true, self.drag_value, 1)
             }
             None => {
                 self.pressed_icon = false;
-                VolumeOutcome::default()
+                OsdOutcome::default()
             }
         }
     }
 
-    pub fn pointer_motion(
-        &mut self,
-        x: f32,
-        audio: &AudioState,
-        now: Instant,
-    ) -> VolumeOutcome {
+    fn pointer_motion(&mut self, x: f32, value: f32, now: Instant) -> OsdOutcome {
         self.last_now = now;
-        self.last_clamped = clamped_from_audio(audio);
+        self.last_clamped = value.clamp(0.0, 1.0);
         if !self.dragging {
-            return VolumeOutcome::default();
+            return OsdOutcome::default();
         }
         self.drag_value = ((x - SLIDER_X) / SLIDER_WIDTH).clamp(0.0, 1.0);
         self.hide_at = Some(now + HIDE_DELAY);
-        VolumeOutcome {
-            redraw: true,
-            set_volume: Some(round_pct(self.drag_value)),
-            ..VolumeOutcome::default()
-        }
+        self.set_value_outcome(true, self.drag_value, 0)
     }
 
-    pub fn pointer_release(
-        &mut self,
-        x: f32,
-        y: f32,
-        audio: &AudioState,
-        now: Instant,
-    ) -> VolumeOutcome {
+    fn pointer_release(&mut self, x: f32, y: f32, value: f32, now: Instant) -> OsdOutcome {
         self.last_now = now;
-        let clamped = clamped_from_audio(audio);
+        let clamped = value.clamp(0.0, 1.0);
         self.last_clamped = clamped;
         if self.dragging {
             let drag = self.drag_value.clamp(0.0, 1.0);
@@ -875,22 +893,22 @@ impl VolumeOsd {
             self.set_visual(drag, target, now);
             self.pulse(now);
             self.pressed_icon = false;
-            VolumeOutcome {
+            OsdOutcome {
                 redraw: true,
                 slider_delta: -1,
-                ..VolumeOutcome::default()
+                ..OsdOutcome::default()
             }
         } else {
-            let clicked = self.pressed_icon && self.hit_at(x, y) == Some(VolumeHit::Icon);
+            let clicked = self.pressed_icon && self.hit_at(x, y) == Some(OsdHit::Icon);
             self.pressed_icon = false;
-            VolumeOutcome {
-                toggle_mute: clicked,
-                ..VolumeOutcome::default()
+            OsdOutcome {
+                toggle_mute: clicked && self.kind == OsdKind::Volume,
+                ..OsdOutcome::default()
             }
         }
     }
 
-    pub fn pointer_cancel(&mut self) -> VolumeOutcome {
+    pub fn pointer_cancel(&mut self) -> OsdOutcome {
         if self.dragging {
             let drag = self.drag_value.clamp(0.0, 1.0);
             self.dragging = false;
@@ -903,22 +921,22 @@ impl VolumeOsd {
             self.set_visual(drag, target, self.last_now);
             self.pulse(self.last_now);
             self.pressed_icon = false;
-            VolumeOutcome {
+            OsdOutcome {
                 redraw: true,
                 slider_delta: -1,
-                ..VolumeOutcome::default()
+                ..OsdOutcome::default()
             }
         } else {
             self.pressed_icon = false;
-            VolumeOutcome::default()
+            OsdOutcome::default()
         }
     }
 
-    pub fn wheel(&mut self, up: bool, audio: &AudioState, now: Instant) -> VolumeOutcome {
+    fn wheel(&mut self, up: bool, value: f32, now: Instant) -> OsdOutcome {
         self.last_now = now;
-        let clamped = clamped_from_audio(audio);
+        let clamped = value.clamp(0.0, 1.0);
         self.last_clamped = clamped;
-        let from = self.visual_value(audio, now);
+        let from = self.visual_value(value, now);
         let base = if self.held_active(now) {
             self.held_value
         } else if self.dragging {
@@ -937,20 +955,16 @@ impl VolumeOsd {
             self.set_visual(from, target, now);
         }
         self.pulse(now);
-        VolumeOutcome {
-            redraw: true,
-            set_volume: Some(round_pct(next)),
-            ..VolumeOutcome::default()
-        }
+        self.set_value_outcome(true, next, 0)
     }
 
     pub fn is_dragging(&self) -> bool {
         self.dragging
     }
 
-    pub fn dismiss(&mut self, now: Instant) -> VolumeOutcome {
+    pub fn dismiss(&mut self, now: Instant) -> OsdOutcome {
         if !self.shown {
-            return VolumeOutcome::default();
+            return OsdOutcome::default();
         }
         self.shown = false;
         self.hide_at = None;
@@ -960,9 +974,9 @@ impl VolumeOsd {
         self.card_opacity.retarget(0.0, now, CARD_ANIM_DURATION);
         self.card_scale
             .retarget(HIDDEN_SCALE, now, CARD_ANIM_DURATION);
-        VolumeOutcome {
+        OsdOutcome {
             redraw: true,
-            ..VolumeOutcome::default()
+            ..OsdOutcome::default()
         }
     }
 
@@ -1003,11 +1017,11 @@ impl VolumeOsd {
         }
     }
 
-    fn visual_value(&self, audio: &AudioState, now: Instant) -> f32 {
+    fn visual_value(&self, value: f32, now: Instant) -> f32 {
         if self.dragging {
             self.drag_value.clamp(0.0, 1.0)
         } else if !self.ready {
-            self.slider_shown(audio, now)
+            self.shown_from(value.clamp(0.0, 1.0), now)
         } else {
             self.slider_visual.eval(now)
         }
@@ -1058,9 +1072,245 @@ impl VolumeOsd {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct VolumeOsd {
+    inner: Osd,
+}
+
+impl VolumeOsd {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            inner: Osd::new(OsdKind::Volume, now),
+        }
+    }
+
+    pub fn on_audio(
+        &mut self,
+        now: Instant,
+        prev: &AudioState,
+        next: &AudioState,
+        locked: bool,
+        control_open: bool,
+        slider_drags: i64,
+    ) -> VolumeOutcome {
+        let prev_value = clamped_from_audio(prev);
+        let next_value = clamped_from_audio(next);
+        let changed = prev.vol != next.vol || prev.muted != next.muted;
+        self.inner
+            .on_change(now, prev_value, next_value, changed, locked, control_open, slider_drags)
+    }
+
+    pub fn pointer_press(
+        &mut self,
+        x: f32,
+        y: f32,
+        audio: &AudioState,
+        now: Instant,
+    ) -> VolumeOutcome {
+        self.inner
+            .pointer_press(x, y, clamped_from_audio(audio), now)
+    }
+
+    pub fn pointer_motion(
+        &mut self,
+        x: f32,
+        audio: &AudioState,
+        now: Instant,
+    ) -> VolumeOutcome {
+        self.inner.pointer_motion(x, clamped_from_audio(audio), now)
+    }
+
+    pub fn pointer_release(
+        &mut self,
+        x: f32,
+        y: f32,
+        audio: &AudioState,
+        now: Instant,
+    ) -> VolumeOutcome {
+        self.inner
+            .pointer_release(x, y, clamped_from_audio(audio), now)
+    }
+
+    pub fn wheel(&mut self, up: bool, audio: &AudioState, now: Instant) -> VolumeOutcome {
+        self.inner.wheel(up, clamped_from_audio(audio), now)
+    }
+
+    pub fn slider_shown(&self, audio: &AudioState, now: Instant) -> f32 {
+        self.inner.slider_shown(clamped_from_audio(audio), now)
+    }
+
+    pub fn slider_geometry(
+        &self,
+        width: f32,
+        scale: f32,
+        audio: &AudioState,
+        now: Instant,
+    ) -> SliderGeometry {
+        self.inner
+            .slider_geometry(width, scale, clamped_from_audio(audio), now)
+    }
+}
+
+impl std::ops::Deref for VolumeOsd {
+    type Target = Osd;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for VolumeOsd {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct BrightnessOsd {
+    inner: Osd,
+}
+
+impl BrightnessOsd {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            inner: Osd::new(OsdKind::Brightness, now),
+        }
+    }
+
+    pub fn on_brightness(
+        &mut self,
+        now: Instant,
+        prev: f32,
+        next: f32,
+        available: bool,
+        locked: bool,
+        control_open: bool,
+    ) -> OsdOutcome {
+        let prev_value = clamped_brightness(prev);
+        let next_value = clamped_brightness(next);
+        let changed = available && (next_value - prev_value).abs() > 0.0005;
+        self.inner
+            .on_change(now, prev_value, next_value, changed, locked, control_open, 0)
+    }
+
+    pub fn pointer_press(
+        &mut self,
+        x: f32,
+        y: f32,
+        brightness: f32,
+        now: Instant,
+    ) -> OsdOutcome {
+        self.inner
+            .pointer_press(x, y, clamped_brightness(brightness), now)
+    }
+
+    pub fn pointer_motion(
+        &mut self,
+        x: f32,
+        brightness: f32,
+        now: Instant,
+    ) -> OsdOutcome {
+        self.inner
+            .pointer_motion(x, clamped_brightness(brightness), now)
+    }
+
+    pub fn pointer_release(
+        &mut self,
+        x: f32,
+        y: f32,
+        brightness: f32,
+        now: Instant,
+    ) -> OsdOutcome {
+        self.inner
+            .pointer_release(x, y, clamped_brightness(brightness), now)
+    }
+
+    pub fn wheel(&mut self, up: bool, brightness: f32, now: Instant) -> OsdOutcome {
+        self.inner
+            .wheel(up, clamped_brightness(brightness), now)
+    }
+}
+
+impl std::ops::Deref for BrightnessOsd {
+    type Target = Osd;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for BrightnessOsd {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
+}
+
 pub fn draw_volume_surface(
     audio: &AudioState,
     osd: &mut VolumeOsd,
+    fonts: &Fonts,
+    icons: &mut IconCache,
+    theme: &Theme,
+    surface_width: f32,
+    surface_height: f32,
+    scale: f32,
+    now: Instant,
+    reuse: Option<Pixmap>,
+) -> Pixmap {
+    let value = clamped_from_audio(audio);
+    let alert = audio.muted || audio.vol <= 0;
+    draw_osd_surface(
+        value,
+        audio.icon(),
+        alert,
+        &mut osd.inner,
+        fonts,
+        icons,
+        theme,
+        surface_width,
+        surface_height,
+        scale,
+        now,
+        reuse,
+    )
+}
+
+pub fn draw_brightness_surface(
+    brightness: f32,
+    osd: &mut BrightnessOsd,
+    fonts: &Fonts,
+    icons: &mut IconCache,
+    theme: &Theme,
+    surface_width: f32,
+    surface_height: f32,
+    scale: f32,
+    now: Instant,
+    reuse: Option<Pixmap>,
+) -> Pixmap {
+    let value = clamped_brightness(brightness);
+    let icon = crate::bar::control_center::brightness_icon(value);
+    draw_osd_surface(
+        value,
+        icon,
+        false,
+        &mut osd.inner,
+        fonts,
+        icons,
+        theme,
+        surface_width,
+        surface_height,
+        scale,
+        now,
+        reuse,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_osd_surface(
+    value: f32,
+    icon: &str,
+    alert: bool,
+    osd: &mut Osd,
     fonts: &Fonts,
     icons: &mut IconCache,
     theme: &Theme,
@@ -1078,11 +1328,11 @@ pub fn draw_volume_surface(
         _ => Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
     };
     surface.fill(tiny_skia::Color::TRANSPARENT);
-    let colors = osd.resolve_colors(audio, theme, now);
-    let geometry = osd.slider_geometry(SLIDER_WIDTH, s, audio, now);
+    let colors = osd.resolve_colors(alert, theme, now);
+    let geometry = osd.slider_geometry(SLIDER_WIDTH, s, value, now);
     let wave_amount = osd.wave_amount(now);
     let wave_phase = osd.wave_phase(now);
-    let shown = osd.slider_shown(audio, now);
+    let shown = osd.slider_shown(value, now);
     let label = format!(
         "{}",
         (shown.clamp(0.0, 1.0) * 100.0).round().max(0.0) as i32
@@ -1123,7 +1373,7 @@ pub fn draw_volume_surface(
         (radius * s - 1.0).max(0.0),
     );
     painter.fill_rrect(14.0, 10.0, 36.0, 36.0, radius, colors.circle);
-    painter.draw_material_icon(audio.icon(), 32.0, 28.0, 20.0, colors.icon);
+    painter.draw_material_icon(icon, 32.0, 28.0, 20.0, colors.icon);
     let cy = 10.0 + SLIDER_HEIGHT / 2.0;
     let rem_w = (SLIDER_WIDTH - geometry.remaining_x).max(0.0);
     if rem_w > 0.0 && geometry.remaining_opacity > 0.0 {
@@ -1467,6 +1717,69 @@ mod tests {
         assert!(VOLUME_SOUND_SCRIPT.contains("XDG_DATA_DIRS"));
         assert!(VOLUME_SOUND_SCRIPT.contains("pw-play"));
         assert!(VOLUME_SOUND_SCRIPT.contains("paplay"));
+    }
+
+    #[test]
+    fn brightness_trigger_drag_wheel_and_icon_click_are_silent() {
+        let t0 = Instant::now();
+        let armed = t0 + Duration::from_millis(1500);
+        let mut osd = BrightnessOsd::new(t0);
+        let out = osd.on_brightness(
+            armed - Duration::from_millis(1),
+            0.2,
+            0.3,
+            true,
+            false,
+            false,
+        );
+        assert!(!out.show_surfaces && !out.play_sound);
+        let out = osd.on_brightness(armed, 0.2, 0.3, false, false, false);
+        assert!(!out.show_surfaces);
+        let out = osd.on_brightness(armed, 0.2, 0.3, true, true, false);
+        assert!(!out.show_surfaces);
+        let out = osd.on_brightness(armed, 0.2, 0.3, true, false, true);
+        assert!(!out.show_surfaces);
+        let out = osd.on_brightness(armed, 0.2, 0.3, true, false, false);
+        assert!(out.show_surfaces && out.redraw && !out.play_sound);
+        assert!(osd.enter_pending());
+        osd.begin_enter(armed);
+        osd.mark_ready();
+        assert_eq!(osd.hit_at(30.0, 28.0), Some(OsdHit::Icon));
+        let press = osd.pointer_press(30.0, 28.0, 0.3, armed);
+        assert!(!press.toggle_mute && !press.redraw);
+        let release = osd.pointer_release(30.0, 28.0, 0.3, armed);
+        assert!(!release.toggle_mute && !release.redraw);
+        let press = osd.pointer_press(
+            card_x_for_slider(0.25),
+            28.0,
+            0.3,
+            armed + Duration::from_millis(10),
+        );
+        assert_eq!(press.set_brightness, Some(0.25));
+        assert_eq!(press.set_volume, None);
+        assert_eq!(press.slider_delta, 1);
+        assert_eq!(
+            outcome_messages(&press),
+            vec![
+                serde_json::json!({"op": "ui.control.sliderDrags", "delta": 1}),
+                serde_json::json!({"op": "brightness.set", "value": 0.25})
+            ]
+        );
+        let motion = osd.pointer_motion(
+            card_x_for_slider(0.6),
+            0.3,
+            armed + Duration::from_millis(20),
+        );
+        assert!((motion.set_brightness.unwrap() - 0.6).abs() < 0.001);
+        let release = osd.pointer_release(
+            card_x_for_slider(0.6),
+            28.0,
+            0.3,
+            armed + Duration::from_millis(30),
+        );
+        assert_eq!(release.slider_delta, -1);
+        let wheel = osd.wheel(true, 0.3, armed + Duration::from_millis(40));
+        assert!((wheel.set_brightness.unwrap() - 0.65).abs() < 0.001);
     }
 
     #[test]

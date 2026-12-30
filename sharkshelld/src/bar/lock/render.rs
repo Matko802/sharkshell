@@ -13,7 +13,10 @@ use crate::bar::control_center::{
 use crate::bar::draw::{self, Painter};
 use crate::bar::icons::{Fonts, IconCache};
 use crate::bar::model::{BatteryState, Color, DaemonState, Theme};
-use crate::bar::volume_osd::{draw_volume_surface, CARD_HEIGHT as VOL_CARD_H, CARD_WIDTH as VOL_CARD_W};
+use crate::bar::osd::{
+    draw_brightness_surface, draw_volume_surface, CARD_HEIGHT as OSD_CARD_H,
+    CARD_WIDTH as OSD_CARD_W,
+};
 
 const CLOCK_PX: f32 = 96.0;
 const USERNAME_PX: f32 = 14.0;
@@ -114,8 +117,10 @@ pub(super) struct LockScene<'a> {
     pub control_cache: &'a mut Option<Pixmap>,
     pub control_layout: &'a mut Option<ControlLayout>,
     pub power: &'a mut PowerMenu,
-    pub volume_osd: &'a mut super::super::volume_osd::VolumeOsd,
+    pub volume_osd: &'a mut super::super::osd::VolumeOsd,
     pub volume_cache: &'a mut Option<Pixmap>,
+    pub brightness_osd: &'a mut super::super::osd::BrightnessOsd,
+    pub brightness_cache: &'a mut Option<Pixmap>,
 }
 
 pub(super) fn draw_lock_scene(
@@ -151,6 +156,8 @@ pub(super) fn draw_lock_scene(
         power,
         volume_osd,
         volume_cache,
+        brightness_osd,
+        brightness_cache,
     } = scene;
     let theme = &state.theme;
     let control_draw = if ui.menu_visible(now) {
@@ -181,7 +188,7 @@ pub(super) fn draw_lock_scene(
         control_cache.take();
         None
     };
-    let vol_h = VOL_CARD_H + 64.0;
+    let osd_h = OSD_CARD_H + 64.0;
     let volume_draw = if volume_osd.visible(now) {
         let reuse = volume_cache.take();
         let pix = draw_volume_surface(
@@ -190,17 +197,38 @@ pub(super) fn draw_lock_scene(
             fonts,
             icons,
             theme,
-            VOL_CARD_W,
-            vol_h,
+            OSD_CARD_W,
+            osd_h,
             scale,
             now,
             reuse,
         );
-        let x = (width - VOL_CARD_W) / 2.0;
-        let y = height - vol_h;
+        let x = (width - OSD_CARD_W) / 2.0;
+        let y = height - osd_h;
         Some((pix, x, y))
     } else {
         volume_cache.take();
+        None
+    };
+    let brightness_draw = if brightness_osd.visible(now) {
+        let reuse = brightness_cache.take();
+        let pix = draw_brightness_surface(
+            state.brightness,
+            brightness_osd,
+            fonts,
+            icons,
+            theme,
+            OSD_CARD_W,
+            osd_h,
+            scale,
+            now,
+            reuse,
+        );
+        let x = (width - OSD_CARD_W) / 2.0;
+        let y = height - osd_h;
+        Some((pix, x, y))
+    } else {
+        brightness_cache.take();
         None
     };
     let mut painter = Painter::new(pixmap, scale, fonts, icons);
@@ -297,6 +325,11 @@ pub(super) fn draw_lock_scene(
         let rc = Rc::new(pix);
         painter.draw_pixmap_at_opacity(&rc, x, y, 1.0);
         *volume_cache = Rc::try_unwrap(rc).ok();
+    }
+    if let Some((pix, x, y)) = brightness_draw {
+        let rc = Rc::new(pix);
+        painter.draw_pixmap_at_opacity(&rc, x, y, 1.0);
+        *brightness_cache = Rc::try_unwrap(rc).ok();
     }
     if let Some((pix, card, opacity)) = control_draw {
         if opacity > 0.0 {

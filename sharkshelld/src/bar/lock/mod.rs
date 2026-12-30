@@ -33,7 +33,7 @@ use super::control_center::{
 };
 use super::model::DaemonState;
 use super::settings_menu::{decode_pixmap_file_cover, send_daemon, spawn_ipc};
-use super::volume_osd::{outcome_messages, VolumeHit, VolumeOsd, VolumeOutcome};
+use super::osd::{outcome_messages, BrightnessOsd, OsdHit, OsdOutcome, VolumeOsd};
 use super::{App, ScaleState, SurfaceBuffers};
 use crate::wallpaper_media::LoadedMedia;
 use auth::{AuthResult, AuthState};
@@ -61,6 +61,7 @@ pub(crate) struct LockSurface {
     control_cache: Option<Pixmap>,
     control_layout: Option<ControlLayout>,
     volume_cache: Option<Pixmap>,
+    brightness_cache: Option<Pixmap>,
 }
 
 pub(crate) struct LockRuntime {
@@ -91,6 +92,8 @@ pub(crate) struct LockRuntime {
     power_pressed: Option<usize>,
     pub(crate) volume_osd: VolumeOsd,
     volume_pressed: bool,
+    pub(crate) brightness_osd: BrightnessOsd,
+    brightness_pressed: bool,
 }
 
 impl LockRuntime {
@@ -123,6 +126,8 @@ impl LockRuntime {
             power_pressed: None,
             volume_osd: VolumeOsd::new(Instant::now()),
             volume_pressed: false,
+            brightness_osd: BrightnessOsd::new(Instant::now()),
+            brightness_pressed: false,
         }
     }
 }
@@ -479,6 +484,7 @@ impl App {
             control_cache: None,
             control_layout: None,
             volume_cache: None,
+            brightness_cache: None,
         });
         let _ = self.lock_sync_background(Instant::now());
     }
@@ -590,7 +596,14 @@ impl App {
                 }
             }
         };
-        let (scratch, mut blur_cache, mut control_cache, mut control_layout, mut volume_cache) = self
+        let (
+            scratch,
+            mut blur_cache,
+            mut control_cache,
+            mut control_layout,
+            mut volume_cache,
+            mut brightness_cache,
+        ) = self
             .lock
             .surfaces
             .get_mut(index)
@@ -601,9 +614,10 @@ impl App {
                     surface.control_cache.take(),
                     surface.control_layout.take(),
                     surface.volume_cache.take(),
+                    surface.brightness_cache.take(),
                 )
             })
-            .unwrap_or((None, None, None, None, None));
+            .unwrap_or((None, None, None, None, None, None));
         let scene = render::LockScene {
             width: logical_w as f32,
             height: logical_h as f32,
@@ -626,6 +640,8 @@ impl App {
             power: &mut self.lock.power,
             volume_osd: &mut self.lock.volume_osd,
             volume_cache: &mut volume_cache,
+            brightness_osd: &mut self.lock.brightness_osd,
+            brightness_cache: &mut brightness_cache,
         };
         let pixmap = render::draw_lock_scene(scene, scratch, px_w, px_h);
         let wrote = {
@@ -651,6 +667,7 @@ impl App {
             surface.control_cache = control_cache;
             surface.control_layout = control_layout;
             surface.volume_cache = volume_cache;
+            surface.brightness_cache = brightness_cache;
         }
         if !wrote {
             if let Some(surface) = self.lock.surfaces.get_mut(index) {
@@ -739,9 +756,11 @@ impl App {
         self.lock.power_pressed = None;
         self.lock.volume_osd.reset_hidden(Instant::now());
         self.lock.volume_pressed = false;
+        self.lock.brightness_osd.reset_hidden(Instant::now());
+        self.lock.brightness_pressed = false;
     }
 
-    pub(crate) fn apply_lock_volume_outcome(&mut self, outcome: VolumeOutcome, _now: Instant) {
+    fn apply_lock_osd_outcome(&mut self, outcome: OsdOutcome, _now: Instant) {
         if outcome.slider_delta != 0 {
             self.state.control_slider_drags = apply_slider_drag_delta(
                 self.state.control_slider_drags,
@@ -759,6 +778,38 @@ impl App {
         }
     }
 
+    pub(crate) fn apply_lock_volume_outcome(&mut self, outcome: OsdOutcome, now: Instant) {
+        self.apply_lock_osd_outcome(outcome, now);
+    }
+
+    pub(crate) fn apply_lock_brightness_outcome(&mut self, outcome: OsdOutcome, now: Instant) {
+        self.apply_lock_osd_outcome(outcome, now);
+    }
+
+    fn lock_osd_local(
+        &self,
+        index: usize,
+        x: f32,
+        y: f32,
+        visible: bool,
+        card_rect: (f32, f32, f32, f32),
+    ) -> Option<(f32, f32)> {
+        let (width, height, _) = self.lock_surface_geometry(index)?;
+        if !self.lock.ui.content_shown() || !visible {
+            return None;
+        }
+        let osd_h = super::osd::CARD_HEIGHT + 64.0;
+        let origin_x = (width - super::osd::CARD_WIDTH) / 2.0;
+        let origin_y = height - osd_h;
+        let (_, card_y, card_w, card_h) = card_rect;
+        let lx = x - origin_x;
+        let ly = y - origin_y - card_y;
+        if lx < 0.0 || lx >= card_w || ly < 0.0 || ly >= card_h {
+            return None;
+        }
+        Some((lx, ly))
+    }
+
     fn lock_volume_local(
         &self,
         index: usize,
@@ -766,21 +817,39 @@ impl App {
         y: f32,
         now: Instant,
     ) -> Option<(f32, f32)> {
-        let (width, height, _) = self.lock_surface_geometry(index)?;
-        if !self.lock.ui.content_shown() || !self.lock.volume_osd.visible(now) {
-            return None;
-        }
-        let vol_h = super::volume_osd::CARD_HEIGHT + 64.0;
-        let origin_x = (width - super::volume_osd::CARD_WIDTH) / 2.0;
-        let origin_y = height - vol_h;
-        let (_, card_y, card_w, card_h) =
-            self.lock.volume_osd.card_rect(super::volume_osd::CARD_WIDTH, vol_h, now);
-        let lx = x - origin_x;
-        let ly = y - origin_y - card_y;
-        if lx < 0.0 || lx >= card_w || ly < 0.0 || ly >= card_h {
-            return None;
-        }
-        Some((lx, ly))
+        let osd_h = super::osd::CARD_HEIGHT + 64.0;
+        let card_rect =
+            self.lock
+                .volume_osd
+                .card_rect(super::osd::CARD_WIDTH, osd_h, now);
+        self.lock_osd_local(
+            index,
+            x,
+            y,
+            self.lock.volume_osd.visible(now),
+            card_rect,
+        )
+    }
+
+    fn lock_brightness_local(
+        &self,
+        index: usize,
+        x: f32,
+        y: f32,
+        now: Instant,
+    ) -> Option<(f32, f32)> {
+        let osd_h = super::osd::CARD_HEIGHT + 64.0;
+        let card_rect =
+            self.lock
+                .brightness_osd
+                .card_rect(super::osd::CARD_WIDTH, osd_h, now);
+        self.lock_osd_local(
+            index,
+            x,
+            y,
+            self.lock.brightness_osd.visible(now),
+            card_rect,
+        )
     }
 
     fn lock_power_activate(&mut self, kind: power::PowerKind, now: Instant) {
@@ -1029,6 +1098,25 @@ impl App {
                 pointer = true;
             }
         }
+        if self.lock.brightness_osd.is_dragging() {
+            if let Some((lx, _)) = self.lock_brightness_local(index, x, y, now) {
+                let outcome = self
+                    .lock
+                    .brightness_osd
+                    .pointer_motion(lx, self.state.brightness, now);
+                if outcome.redraw {
+                    redraw = true;
+                }
+                for message in outcome_messages(&outcome) {
+                    send_daemon(message);
+                }
+                pointer = true;
+            }
+        } else if let Some((lx, ly)) = self.lock_brightness_local(index, x, y, now) {
+            if self.lock.brightness_osd.hit_at(lx, ly).is_some() {
+                pointer = true;
+            }
+        }
         if self.state.ui.power_open && self.lock.power.visible() {
             let (width, _, _) = self.lock_surface_geometry(index).unwrap_or((0.0, 0.0, 1.0));
             let count = self.lock.power.entries().len();
@@ -1150,6 +1238,17 @@ impl App {
             None
         };
         self.lock.top_pressed = None;
+        if let Some((lx, ly)) = self.lock_brightness_local(index, x, y, now) {
+            if self.lock.brightness_osd.hit_at(lx, ly).is_some() {
+                let outcome = self
+                    .lock
+                    .brightness_osd
+                    .pointer_press(lx, ly, self.state.brightness, now);
+                self.lock.brightness_pressed = true;
+                self.apply_lock_brightness_outcome(outcome, now);
+                return;
+            }
+        }
         if let Some((lx, ly)) = self.lock_volume_local(index, x, y, now) {
             if self.lock.volume_osd.hit_at(lx, ly).is_some() {
                 let outcome = self.lock.volume_osd.pointer_press(lx, ly, &self.state.audio, now);
@@ -1227,6 +1326,18 @@ impl App {
         now: Instant,
         screen: Option<&str>,
     ) {
+        if self.lock.brightness_pressed || self.lock.brightness_osd.is_dragging() {
+            self.lock.brightness_pressed = false;
+            let (lx, ly) = self
+                .lock_brightness_local(index, x, y, now)
+                .unwrap_or((-1.0, -1.0));
+            let outcome = self
+                .lock
+                .brightness_osd
+                .pointer_release(lx, ly, self.state.brightness, now);
+            self.apply_lock_brightness_outcome(outcome, now);
+            return;
+        }
         if self.lock.volume_pressed || self.lock.volume_osd.is_dragging() {
             self.lock.volume_pressed = false;
             let (lx, ly) = self
@@ -1396,8 +1507,18 @@ impl App {
         if notches == 0.0 {
             return;
         }
+        if let Some((lx, ly)) = self.lock_brightness_local(index, x, y, now) {
+            if self.lock.brightness_osd.hit_at(lx, ly) == Some(OsdHit::Slider) {
+                let outcome = self
+                    .lock
+                    .brightness_osd
+                    .wheel(up, self.state.brightness, now);
+                self.apply_lock_brightness_outcome(outcome, now);
+                return;
+            }
+        }
         if let Some((lx, ly)) = self.lock_volume_local(index, x, y, now) {
-            if self.lock.volume_osd.hit_at(lx, ly) == Some(VolumeHit::Slider) {
+            if self.lock.volume_osd.hit_at(lx, ly) == Some(OsdHit::Slider) {
                 let outcome = self.lock.volume_osd.wheel(up, &self.state.audio, now);
                 self.apply_lock_volume_outcome(outcome, now);
                 return;
@@ -1496,6 +1617,12 @@ impl App {
                     redraw = true;
                 }
             }
+            if !self.lock.ui.content_shown() && self.lock.brightness_osd.visible(now) {
+                let outcome = self.lock.brightness_osd.dismiss(now);
+                if outcome.redraw {
+                    redraw = true;
+                }
+            }
             let was_power_visible = self.lock.power.visible();
             if self.state.ui.power_open && !was_power_visible {
                 if self.lock.ui.menu_open() {
@@ -1516,9 +1643,21 @@ impl App {
                 redraw = true;
             }
             let volume_outcome = self.lock.volume_osd.tick(now);
-            if volume_outcome.slider_delta != 0 || volume_outcome.set_volume.is_some() || volume_outcome.toggle_mute {
+            if volume_outcome.slider_delta != 0
+                || volume_outcome.set_volume.is_some()
+                || volume_outcome.toggle_mute
+            {
                 self.apply_lock_volume_outcome(volume_outcome, now);
             } else if volume_outcome.redraw {
+                redraw = true;
+            }
+            let brightness_outcome = self.lock.brightness_osd.tick(now);
+            if brightness_outcome.slider_delta != 0
+                || brightness_outcome.set_brightness.is_some()
+                || brightness_outcome.toggle_mute
+            {
+                self.apply_lock_brightness_outcome(brightness_outcome, now);
+            } else if brightness_outcome.redraw {
                 redraw = true;
             }
             self.lock_flush_force_close_power();
@@ -1577,6 +1716,7 @@ impl App {
                 || control_animating
                 || self.lock.power.animating(now)
                 || self.lock.volume_osd.animating(now)
+                || self.lock.brightness_osd.animating(now)
             {
                 delay = Some(
                     delay.map_or(FRAME_INTERVAL, |existing| existing.min(FRAME_INTERVAL)),
@@ -1609,6 +1749,10 @@ impl App {
                 delay = Some(delay.map_or(wait, |existing: Duration| existing.min(wait)));
             }
             if let Some(wait) = self.lock.volume_osd.next_deadline(now) {
+                let wait = wait.max(Duration::from_millis(1));
+                delay = Some(delay.map_or(wait, |existing: Duration| existing.min(wait)));
+            }
+            if let Some(wait) = self.lock.brightness_osd.next_deadline(now) {
                 let wait = wait.max(Duration::from_millis(1));
                 delay = Some(delay.map_or(wait, |existing: Duration| existing.min(wait)));
             }
@@ -1758,6 +1902,10 @@ impl App {
                 if self.lock.volume_osd.is_dragging() {
                     let outcome = self.lock.volume_osd.pointer_cancel();
                     self.apply_lock_volume_outcome(outcome, now);
+                }
+                if self.lock.brightness_osd.is_dragging() {
+                    let outcome = self.lock.brightness_osd.pointer_cancel();
+                    self.apply_lock_brightness_outcome(outcome, now);
                 }
                 if redraw {
                     self.lock_redraw_all();

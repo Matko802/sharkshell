@@ -1066,8 +1066,23 @@ pub(crate) fn handle_command(ctx: &Ctx, routes: &Routes, message: Value) {
         let value = message
             .get("value")
             .and_then(Value::as_f64)
-            .unwrap_or(0.0);
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        let (available, _, _, max) = read_backlight();
+        let published = if available && max > 0 {
+            let target = ((max as f64 * value).round() as i64).clamp(0, max);
+            target as f64 / max as f64
+        } else {
+            value
+        };
         brightness::set(value);
+        if available {
+            ctx.publish(json!({
+                "type": "brightness",
+                "available": true,
+                "bright": published
+            }));
+        }
         return;
     }
     if wallpaper_state::handle(ctx, &message) {

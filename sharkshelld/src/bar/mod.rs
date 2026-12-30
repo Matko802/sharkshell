@@ -4,10 +4,10 @@ mod draw;
 mod icons;
 mod lock;
 mod model;
+mod osd;
 pub(crate) mod settings_menu;
 mod toast;
 mod tray;
-mod volume_osd;
 
 use std::collections::HashSet;
 use std::env;
@@ -82,9 +82,9 @@ use model::{
     clamp_pct, write_cava_conf, AudioState, BatteryState, DaemonState, VisMode, VisSettings,
 };
 use tray::{MenuEntry, TrayItem};
-use volume_osd::{
-    draw_volume_surface, outcome_messages, VolumeHit, VolumeOsd, VolumeOutcome,
-    VOLUME_SOUND_SCRIPT,
+use osd::{
+    draw_brightness_surface, draw_volume_surface, outcome_messages, BrightnessOsd, OsdHit,
+    OsdKind, OsdOutcome, VolumeOsd, VOLUME_SOUND_SCRIPT,
 };
 
 const BAR_HEIGHT: f32 = 30.0;
@@ -518,7 +518,7 @@ impl ControlSurface {
     }
 }
 
-struct VolumeSurface {
+struct OsdSurface {
     output: wl_output::WlOutput,
     layer: LayerSurface,
     background: Option<ExtBackgroundEffectSurfaceV1>,
@@ -532,7 +532,7 @@ struct VolumeSurface {
     scale: ScaleState,
     configured: bool,
     pending: bool,
-    hover: Option<VolumeHit>,
+    hover: Option<OsdHit>,
     pointer: (f32, f32),
     applied_input: Option<(bool, i32, i32, i32, i32, u32, u32)>,
 }
@@ -934,7 +934,9 @@ struct App {
     control_scan_active: bool,
     lock: lock::LockRuntime,
     volume_osd: VolumeOsd,
-    volume_surfaces: Vec<VolumeSurface>,
+    volume_surfaces: Vec<OsdSurface>,
+    brightness_osd: BrightnessOsd,
+    brightness_surfaces: Vec<OsdSurface>,
     toasts: toast::ToastManager,
     toast_surfaces: Vec<ToastSurface>,
     settings_info_gen: u64,
@@ -1008,6 +1010,8 @@ impl App {
             lock: lock::LockRuntime::new(session_lock_manager),
             volume_osd: VolumeOsd::new(Instant::now()),
             volume_surfaces: Vec::new(),
+            brightness_osd: BrightnessOsd::new(Instant::now()),
+            brightness_surfaces: Vec::new(),
             toasts: toast::ToastManager::new(),
             toast_surfaces: Vec::new(),
             settings_info_gen: 0,
@@ -1113,7 +1117,10 @@ impl App {
             self.redraw_control();
         }
         if !self.volume_surfaces.is_empty() {
-            self.redraw_volume_surfaces();
+            self.redraw_osd_surfaces(OsdKind::Volume);
+        }
+        if !self.brightness_surfaces.is_empty() {
+            self.redraw_osd_surfaces(OsdKind::Brightness);
         }
         if !self.toast_surfaces.is_empty() {
             self.redraw_toast_surfaces();
@@ -1363,44 +1370,21 @@ impl App {
         }
     }
 
-    fn apply_volume_outcome(&mut self, qh: &QueueHandle<App>, outcome: VolumeOutcome) {
-        if outcome.slider_delta != 0 {
-            self.state.control_slider_drags = apply_slider_drag_delta(
-                self.state.control_slider_drags,
-                outcome.slider_delta,
-            );
-        }
-        for message in outcome_messages(&outcome) {
-            send_daemon(message);
-        }
-        if outcome.play_sound {
-            spawn_volume_sound();
-        }
-        if outcome.show_surfaces {
-            self.ensure_volume_surfaces(qh);
-            if self.volume_osd.enter_pending()
-                && self.volume_surfaces.iter().any(|s| s.configured)
-            {
-                self.volume_osd.begin_enter(Instant::now());
-                self.redraw_volume_surfaces();
-            }
-        }
-        if outcome.destroy_surfaces {
-            self.volume_surfaces.clear();
-            self.cursor_icon = CursorIcon::Default;
-        }
-        if outcome.redraw {
-            self.redraw_volume_surfaces();
+    fn osd_surfaces(&self, kind: OsdKind) -> &[OsdSurface] {
+        match kind {
+            OsdKind::Volume => &self.volume_surfaces,
+            OsdKind::Brightness => &self.brightness_surfaces,
         }
     }
 
-    fn ensure_volume_surfaces(&mut self, qh: &QueueHandle<App>) {
+    fn ensure_osd_surfaces(&mut self, qh: &QueueHandle<App>, kind: OsdKind) {
         if self.state.locked {
             return;
         }
         let outputs: Vec<wl_output::WlOutput> = self.output_state.outputs().collect();
+        let mut created = Vec::new();
         for output in outputs {
-            if self.volume_surfaces.iter().any(|s| s.output == output) {
+            if self.osd_surfaces(kind).iter().any(|s| s.output == output) {
                 continue;
             }
             let Some(info) = self.output_state.info(&output) else {
@@ -1421,14 +1405,14 @@ impl App {
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             layer.set_exclusive_zone(-1);
             layer.set_size(
-                volume_osd::SURFACE_WIDTH as u32,
-                volume_osd::SURFACE_HEIGHT as u32,
+                osd::SURFACE_WIDTH as u32,
+                osd::SURFACE_HEIGHT as u32,
             );
             layer.commit();
             let Ok(pool) = SlotPool::new(256, &self.shm) else {
                 continue;
             };
-            self.volume_surfaces.push(VolumeSurface {
+            created.push(OsdSurface {
                 output,
                 layer,
                 background,
@@ -1447,46 +1431,58 @@ impl App {
                 applied_input: None,
             });
         }
+        match kind {
+            OsdKind::Volume => self.volume_surfaces.extend(created),
+            OsdKind::Brightness => self.brightness_surfaces.extend(created),
+        }
     }
 
-    fn update_volume_blur(&mut self, index: usize, shape: Option<BlurShape>) {
+    fn update_osd_blur(&mut self, kind: OsdKind, index: usize, shape: Option<BlurShape>) {
         let supported = self
             .background_effect
             .capabilities()
             .map(|caps| caps.contains(BackgroundEffectCapability::Blur))
             .unwrap_or(false);
-        let Some(surface) = self.volume_surfaces.get(index) else {
-            return;
+        let (shape, background) = {
+            let Some(surface) = self.osd_surfaces(kind).get(index) else {
+                return;
+            };
+            let shape = if supported { shape } else { None };
+            let want = shape.is_some();
+            if surface.blur_applied == want && surface.blur_shape == shape {
+                return;
+            }
+            let Some(background) = surface.background.clone() else {
+                return;
+            };
+            (shape, background)
         };
-        let shape = if supported { shape } else { None };
-        let want = shape.is_some();
-        if surface.blur_applied == want && surface.blur_shape == shape {
-            return;
-        }
-        let Some(background) = surface.background.clone() else {
-            return;
-        };
-        if want {
+        if shape.is_some() {
             set_blur_shape(&self.compositor_state, &background, shape);
         } else {
             background.set_blur_region(None);
         }
-        if let Some(surface) = self.volume_surfaces.get_mut(index) {
-            surface.blur_applied = want;
-            surface.blur_shape = if want { shape } else { None };
+        let surface = match kind {
+            OsdKind::Volume => self.volume_surfaces.get_mut(index),
+            OsdKind::Brightness => self.brightness_surfaces.get_mut(index),
+        };
+        if let Some(surface) = surface {
+            surface.blur_applied = shape.is_some();
+            surface.blur_shape = shape;
         }
     }
 
-    fn redraw_volume_surfaces(&mut self) {
-        for i in 0..self.volume_surfaces.len() {
-            self.redraw_volume_surface(i);
+    fn redraw_osd_surfaces(&mut self, kind: OsdKind) {
+        let len = self.osd_surfaces(kind).len();
+        for i in 0..len {
+            self.redraw_osd_surface(kind, i);
         }
     }
 
-    fn redraw_volume_surface(&mut self, index: usize) -> bool {
+    fn redraw_osd_surface(&mut self, kind: OsdKind, index: usize) -> bool {
         let now = Instant::now();
         let Some((logical_w, logical_h, scale, px_w, px_h)) =
-            self.volume_surfaces.get(index).and_then(|s| {
+            self.osd_surfaces(kind).get(index).and_then(|s| {
                 if !s.configured || s.width == 0 || s.height == 0 {
                     None
                 } else {
@@ -1502,7 +1498,11 @@ impl App {
             return false;
         };
         let buffer_index = {
-            let Some(surface) = self.volume_surfaces.get_mut(index) else {
+            let surface = match kind {
+                OsdKind::Volume => self.volume_surfaces.get_mut(index),
+                OsdKind::Brightness => self.brightness_surfaces.get_mut(index),
+            };
+            let Some(surface) = surface else {
                 return false;
             };
             match surface.buffers.acquire(&mut surface.pool, px_w, px_h) {
@@ -1513,24 +1513,43 @@ impl App {
                 }
             }
         };
-        let reuse = self
-            .volume_surfaces
-            .get_mut(index)
-            .and_then(|s| s.scratch.take());
-        let pixmap = draw_volume_surface(
-            &self.audio,
-            &mut self.volume_osd,
-            &self.fonts,
-            &mut self.icons,
-            &self.state.theme,
-            logical_w as f32,
-            logical_h as f32,
-            scale,
-            now,
-            reuse,
-        );
+        let reuse = match kind {
+            OsdKind::Volume => self.volume_surfaces.get_mut(index),
+            OsdKind::Brightness => self.brightness_surfaces.get_mut(index),
+        }
+        .and_then(|s| s.scratch.take());
+        let pixmap = match kind {
+            OsdKind::Volume => draw_volume_surface(
+                &self.audio,
+                &mut self.volume_osd,
+                &self.fonts,
+                &mut self.icons,
+                &self.state.theme,
+                logical_w as f32,
+                logical_h as f32,
+                scale,
+                now,
+                reuse,
+            ),
+            OsdKind::Brightness => draw_brightness_surface(
+                self.state.brightness,
+                &mut self.brightness_osd,
+                &self.fonts,
+                &mut self.icons,
+                &self.state.theme,
+                logical_w as f32,
+                logical_h as f32,
+                scale,
+                now,
+                reuse,
+            ),
+        };
         let wrote = {
-            let Some(surface) = self.volume_surfaces.get_mut(index) else {
+            let surface = match kind {
+                OsdKind::Volume => self.volume_surfaces.get_mut(index),
+                OsdKind::Brightness => self.brightness_surfaces.get_mut(index),
+            };
+            let Some(surface) = surface else {
                 return false;
             };
             match surface.buffers.canvas(buffer_index, &mut surface.pool) {
@@ -1546,19 +1565,37 @@ impl App {
                 None => false,
             }
         };
-        if let Some(surface) = self.volume_surfaces.get_mut(index) {
+        let surface = match kind {
+            OsdKind::Volume => self.volume_surfaces.get_mut(index),
+            OsdKind::Brightness => self.brightness_surfaces.get_mut(index),
+        };
+        if let Some(surface) = surface {
             surface.scratch = Some(pixmap);
         }
         if !wrote {
-            if let Some(surface) = self.volume_surfaces.get_mut(index) {
+            let surface = match kind {
+                OsdKind::Volume => self.volume_surfaces.get_mut(index),
+                OsdKind::Brightness => self.brightness_surfaces.get_mut(index),
+            };
+            if let Some(surface) = surface {
                 surface.pending = true;
             }
             return false;
         }
         let width = logical_w as f32;
         let height = logical_h as f32;
-        let visible = self.volume_osd.visible(now);
-        let (card_x, card_y, card_w, card_h) = self.volume_osd.card_rect(width, height, now);
+        let (visible, card_x, card_y, card_w, card_h) = match kind {
+            OsdKind::Volume => {
+                let visible = self.volume_osd.visible(now);
+                let (x, y, w, h) = self.volume_osd.card_rect(width, height, now);
+                (visible, x, y, w, h)
+            }
+            OsdKind::Brightness => {
+                let visible = self.brightness_osd.visible(now);
+                let (x, y, w, h) = self.brightness_osd.card_rect(width, height, now);
+                (visible, x, y, w, h)
+            }
+        };
         let x0 = card_x.round().clamp(0.0, width) as i32;
         let y0 = card_y.round().clamp(0.0, height) as i32;
         let x1 = (card_x + card_w).round().clamp(0.0, width) as i32;
@@ -1583,8 +1620,12 @@ impl App {
         } else {
             None
         };
-        self.update_volume_blur(index, blur_shape);
-        let Some(surface) = self.volume_surfaces.get_mut(index) else {
+        self.update_osd_blur(kind, index, blur_shape);
+        let surface = match kind {
+            OsdKind::Volume => self.volume_surfaces.get_mut(index),
+            OsdKind::Brightness => self.brightness_surfaces.get_mut(index),
+        };
+        let Some(surface) = surface else {
             return false;
         };
         let wl = surface.layer.wl_surface();
@@ -1610,8 +1651,59 @@ impl App {
         }
         surface.layer.commit();
         surface.pending = false;
-        self.volume_osd.mark_ready();
+        match kind {
+            OsdKind::Volume => self.volume_osd.mark_ready(),
+            OsdKind::Brightness => self.brightness_osd.mark_ready(),
+        }
         true
+    }
+
+    fn apply_osd_outcome(&mut self, qh: &QueueHandle<App>, kind: OsdKind, outcome: OsdOutcome) {
+        if outcome.slider_delta != 0 {
+            self.state.control_slider_drags = apply_slider_drag_delta(
+                self.state.control_slider_drags,
+                outcome.slider_delta,
+            );
+        }
+        for message in outcome_messages(&outcome) {
+            send_daemon(message);
+        }
+        if outcome.play_sound {
+            spawn_volume_sound();
+        }
+        if outcome.show_surfaces {
+            self.ensure_osd_surfaces(qh, kind);
+            let enter_pending = match kind {
+                OsdKind::Volume => self.volume_osd.enter_pending(),
+                OsdKind::Brightness => self.brightness_osd.enter_pending(),
+            };
+            let configured = self.osd_surfaces(kind).iter().any(|s| s.configured);
+            if enter_pending && configured {
+                match kind {
+                    OsdKind::Volume => self.volume_osd.begin_enter(Instant::now()),
+                    OsdKind::Brightness => self.brightness_osd.begin_enter(Instant::now()),
+                }
+                self.redraw_osd_surfaces(kind);
+            }
+        }
+        if outcome.destroy_surfaces {
+            match kind {
+                OsdKind::Volume => self.volume_surfaces.clear(),
+                OsdKind::Brightness => self.brightness_surfaces.clear(),
+            }
+            self.cursor_icon = CursorIcon::Default;
+        }
+        if outcome.redraw {
+            self.redraw_osd_surfaces(kind);
+        }
+    }
+
+    fn apply_volume_outcome(&mut self, qh: &QueueHandle<App>, outcome: OsdOutcome) {
+        self.apply_osd_outcome(qh, OsdKind::Volume, outcome);
+    }
+
+    fn apply_brightness_outcome(&mut self, qh: &QueueHandle<App>, outcome: OsdOutcome) {
+        self.apply_osd_outcome(qh, OsdKind::Brightness, outcome);
     }
 
     fn toast_menu_open(&self) -> bool {
@@ -4147,8 +4239,12 @@ impl App {
                 let old_theme = self.state.theme.icon_theme.clone();
                 let old_lock = self.state.locked;
                 let old_menu_open = self.toast_menu_open();
+                let old_brightness = self.state.brightness;
                 let settings_changed = self.settings.apply_message(value);
                 let state_changed = self.state.apply_message(value);
+                let brightness_changed = (kind == "stats" || kind == "brightness")
+                    && self.state.brightness_available
+                    && (self.state.brightness - old_brightness).abs() > 0.0005;
                 let menu_open = self.toast_menu_open();
                 if menu_open && !old_menu_open {
                     self.hide_toasts(true);
@@ -4175,8 +4271,15 @@ impl App {
                                     let outcome = self.volume_osd.pointer_cancel();
                                     self.apply_volume_outcome(qh, outcome);
                                 }
-                                self.cursor_icon = CursorIcon::Default;
                             }
+                            if !self.brightness_surfaces.is_empty() {
+                                self.brightness_surfaces.clear();
+                                if self.brightness_osd.is_dragging() {
+                                    let outcome = self.brightness_osd.pointer_cancel();
+                                    self.apply_brightness_outcome(qh, outcome);
+                                }
+                            }
+                            self.cursor_icon = CursorIcon::Default;
                         }
                     }
                     self.control.sync_from_daemon(&self.state);
@@ -4202,7 +4305,37 @@ impl App {
                     }
                 }
                 if !self.volume_surfaces.is_empty() && (state_changed || is_theme) {
-                    self.redraw_volume_surfaces();
+                    self.redraw_osd_surfaces(OsdKind::Volume);
+                }
+                if !self.brightness_surfaces.is_empty() && (state_changed || is_theme) {
+                    self.redraw_osd_surfaces(OsdKind::Brightness);
+                }
+                if brightness_changed {
+                    let now = Instant::now();
+                    let outcome = self.brightness_osd.on_brightness(
+                        now,
+                        old_brightness,
+                        self.state.brightness,
+                        self.state.brightness_available,
+                        self.state.locked,
+                        self.state.ui.control_open,
+                    );
+                    self.apply_brightness_outcome(qh, outcome);
+                    if self.state.locked {
+                        if self.lock.ui.content_shown() {
+                            let outcome = self.lock.brightness_osd.on_brightness(
+                                now,
+                                old_brightness,
+                                self.state.brightness,
+                                self.state.brightness_available,
+                                false,
+                                false,
+                            );
+                            self.apply_lock_brightness_outcome(outcome, now);
+                        } else {
+                            self.lock.brightness_osd.reset_hidden(now);
+                        }
+                    }
                 }
                 if kind == "notifications" && !menu_open {
                     self.sync_toasts(qh);
@@ -4364,6 +4497,11 @@ impl App {
             outcome.redraw = true;
         }
         self.apply_volume_outcome(qh, outcome);
+        let mut brightness_outcome = self.brightness_osd.tick(now);
+        if self.brightness_osd.animating(now) {
+            brightness_outcome.redraw = true;
+        }
+        self.apply_brightness_outcome(qh, brightness_outcome);
         let toast_out = self.toasts.tick(&self.fonts, now);
         for message in toast_out.messages {
             send_daemon(message);
@@ -4739,7 +4877,12 @@ impl App {
         }
         for i in 0..self.volume_surfaces.len() {
             if self.volume_surfaces[i].pending {
-                self.redraw_volume_surface(i);
+                self.redraw_osd_surface(OsdKind::Volume, i);
+            }
+        }
+        for i in 0..self.brightness_surfaces.len() {
+            if self.brightness_surfaces[i].pending {
+                self.redraw_osd_surface(OsdKind::Brightness, i);
             }
         }
         for i in 0..self.toast_surfaces.len() {
@@ -4769,6 +4912,19 @@ impl App {
         if let Some(deadline) = volume_deadline {
             delay = delay.min(deadline.max(Duration::from_millis(1)));
         }
+        let brightness_active = self.brightness_osd.animating(now)
+            || self.brightness_surfaces.iter().any(|s| s.pending);
+        let brightness_deadline = if !self.brightness_surfaces.is_empty()
+            || self.brightness_osd.visible(now)
+            || self.brightness_osd.enter_pending()
+        {
+            self.brightness_osd.next_deadline(now)
+        } else {
+            None
+        };
+        if let Some(deadline) = brightness_deadline {
+            delay = delay.min(deadline.max(Duration::from_millis(1)));
+        }
         if settings_animating {
             delay = delay.min(frame_delay());
         }
@@ -4790,7 +4946,7 @@ impl App {
         if let Some(lock_delay) = lock_delay {
             delay = delay.min(lock_delay);
         }
-        if volume_active {
+        if volume_active || brightness_active {
             delay = delay.min(frame_delay());
         }
         if toast_active {
@@ -5328,28 +5484,31 @@ impl App {
         }
     }
 
-    fn handle_volume_pointer(
+    fn handle_osd_pointer(
         &mut self,
         conn: &Connection,
         qh: &QueueHandle<App>,
         event: &PointerEvent,
+        kind: OsdKind,
     ) {
         let Some(index) = self
-            .volume_surfaces
+            .osd_surfaces(kind)
             .iter()
             .position(|s| s.layer.wl_surface() == &event.surface)
         else {
             return;
         };
         let (width, height) = {
-            let surface = &self.volume_surfaces[index];
+            let surface = &self.osd_surfaces(kind)[index];
             (surface.width.max(1) as f32, surface.height.max(1) as f32)
         };
         let now = Instant::now();
         let x = event.position.0 as f32;
         let y = event.position.1 as f32;
-        let (card_x, card_y, card_w, card_h) =
-            self.volume_osd.card_rect(width, height, now);
+        let (card_x, card_y, card_w, card_h) = match kind {
+            OsdKind::Volume => self.volume_osd.card_rect(width, height, now),
+            OsdKind::Brightness => self.brightness_osd.card_rect(width, height, now),
+        };
         let lx = x - card_x;
         let ly = y - card_y;
         let inside = lx >= 0.0 && lx < card_w && ly >= 0.0 && ly < card_h;
@@ -5357,21 +5516,37 @@ impl App {
             PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
                 let force = matches!(event.kind, PointerEventKind::Enter { .. });
                 let hover = if inside {
-                    self.volume_osd.hit_at(lx, ly)
+                    match kind {
+                        OsdKind::Volume => self.volume_osd.hit_at(lx, ly),
+                        OsdKind::Brightness => self.brightness_osd.hit_at(lx, ly),
+                    }
                 } else {
                     None
                 };
-                if let Some(surface) = self.volume_surfaces.get_mut(index) {
+                let surface = match kind {
+                    OsdKind::Volume => self.volume_surfaces.get_mut(index),
+                    OsdKind::Brightness => self.brightness_surfaces.get_mut(index),
+                };
+                if let Some(surface) = surface {
                     surface.pointer = (x, y);
                     surface.hover = hover;
                 }
-                let dragging = self.volume_osd.is_dragging();
+                let dragging = match kind {
+                    OsdKind::Volume => self.volume_osd.is_dragging(),
+                    OsdKind::Brightness => self.brightness_osd.is_dragging(),
+                };
                 if dragging {
-                    let outcome = self.volume_osd.pointer_motion(lx, &self.audio, now);
-                    self.apply_volume_outcome(qh, outcome);
+                    let outcome = match kind {
+                        OsdKind::Volume => self.volume_osd.pointer_motion(lx, &self.audio, now),
+                        OsdKind::Brightness => {
+                            self.brightness_osd
+                                .pointer_motion(lx, self.state.brightness, now)
+                        }
+                    };
+                    self.apply_osd_outcome(qh, kind, outcome);
                 }
                 let hovered = self
-                    .volume_surfaces
+                    .osd_surfaces(kind)
                     .get(index)
                     .and_then(|s| s.hover)
                     .is_some();
@@ -5383,9 +5558,16 @@ impl App {
                 self.set_cursor_icon(conn, cursor, force);
             }
             PointerEventKind::Leave { .. } => {
-                let outcome = self.volume_osd.pointer_cancel();
-                self.apply_volume_outcome(qh, outcome);
-                if let Some(surface) = self.volume_surfaces.get_mut(index) {
+                let outcome = match kind {
+                    OsdKind::Volume => self.volume_osd.pointer_cancel(),
+                    OsdKind::Brightness => self.brightness_osd.pointer_cancel(),
+                };
+                self.apply_osd_outcome(qh, kind, outcome);
+                let surface = match kind {
+                    OsdKind::Volume => self.volume_surfaces.get_mut(index),
+                    OsdKind::Brightness => self.brightness_surfaces.get_mut(index),
+                };
+                if let Some(surface) = surface {
                     surface.hover = None;
                     surface.pointer = (-1.0, -1.0);
                 }
@@ -5393,16 +5575,30 @@ impl App {
             }
             PointerEventKind::Press { button, .. } => {
                 if button == 272 && inside {
-                    let outcome = self.volume_osd.pointer_press(lx, ly, &self.audio, now);
-                    self.apply_volume_outcome(qh, outcome);
+                    let outcome = match kind {
+                        OsdKind::Volume => {
+                            self.volume_osd.pointer_press(lx, ly, &self.audio, now)
+                        }
+                        OsdKind::Brightness => {
+                            self.brightness_osd
+                                .pointer_press(lx, ly, self.state.brightness, now)
+                        }
+                    };
+                    self.apply_osd_outcome(qh, kind, outcome);
                 }
             }
             PointerEventKind::Release { button, .. } => {
                 if button == 272 {
-                    let outcome =
-                        self.volume_osd
-                            .pointer_release(lx, ly, &self.audio, now);
-                    self.apply_volume_outcome(qh, outcome);
+                    let outcome = match kind {
+                        OsdKind::Volume => {
+                            self.volume_osd.pointer_release(lx, ly, &self.audio, now)
+                        }
+                        OsdKind::Brightness => {
+                            self.brightness_osd
+                                .pointer_release(lx, ly, self.state.brightness, now)
+                        }
+                    };
+                    self.apply_osd_outcome(qh, kind, outcome);
                 }
             }
             PointerEventKind::Axis { vertical, .. } => {
@@ -5424,9 +5620,18 @@ impl App {
                     return;
                 }
                 let up = v < 0;
-                if inside && self.volume_osd.hit_at(lx, ly) == Some(VolumeHit::Slider) {
-                    let outcome = self.volume_osd.wheel(up, &self.audio, now);
-                    self.apply_volume_outcome(qh, outcome);
+                let hit = match kind {
+                    OsdKind::Volume => self.volume_osd.hit_at(lx, ly),
+                    OsdKind::Brightness => self.brightness_osd.hit_at(lx, ly),
+                };
+                if inside && hit == Some(OsdHit::Slider) {
+                    let outcome = match kind {
+                        OsdKind::Volume => self.volume_osd.wheel(up, &self.audio, now),
+                        OsdKind::Brightness => {
+                            self.brightness_osd.wheel(up, self.state.brightness, now)
+                        }
+                    };
+                    self.apply_osd_outcome(qh, kind, outcome);
                 }
             }
         }
@@ -6081,6 +6286,11 @@ impl OutputHandler for App {
                     changed = true;
                 }
             }
+            for s in &mut self.brightness_surfaces {
+                if s.output == output && s.scale.set_output_scale(info.scale_factor) {
+                    changed = true;
+                }
+            }
             for s in &mut self.toast_surfaces {
                 if s.output == output {
                     if s.scale.set_output_scale(info.scale_factor) {
@@ -6239,7 +6449,10 @@ impl OutputHandler for App {
                     self.redraw_control();
                 }
                 if !self.volume_surfaces.is_empty() {
-                    self.redraw_volume_surfaces();
+                    self.redraw_osd_surfaces(OsdKind::Volume);
+                }
+                if !self.brightness_surfaces.is_empty() {
+                    self.redraw_osd_surfaces(OsdKind::Brightness);
                 }
                 if !self.toast_surfaces.is_empty() {
                     self.redraw_toast_surfaces();
@@ -6308,7 +6521,16 @@ impl OutputHandler for App {
             let outcome = self.volume_osd.pointer_cancel();
             self.apply_volume_outcome(qh, outcome);
         }
-        if volume_removed && self.volume_surfaces.is_empty() {
+        let brightness_before = self.brightness_surfaces.len();
+        self.brightness_surfaces.retain(|s| s.output != output);
+        let brightness_removed = self.brightness_surfaces.len() != brightness_before;
+        if brightness_removed && self.brightness_osd.is_dragging() {
+            let outcome = self.brightness_osd.pointer_cancel();
+            self.apply_brightness_outcome(qh, outcome);
+        }
+        if (volume_removed && self.volume_surfaces.is_empty())
+            || (brightness_removed && self.brightness_surfaces.is_empty())
+        {
             self.cursor_icon = CursorIcon::Default;
         }
     }
@@ -6375,6 +6597,21 @@ impl LayerShellHandler for App {
                 self.apply_volume_outcome(qh, outcome);
             }
             if self.volume_surfaces.is_empty() {
+                self.cursor_icon = CursorIcon::Default;
+            }
+            return;
+        }
+        if let Some(index) = self
+            .brightness_surfaces
+            .iter()
+            .position(|s| s.layer.wl_surface() == layer.wl_surface())
+        {
+            self.brightness_surfaces.remove(index);
+            if self.brightness_osd.is_dragging() {
+                let outcome = self.brightness_osd.pointer_cancel();
+                self.apply_brightness_outcome(qh, outcome);
+            }
+            if self.brightness_surfaces.is_empty() {
                 self.cursor_icon = CursorIcon::Default;
             }
             return;
@@ -6686,12 +6923,12 @@ impl LayerShellHandler for App {
             let new_w = if configure.new_size.0 > 0 {
                 configure.new_size.0
             } else {
-                volume_osd::SURFACE_WIDTH as u32
+                osd::SURFACE_WIDTH as u32
             };
             let new_h = if configure.new_size.1 > 0 {
                 configure.new_size.1
             } else {
-                volume_osd::SURFACE_HEIGHT as u32
+                osd::SURFACE_HEIGHT as u32
             };
             if let Some(surface) = self.volume_surfaces.get_mut(index) {
                 surface.scale.set_output_scale(output_scale);
@@ -6702,7 +6939,43 @@ impl LayerShellHandler for App {
             if self.volume_osd.enter_pending() {
                 self.volume_osd.begin_enter(Instant::now());
             }
-            self.redraw_volume_surface(index);
+            self.redraw_osd_surface(OsdKind::Volume, index);
+            return;
+        }
+        if let Some(index) = self
+            .brightness_surfaces
+            .iter()
+            .position(|s| s.layer.wl_surface() == layer.wl_surface())
+        {
+            let info = self
+                .brightness_surfaces
+                .get(index)
+                .and_then(|s| self.output_state.info(&s.output));
+            let output_scale = info
+                .as_ref()
+                .map(|i| i.scale_factor)
+                .unwrap_or(1)
+                .max(1);
+            let new_w = if configure.new_size.0 > 0 {
+                configure.new_size.0
+            } else {
+                osd::SURFACE_WIDTH as u32
+            };
+            let new_h = if configure.new_size.1 > 0 {
+                configure.new_size.1
+            } else {
+                osd::SURFACE_HEIGHT as u32
+            };
+            if let Some(surface) = self.brightness_surfaces.get_mut(index) {
+                surface.scale.set_output_scale(output_scale);
+                surface.width = new_w.max(1);
+                surface.height = new_h.max(1);
+                surface.configured = true;
+            }
+            if self.brightness_osd.enter_pending() {
+                self.brightness_osd.begin_enter(Instant::now());
+            }
+            self.redraw_osd_surface(OsdKind::Brightness, index);
             return;
         }
         if self
@@ -6911,7 +7184,15 @@ impl PointerHandler for App {
                 .iter()
                 .any(|s| s.layer.wl_surface() == &event.surface)
             {
-                self.handle_volume_pointer(conn, qh, event);
+                self.handle_osd_pointer(conn, qh, event, OsdKind::Volume);
+                continue;
+            }
+            if self
+                .brightness_surfaces
+                .iter()
+                .any(|s| s.layer.wl_surface() == &event.surface)
+            {
+                self.handle_osd_pointer(conn, qh, event, OsdKind::Brightness);
                 continue;
             }
             if self
@@ -7123,7 +7404,10 @@ impl BackgroundEffectHandler for App {
             self.redraw_control();
         }
         if !self.volume_surfaces.is_empty() {
-            self.redraw_volume_surfaces();
+            self.redraw_osd_surfaces(OsdKind::Volume);
+        }
+        if !self.brightness_surfaces.is_empty() {
+            self.redraw_osd_surfaces(OsdKind::Brightness);
         }
         if !self.toast_surfaces.is_empty() {
             self.redraw_toast_surfaces();

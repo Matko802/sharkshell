@@ -1052,6 +1052,21 @@ impl DaemonState {
                     .unwrap_or(-1.0) as f32;
                 true
             }
+            "brightness" => {
+                let available = msg
+                    .get("available")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.brightness_available = available;
+                self.brightness = if available {
+                    msg.get("bright")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(-1.0) as f32
+                } else {
+                    -1.0
+                };
+                true
+            }
             "audio" => {
                 if let Some(vol) = msg.get("vol").and_then(Value::as_i64) {
                     self.audio.vol = vol as i32;
@@ -2074,6 +2089,24 @@ mod tests {
         })));
         assert!(!state.brightness_available);
         assert_eq!(state.brightness, 0.5);
+    }
+
+    #[test]
+    fn brightness_message_updates_state_and_resets_when_unavailable() {
+        let mut state = DaemonState::default();
+        assert!(state.apply_message(&json!({
+            "type": "brightness",
+            "available": true,
+            "bright": 0.4
+        })));
+        assert!(state.brightness_available);
+        assert!((state.brightness - 0.4).abs() < 0.001);
+        assert!(state.apply_message(&json!({
+            "type": "brightness",
+            "available": false
+        })));
+        assert!(!state.brightness_available);
+        assert_eq!(state.brightness, -1.0);
     }
 
     #[test]
