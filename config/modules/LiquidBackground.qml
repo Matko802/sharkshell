@@ -170,62 +170,68 @@ Item {
 
     anchors.fill: parent
     visible: root.ready
-    layer.enabled: true
-    layer.smooth: true
-    layer.textureSize: Qt.size(Math.max(1, Math.round(width * 0.5)), Math.max(1, Math.round(height * 0.5)))
 
-    Image {
-      id: activeImage
+    Item {
+      id: renderSurface
 
-      width: 1
-      height: 1
-      visible: true
-      asynchronous: false
-      cache: false
-      smooth: true
-      sourceSize.width: 512
-      sourceSize.height: 512
-      source: root.activePath !== "" ? Util.fileUrl(root.activePath) : ""
-      onStatusChanged: {
-        if (status === Image.Ready)
-          root.handleActiveReady()
-        else if (status === Image.Error)
-          root.handleActiveError()
+      width: Math.max(1, root.width * 0.5)
+      height: Math.max(1, root.height * 0.5)
+      scale: 2
+      transformOrigin: Item.TopLeft
+
+      Image {
+        id: activeImage
+
+        width: 1
+        height: 1
+        visible: true
+        asynchronous: false
+        cache: false
+        smooth: true
+        sourceSize.width: 512
+        sourceSize.height: 512
+        source: root.activePath !== "" ? Util.fileUrl(root.activePath) : ""
+        onStatusChanged: {
+          if (status === Image.Ready)
+            root.handleActiveReady()
+          else if (status === Image.Error)
+            root.handleActiveError()
+        }
       }
-    }
 
-    Image {
-      id: previousImage
+      Image {
+        id: previousImage
 
-      width: 1
-      height: 1
-      visible: true
-      asynchronous: false
-      cache: false
-      smooth: true
-      sourceSize.width: 512
-      sourceSize.height: 512
-      source: {
-        const path = root.previousPath !== "" ? root.previousPath : root.activePath
-        return path !== "" ? Util.fileUrl(path) : ""
+        width: 1
+        height: 1
+        visible: true
+        asynchronous: false
+        cache: false
+        smooth: true
+        sourceSize.width: 512
+        sourceSize.height: 512
+        source: {
+          const path = root.previousPath !== "" ? root.previousPath : root.activePath
+          return path !== "" ? Util.fileUrl(path) : ""
+        }
       }
-    }
 
-    ShaderEffect {
-      id: shader
+      ShaderEffect {
+        id: shader
 
-      anchors.fill: parent
-      blending: false
-      fragmentShader: "../shaders/liquid.frag.qsb"
-      property var artwork: activeImage
-      property var previous: previousImage
-      property vector2d viewport: Qt.vector2d(width, height)
-      property vector2d ratios: root.ratios
-      property vector3d cosines: root.cosines
-      property vector3d sines: root.sines
-      property real crossfade: root.crossfade
-      property color backgroundColor: root.backgroundColor
-      property real lightMode: root.lightTheme ? 1.0 : 0.0
+        anchors.fill: parent
+        blending: false
+        fragmentShader: "../shaders/liquid.frag.qsb"
+        property var artwork: activeImage
+        property var previous: previousImage
+        property vector2d viewport: Qt.vector2d(root.width, root.height)
+        property vector2d ratios: root.ratios
+        property vector3d cosines: root.cosines
+        property vector3d sines: root.sines
+        property real crossfade: root.crossfade
+        property color backgroundColor: root.backgroundColor
+        property real lightMode: root.lightTheme ? 1.0 : 0.0
+      }
     }
   }
 }
