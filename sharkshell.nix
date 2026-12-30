@@ -203,20 +203,20 @@ in {
     ];
 
     services.udev.extraRules = ''
-      SUBSYSTEM=="backlight", ACTION=="add|change", RUN+="${pkgs.coreutils}/bin/chown ${user}:${group} $sys/brightness"
-      SUBSYSTEM=="backlight", ACTION=="add|change", RUN+="${pkgs.coreutils}/bin/chmod 0644 $sys/brightness"
+      SUBSYSTEM=="backlight", ACTION=="add|change", TEST=="brightness", RUN+="${pkgs.coreutils}/bin/chown ${user}:${group} $sys$devpath/brightness"
+      SUBSYSTEM=="backlight", ACTION=="add|change", TEST=="brightness", RUN+="${pkgs.coreutils}/bin/chmod 0644 $sys$devpath/brightness"
     ''
       + lib.optionalString cfg.chargeThreshold.enable ''
-        SUBSYSTEM=="power_supply", KERNEL=="BAT*", ACTION=="add|change", TEST=="$sys/charge_control_end_threshold", RUN+="${pkgs.coreutils}/bin/chown ${user}:${group} $sys/charge_control_end_threshold"
-        SUBSYSTEM=="power_supply", KERNEL=="BAT*", ACTION=="add|change", TEST=="$sys/charge_control_end_threshold", RUN+="${pkgs.coreutils}/bin/chmod 0644 $sys/charge_control_end_threshold"
-        SUBSYSTEM=="power_supply", KERNEL=="BAT*", ACTION=="add|change", TEST=="$sys/charge_control_start_threshold", RUN+="${pkgs.coreutils}/bin/chown ${user}:${group} $sys/charge_control_start_threshold"
-        SUBSYSTEM=="power_supply", KERNEL=="BAT*", ACTION=="add|change", TEST=="$sys/charge_control_start_threshold", RUN+="${pkgs.coreutils}/bin/chmod 0644 $sys/charge_control_start_threshold"
+        SUBSYSTEM=="power_supply", ACTION=="add|change", TEST=="charge_control_end_threshold", RUN+="${pkgs.coreutils}/bin/chown ${user}:${group} $sys$devpath/charge_control_end_threshold"
+        SUBSYSTEM=="power_supply", ACTION=="add|change", TEST=="charge_control_end_threshold", RUN+="${pkgs.coreutils}/bin/chmod 0644 $sys$devpath/charge_control_end_threshold"
+        SUBSYSTEM=="power_supply", ACTION=="add|change", TEST=="charge_control_start_threshold", RUN+="${pkgs.coreutils}/bin/chown ${user}:${group} $sys$devpath/charge_control_start_threshold"
+        SUBSYSTEM=="power_supply", ACTION=="add|change", TEST=="charge_control_start_threshold", RUN+="${pkgs.coreutils}/bin/chmod 0644 $sys$devpath/charge_control_start_threshold"
       ''
       + lib.optionalString (cfg.chargeThreshold.enable && cfg.chargeThreshold.start != null) ''
-        SUBSYSTEM=="power_supply", KERNEL=="BAT*", ACTION=="add", TEST=="$sys/charge_control_start_threshold", ATTR{charge_control_start_threshold}="${toString cfg.chargeThreshold.start}"
+        SUBSYSTEM=="power_supply", ACTION=="add", TEST=="charge_control_start_threshold", ATTR{charge_control_start_threshold}="${toString cfg.chargeThreshold.start}"
       ''
       + lib.optionalString (cfg.chargeThreshold.enable && cfg.chargeThreshold.end != null) ''
-        SUBSYSTEM=="power_supply", KERNEL=="BAT*", ACTION=="add", TEST=="$sys/charge_control_end_threshold", ATTR{charge_control_end_threshold}="${toString cfg.chargeThreshold.end}"
+        SUBSYSTEM=="power_supply", ACTION=="add", TEST=="charge_control_end_threshold", ATTR{charge_control_end_threshold}="${toString cfg.chargeThreshold.end}"
       '';
   };
 }

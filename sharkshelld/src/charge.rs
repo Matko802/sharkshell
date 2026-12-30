@@ -63,9 +63,7 @@ pub fn write_limit_in(root: &Path, percent: i64) -> Option<i64> {
         if let Some(start) = read_value(start_path) {
             if start >= target {
                 let next_start = (target - 5).max(0);
-                if !write_value(start_path, next_start) {
-                    return read_limit_in(root);
-                }
+                let _ = write_value(start_path, next_start);
             }
         }
     }
