@@ -5,13 +5,9 @@ let
 
   qsConfig = pkgs.runCommand "sharkshell-config-${version}" ({
     src = pkgs.lib.cleanSource ./config;
-    nativeBuildInputs = [ pkgs.qt6.qtshadertools ];
   } // sourceAttrs) ''
     mkdir -p $out/quickshell
     cp -r $src/. $out/quickshell/
-    chmod -R u+w $out/quickshell/shaders
-    qsb --qt6 -o $out/quickshell/shaders/liquid.frag.qsb $out/quickshell/shaders/liquid.frag
-    test -s $out/quickshell/shaders/liquid.frag.qsb
   '';
 
   matugenConfig = pkgs.runCommand "sharkshell-matugen-config-${version}" ({

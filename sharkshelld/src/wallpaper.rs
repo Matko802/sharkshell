@@ -36,6 +36,9 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1:
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
+use crate::bar::{
+    liquid_timer_running, load_cover_pixmap, LiquidFrame, LiquidState, LIQUID_TICK_MS,
+};
 use crate::bar::SurfaceBuffers;
 use crate::gpu::{self, Command as GpuCommand};
 use crate::wallpaper_media::*;
@@ -43,6 +46,10 @@ use wayland_client::{Connection, QueueHandle};
 
 const SETTINGS_INTERVAL: Duration = Duration::from_secs(5);
 const FADE_DURATION: Duration = Duration::from_millis(360);
+
+fn liquid_active(follow_music: bool, cover_path: &str) -> bool {
+    follow_music && !cover_path.is_empty()
+}
 
 fn socket_path() -> PathBuf {
     if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
@@ -90,6 +97,10 @@ impl BgColor {
 
     fn skia(self) -> SkColor {
         SkColor::from_rgba8(self.r, self.g, self.b, 255)
+    }
+
+    fn rgba(self) -> [u8; 4] {
+        [self.r, self.g, self.b, 255]
     }
 }
 
@@ -234,6 +245,7 @@ impl Dispatch2<WpFractionalScaleV1, App> for PreferredScale {
 enum AppEvent {
     Daemon(Value),
     Loaded(u64, Result<LoadedMedia, String>),
+    CoverLoaded(u64, String, Result<Pixmap, String>),
     VideoFrame(u64, u32, u32, Vec<u8>),
     VideoExit(u64),
 }
@@ -252,6 +264,13 @@ struct App {
     bg: BgColor,
     dark_mode: bool,
     cover_path: String,
+    cover_ratio: f32,
+    requested_cover_path: String,
+    cover_generation: u64,
+    liquid: LiquidState,
+    liquid_last_tick: Option<Instant>,
+    liquid_running: bool,
+    media_playing: bool,
     media: Option<Media>,
     fade: Option<Fade>,
     overview_blur: Option<OverviewBlur>,
@@ -289,6 +308,13 @@ impl App {
             bg: BgColor::default(),
             dark_mode: true,
             cover_path: String::new(),
+            cover_ratio: 1.0,
+            requested_cover_path: String::new(),
+            cover_generation: 0,
+            liquid: LiquidState::default(),
+            liquid_last_tick: None,
+            liquid_running: false,
+            media_playing: false,
             media: None,
             fade: None,
             overview_blur: None,
@@ -313,7 +339,7 @@ impl App {
     }
 
     fn liquid_active(&self) -> bool {
-        self.settings.follow_music && !self.cover_path.is_empty()
+        liquid_active(self.settings.follow_music, &self.cover_path)
     }
 
     fn effective_paused(&self) -> bool {
@@ -325,6 +351,40 @@ impl App {
             video
                 .paused
                 .store(self.effective_paused(), Ordering::Relaxed);
+        }
+    }
+
+    fn sync_liquid(&mut self) -> bool {
+        let want_cover = if self.liquid_active() {
+            self.cover_path.clone()
+        } else {
+            String::new()
+        };
+        let ratio = if self.cover_ratio > 0.0 {
+            self.cover_ratio
+        } else {
+            1.0
+        };
+        if want_cover != self.requested_cover_path {
+            self.requested_cover_path = want_cover.clone();
+            self.cover_generation += 1;
+            if want_cover.is_empty() {
+                self.liquid.cleared();
+            } else {
+                self.liquid.set_path(&want_cover, ratio);
+                let generation = self.cover_generation;
+                let path = want_cover.clone();
+                let tx = self.event_tx.clone();
+                thread::spawn(move || {
+                    let result = load_cover_pixmap(&path);
+                    let _ = tx.send(AppEvent::CoverLoaded(generation, path, result));
+                });
+            }
+            true
+        } else if !want_cover.is_empty() {
+            self.liquid.update_ratio(&want_cover, ratio)
+        } else {
+            false
         }
     }
 
@@ -409,9 +469,13 @@ impl App {
         {
             dirty = true;
         }
-        if self.settings.follow_music != old.follow_music
-            || self.settings.pause_mode != old.pause_mode
-        {
+        if self.settings.follow_music != old.follow_music {
+            self.update_video_pause();
+            if self.sync_liquid() {
+                dirty = true;
+            }
+        }
+        if self.settings.pause_mode != old.pause_mode {
             self.update_video_pause();
         }
         dirty
@@ -444,6 +508,15 @@ impl App {
                 self.cover_path = next;
                 self.update_video_pause();
             }
+        }
+        if let Some(ratio) = msg.get("coverRatio").and_then(Value::as_f64) {
+            let next = if ratio > 0.0 { ratio as f32 } else { 1.0 };
+            if (next - self.cover_ratio).abs() > f32::EPSILON {
+                self.cover_ratio = next;
+            }
+        }
+        if self.sync_liquid() {
+            dirty = true;
         }
         if dirty {
             self.redraw_all();
@@ -521,6 +594,24 @@ impl App {
                 self.redraw_all();
             }
             "theme" => self.apply_theme(msg),
+            "visualizer" => {
+                if let Some(follow) = msg.get("follow_music").and_then(Value::as_bool) {
+                    if follow != self.settings.follow_music {
+                        self.settings.follow_music = follow;
+                        self.update_video_pause();
+                        if self.sync_liquid() {
+                            self.redraw_all();
+                        }
+                    }
+                }
+            }
+            "media" => {
+                self.media_playing = msg
+                    .get("current")
+                    .and_then(|current| current.get("isPlaying"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+            }
             "settings_changed" | "settings_state" => {
                 if self.refresh_settings() {
                     self.redraw_all();
@@ -725,7 +816,23 @@ impl App {
             return true;
         }
         let overview = self.ui.overview;
-        let overview_media = if overview {
+        let Some((configured, surface_w, surface_h)) = self.surfaces.get(index).map(|surface| {
+            (surface.configured, surface.width, surface.height)
+        }) else {
+            return true;
+        };
+        if !configured || surface_w == 0 || surface_h == 0 {
+            return true;
+        }
+        let liquid_frame = if self.liquid_active() && self.liquid.is_ready() {
+            self.liquid.frame_background(
+                self.bg.rgba(),
+                [surface_w.max(1) as f32, surface_h.max(1) as f32],
+            )
+        } else {
+            None
+        };
+        let overview_media = if overview && liquid_frame.is_none() {
             self.overview_media()
         } else {
             None
@@ -739,13 +846,10 @@ impl App {
         let Some(surface) = self.surfaces.get_mut(index) else {
             return true;
         };
-        if !surface.configured || surface.width == 0 || surface.height == 0 {
-            return true;
-        }
         let scale = surface.render_scale();
         let full_w = ((surface.width.max(1) as f32) * scale).round().max(1.0) as u32;
         let full_h = ((surface.height.max(1) as f32) * scale).round().max(1.0) as u32;
-        let small_overview = overview && surface.viewport.is_some();
+        let small_overview = overview && surface.viewport.is_some() && liquid_frame.is_none();
         let (px_w, px_h, index_buf) = if small_overview {
             let max_dim = full_w.max(full_h);
             let (overview_w, overview_h) = if max_dim > 360 {
@@ -807,10 +911,11 @@ impl App {
                 }
                 None => false,
             }
-        } else if gpu::active() {
+        } else if gpu::active() || liquid_frame.is_some() {
             let pixmap = render_pixmap(
                 media,
                 fade,
+                liquid_frame.as_ref(),
                 self.bg,
                 self.settings.pos_x,
                 self.settings.pos_y,
@@ -963,6 +1068,23 @@ impl App {
                 self.update_video_pause();
                 self.redraw_all();
             }
+            AppEvent::CoverLoaded(generation, path, result) => {
+                if generation != self.cover_generation {
+                    return;
+                }
+                let changed = match result {
+                    Ok(pixmap) => self
+                        .liquid
+                        .handle_active_ready(&path, Rc::new(pixmap)),
+                    Err(err) => {
+                        eprintln!("sharkshelld: wallpaper cover load failed: {}", err);
+                        self.liquid.handle_active_error(&path)
+                    }
+                };
+                if changed {
+                    self.redraw_all();
+                }
+            }
             AppEvent::VideoFrame(generation, width, height, data) => {
                 if generation != self.media_generation || self.effective_paused() {
                     return;
@@ -1020,6 +1142,29 @@ impl App {
                 dirty = true;
             }
         }
+        let liquid_ready = self.liquid_active() && self.liquid.is_ready();
+        let liquid_running = liquid_timer_running(
+            self.paused(),
+            self.media_playing,
+            liquid_ready,
+            self.liquid.crossfade_active,
+        );
+        if liquid_running {
+            if self.liquid_running {
+                let dt = self
+                    .liquid_last_tick
+                    .map(|last| now.saturating_duration_since(last).as_secs_f64() * 1000.0)
+                    .unwrap_or(LIQUID_TICK_MS);
+                self.liquid.tick(dt);
+            } else {
+                self.liquid.tick(LIQUID_TICK_MS);
+            }
+            self.liquid_last_tick = Some(now);
+            dirty = true;
+        } else {
+            self.liquid_last_tick = None;
+        }
+        self.liquid_running = liquid_running;
         if !self.effective_paused() {
             let advanced = self
                 .media
@@ -1048,6 +1193,16 @@ impl App {
         } else {
             Duration::from_millis(1000)
         };
+        if liquid_running {
+            if let Some(last) = self.liquid_last_tick {
+                let until = (last + Duration::from_millis(LIQUID_TICK_MS as u64))
+                    .saturating_duration_since(now)
+                    .max(Duration::from_millis(5));
+                delay = delay.min(until);
+            }
+        } else if self.liquid_active() && !self.paused() {
+            delay = delay.min(Duration::from_millis(LIQUID_TICK_MS as u64));
+        }
         if !self.effective_paused() {
             if let Some(next_at) = self.media.as_ref().and_then(Media::next_frame_at) {
                 let until = next_at.saturating_duration_since(now);
@@ -1158,9 +1313,24 @@ fn render_into(
     }
 }
 
+fn liquid_command(frame: &LiquidFrame) -> GpuCommand {
+    GpuCommand::Liquid {
+        active: Rc::clone(&frame.active),
+        previous: Rc::clone(&frame.previous),
+        viewport: frame.viewport,
+        ratios: frame.ratios,
+        cosines: frame.cosines,
+        sines: frame.sines,
+        crossfade: frame.crossfade,
+        background: frame.background,
+        light: frame.light,
+    }
+}
+
 fn render_pixmap(
     media: Option<&Media>,
     fade: Option<&Fade>,
+    liquid: Option<&LiquidFrame>,
     bg: BgColor,
     pos_x: f32,
     pos_y: f32,
@@ -1170,6 +1340,13 @@ fn render_pixmap(
     let pw = ((surface.width.max(1) as f32) * scale).round().max(1.0) as u32;
     let ph = ((surface.height.max(1) as f32) * scale).round().max(1.0) as u32;
     let mut pixmap = Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+    if let Some(frame) = liquid {
+        let scene = gpu::Scene {
+            commands: vec![liquid_command(frame)],
+        };
+        gpu::draw_scene(&scene, &mut pixmap);
+        return pixmap;
+    }
     if let Some(mut scene) = gpu::new_scene() {
         let tw = pw as f32;
         let th = ph as f32;
@@ -1522,4 +1699,21 @@ pub fn run() {
         }
     }
     app.stop_video();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{liquid_active, BgColor};
+
+    #[test]
+    fn liquid_requires_follow_music_and_cover() {
+        assert!(!liquid_active(false, "/cover.png"));
+        assert!(!liquid_active(true, ""));
+        assert!(liquid_active(true, "/cover.png"));
+    }
+
+    #[test]
+    fn background_color_maps_to_liquid_rgba() {
+        assert_eq!(BgColor::from_hex("#1a2b3c").rgba(), [0x1a, 0x2b, 0x3c, 255]);
+    }
 }

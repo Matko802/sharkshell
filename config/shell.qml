@@ -291,21 +291,6 @@ ShellRoot {
   }
 
   component Wallpaper: PanelWindow {
-    id: window
-
-    readonly property bool wallpaperPaused: {
-      if (Daemon.idleGaming || Daemon.locked || Daemon.overviewOpen)
-        return true
-      const mode = Daemon.wallpaperPauseMode
-      if (mode === "fullscreen")
-        return root.fsActive
-      if (mode === "window")
-        return root.activeTop !== null
-      return false
-    }
-    readonly property bool liquidCover: Daemon.visualizerFollowMusic && Daemon.themeCoverPath !== ""
-    readonly property bool liquidReady: liquidLoader.item ? liquidLoader.item.ready : false
-
     anchors.top: true
     anchors.bottom: true
     anchors.left: true
@@ -314,31 +299,6 @@ ShellRoot {
     color: "transparent"
     WlrLayershell.namespace: "quickshell-wallpaper"
     WlrLayershell.layer: WlrLayer.Bottom
-
-    Item {
-      id: bg
-
-      anchors.fill: parent
-      clip: true
-
-      Loader {
-        id: liquidLoader
-
-        anchors.fill: parent
-        active: window.liquidCover
-        visible: window.liquidCover
-        sourceComponent: Component {
-          LiquidBackground {
-            anchors.fill: parent
-            filePath: window.liquidCover ? Daemon.themeCoverPath : ""
-            sourceRatio: Daemon.themeCoverRatio
-            backgroundColor: M3.surface
-            paused: window.wallpaperPaused
-            playing: Daemon.mediaPlaying
-          }
-        }
-      }
-    }
 
     Desktop {
       anchors.fill: parent

@@ -10,6 +10,10 @@ pub(crate) mod settings_menu;
 mod toast;
 mod tray;
 
+pub(crate) use lock::background::{
+    liquid_timer_running, load_cover_pixmap, LiquidFrame, LiquidState, LIQUID_TICK_MS,
+};
+
 use std::collections::HashSet;
 use std::env;
 use std::fs;
@@ -212,7 +216,7 @@ fn set_blur_shape(
     background.set_blur_region(Some(region.wl_region()));
 }
 
-enum AppEvent {
+pub(crate) enum AppEvent {
     Daemon(Value),
     Audio(AudioState),
     Battery(BatteryState),

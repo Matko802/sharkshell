@@ -148,10 +148,10 @@ pub(crate) fn linearize_channel(value: u8) -> f32 {
     }
 }
 
-pub(crate) fn is_light_color(color: Color) -> bool {
-    let lum = 0.2126 * linearize_channel(color.r)
-        + 0.7152 * linearize_channel(color.g)
-        + 0.0722 * linearize_channel(color.b);
+pub(crate) fn is_light_rgb(r: u8, g: u8, b: u8) -> bool {
+    let lum = 0.2126 * linearize_channel(r)
+        + 0.7152 * linearize_channel(g)
+        + 0.0722 * linearize_channel(b);
     lum >= 0.5
 }
 
@@ -429,6 +429,15 @@ impl LiquidState {
     }
 
     pub(crate) fn frame(&self, state: &DaemonState, viewport: [f32; 2]) -> Option<LiquidFrame> {
+        let surface = state.theme.surface;
+        self.frame_background([surface.r, surface.g, surface.b, 255], viewport)
+    }
+
+    pub(crate) fn frame_background(
+        &self,
+        background: [u8; 4],
+        viewport: [f32; 2],
+    ) -> Option<LiquidFrame> {
         if !self.is_ready() {
             return None;
         }
@@ -448,7 +457,6 @@ impl LiquidState {
             self.active_ratio
         };
         let (cosines, sines) = liquid_trig(self.rotation_ms);
-        let surface = state.theme.surface;
         Some(LiquidFrame {
             active,
             previous,
@@ -457,8 +465,8 @@ impl LiquidState {
             cosines,
             sines,
             crossfade: self.crossfade,
-            background: [surface.r, surface.g, surface.b, 255],
-            light: is_light_color(surface),
+            background,
+            light: is_light_rgb(background[0], background[1], background[2]),
         })
     }
 }
@@ -1654,7 +1662,7 @@ fn liquid_source_key(serial: u64, frame: &LiquidFrame) -> BlurSourceKey {
     }
 }
 
-const MAX_COVER_DIMENSION: u32 = 512;
+pub(crate) const MAX_COVER_DIMENSION: u32 = 512;
 
 fn fit_cover_size(width: u32, height: u32) -> (u32, u32) {
     if width == 0 || height == 0 {
@@ -1671,7 +1679,7 @@ fn fit_cover_size(width: u32, height: u32) -> (u32, u32) {
     )
 }
 
-fn load_cover_pixmap(path: &str) -> Result<Pixmap, String> {
+pub(crate) fn load_cover_pixmap(path: &str) -> Result<Pixmap, String> {
     let bytes = fs::read(path).map_err(|err| err.to_string())?;
     let mut image = crate::artwork::decode_rgba(&bytes, true).map_err(|err| err.to_string())?;
     let (width, height) = fit_cover_size(image.width(), image.height());
@@ -1885,12 +1893,30 @@ mod tests {
     }
 
     #[test]
+    fn liquid_frame_uses_supplied_background() {
+        let mut liquid = LiquidState::default();
+        assert!(liquid.set_path("/a.png", 2.0));
+        assert!(liquid.handle_active_ready("/a.png", Rc::new(Pixmap::new(2, 2).unwrap())));
+        let light = liquid
+            .frame_background([255, 255, 255, 255], [100.0, 50.0])
+            .unwrap();
+        assert_eq!(light.background, [255, 255, 255, 255]);
+        assert_eq!(light.viewport, [100.0, 50.0]);
+        assert!(light.light);
+        let dark = liquid
+            .frame_background([20, 19, 19, 255], [10.0, 20.0])
+            .unwrap();
+        assert_eq!(dark.background, [20, 19, 19, 255]);
+        assert!(!dark.light);
+    }
+
+    #[test]
     fn light_theme_uses_linearized_luminance() {
-        assert!(!is_light_color(Color::rgba(0, 0, 0, 255)));
-        assert!(is_light_color(Color::rgba(255, 255, 255, 255)));
-        assert!(is_light_color(Color::rgba(200, 200, 200, 255)));
-        assert!(!is_light_color(Color::rgba(128, 128, 128, 255)));
-        assert!(!is_light_color(Color::rgba(20, 19, 19, 255)));
+        assert!(!is_light_rgb(0, 0, 0));
+        assert!(is_light_rgb(255, 255, 255));
+        assert!(is_light_rgb(200, 200, 200));
+        assert!(!is_light_rgb(128, 128, 128));
+        assert!(!is_light_rgb(20, 19, 19));
     }
 
     #[test]
