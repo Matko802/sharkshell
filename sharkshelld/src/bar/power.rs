@@ -142,12 +142,25 @@ pub(crate) fn draw_power_menu(
     now: Instant,
     theme: &Theme,
 ) {
-    let entries = power.entries();
     let opacity = power.opacity(now);
+    if opacity <= 0.001 || power.entries().is_empty() {
+        return;
+    }
+    let card = card_rect(output_width, power.entries().len(), power.y(now));
+    draw_power_card(painter, power, card, opacity, theme);
+}
+
+pub(crate) fn draw_power_card(
+    painter: &mut Painter<'_>,
+    power: &PowerMenu,
+    card: Rect,
+    opacity: f32,
+    theme: &Theme,
+) {
+    let entries = power.entries();
     if opacity <= 0.001 || entries.is_empty() {
         return;
     }
-    let card = card_rect(output_width, entries.len(), power.y(now));
     let cat = |c: Color| fade(c, opacity);
     let radius = theme.shape_extra_large();
     let card_bg = theme.surface_container_low.with_alpha(theme.surface_alpha());

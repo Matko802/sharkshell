@@ -359,6 +359,8 @@ struct SettingsSurface {
 }
 
 const CLOCK_CARD_CURVE: [f32; 6] = [0.38, 1.21, 0.22, 1.0, 1.0, 1.0];
+const POWER_CARD_SURFACE_TOP: f32 = 10.0;
+const POWER_CARD_SURFACE_PAD: f32 = 22.0;
 
 #[derive(Clone, Copy)]
 struct ClockCardAnim {
@@ -528,12 +530,81 @@ struct PowerSurface {
     blur_shape: Option<BlurShape>,
     pool: SlotPool,
     buffers: SurfaceBuffers,
-    scratch: Option<Pixmap>,
+    buffer_dirty: [Option<(i32, i32, i32, i32)>; 2],
     width: u32,
     height: u32,
+    card_width: f32,
+    margin_x: i32,
     scale: ScaleState,
     configured: bool,
-    pending: bool,
+    card_cache: Option<Pixmap>,
+    cache_clean: bool,
+    card_offset: f32,
+    card_anim: Option<ClockCardAnim>,
+    open_pending: bool,
+    closing: bool,
+}
+
+impl PowerSurface {
+    fn card_offset(&self, now: Instant) -> f32 {
+        self.card_anim
+            .as_ref()
+            .map(|anim| anim.eval(now))
+            .unwrap_or(self.card_offset)
+    }
+
+    fn has_card_anim(&self) -> bool {
+        self.card_anim.is_some()
+    }
+
+    fn begin_pending_open(&mut self, now: Instant) {
+        if self.open_pending {
+            self.start_open(now);
+        }
+    }
+
+    fn start_open(&mut self, now: Instant) {
+        let from = self.card_offset(now);
+        self.open_pending = false;
+        self.closing = false;
+        self.card_offset = from;
+        self.card_anim = Some(ClockCardAnim::new(
+            from,
+            0.0,
+            now,
+            Duration::from_millis(500),
+        ));
+    }
+
+    fn start_close(&mut self, now: Instant) {
+        if self.closing {
+            return;
+        }
+        let from = self.card_offset(now);
+        self.open_pending = false;
+        self.closing = true;
+        self.card_offset = from;
+        self.card_anim = Some(ClockCardAnim::new(
+            from,
+            1.0,
+            now,
+            Duration::from_millis(500),
+        ));
+    }
+
+    fn card_animating(&self, now: Instant) -> bool {
+        self.card_anim
+            .as_ref()
+            .map(|anim| anim.active(now))
+            .unwrap_or(false)
+    }
+
+    fn close_anim_finished(&self, now: Instant) -> bool {
+        self.card_anim
+            .as_ref()
+            .map(|anim| anim.finished(now))
+            .unwrap_or(true)
+    }
 }
 
 struct OsdSurface {
@@ -952,6 +1023,7 @@ struct App {
     control_scan_active: bool,
     power: power::PowerMenu,
     power_surface: Option<PowerSurface>,
+    power_backdrop: Option<TrayMenuBackdrop>,
     power_pressed: Option<usize>,
     power_anim_active_last: bool,
     lock: lock::LockRuntime,
@@ -1033,6 +1105,7 @@ impl App {
             control_scan_active: false,
             power: power::PowerMenu::default(),
             power_surface: None,
+            power_backdrop: None,
             power_pressed: None,
             power_anim_active_last: false,
             lock: lock::LockRuntime::new(session_lock_manager),
@@ -2826,6 +2899,45 @@ impl App {
         };
         let info = self.output_state.info(&output);
         let output_scale = info.as_ref().map(|i| i.scale_factor).unwrap_or(1).max(1);
+        let screen_w = info
+            .as_ref()
+            .and_then(|i| i.logical_size)
+            .map(|(w, _)| w.max(1) as f32)
+            .unwrap_or(1280.0);
+        let card_width = power::card_width(self.power.entries().len());
+        let card_height = power::card_height();
+        let margin_x = ((screen_w - card_width) / 2.0).round().max(0.0) as i32;
+        let backdrop_surface = self.compositor_state.create_surface(qh);
+        let backdrop_viewport = self
+            .viewporter
+            .as_ref()
+            .map(|viewporter| viewporter.get_viewport(&backdrop_surface, qh, ()));
+        backdrop_surface.set_buffer_scale(1);
+        let backdrop_layer = self.layer_shell.create_layer_surface(
+            qh,
+            backdrop_surface,
+            Layer::Overlay,
+            Some("sharkshell-power-backdrop"),
+            Some(&output),
+        );
+        backdrop_layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        backdrop_layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        backdrop_layer.set_exclusive_zone(-1);
+        backdrop_layer.set_size(0, 0);
+        backdrop_layer.commit();
+        let Ok(backdrop_pool) = SlotPool::new(64, &self.shm) else {
+            return;
+        };
+        self.power_backdrop = Some(TrayMenuBackdrop {
+            output: output.clone(),
+            layer: backdrop_layer,
+            pool: backdrop_pool,
+            buffers: SurfaceBuffers::new(),
+            viewport: backdrop_viewport,
+            width: 0,
+            height: 0,
+            configured: false,
+        });
         let surface = self.compositor_state.create_surface(qh);
         let scale = self.create_scale_state(&surface, qh, output_scale);
         let background = self.background_effect.get_background_effect(&surface, qh).ok();
@@ -2836,15 +2948,21 @@ impl App {
             Some("sharkshell-power-menu"),
             Some(&output),
         );
-        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        layer.set_anchor(Anchor::TOP | Anchor::LEFT);
         layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer.set_exclusive_zone(-1);
-        layer.set_size(0, 0);
+        layer.set_size(
+            card_width.round().max(1.0) as u32,
+            (card_height + POWER_CARD_SURFACE_PAD).round().max(1.0) as u32,
+        );
+        layer.set_margin(BAR_HEIGHT as i32, 0, 0, margin_x);
         layer.commit();
         let Ok(pool) = SlotPool::new(256, &self.shm) else {
+            self.power_backdrop = None;
             return;
         };
         self.power_pressed = None;
+        self.power_anim_active_last = false;
         self.power_surface = Some(PowerSurface {
             output,
             layer,
@@ -2853,21 +2971,68 @@ impl App {
             blur_shape: None,
             pool,
             buffers: SurfaceBuffers::new(),
-            scratch: None,
+            buffer_dirty: [None, None],
             width: 0,
             height: 0,
+            card_width,
+            margin_x,
             scale,
             configured: false,
-            pending: false,
+            card_cache: None,
+            cache_clean: false,
+            card_offset: 1.0,
+            card_anim: None,
+            open_pending: true,
+            closing: false,
         });
     }
 
     fn finish_close_power_menu(&mut self) {
         self.power_surface = None;
+        self.power_backdrop = None;
         self.power_pressed = None;
         self.power_anim_active_last = false;
         self.power.sync(false, false, Instant::now());
         self.cursor_icon = CursorIcon::Default;
+        unsafe {
+            libc::malloc_trim(0);
+        }
+    }
+
+    fn redraw_power_backdrop(&mut self) {
+        let Some(backdrop) = self.power_backdrop.as_mut() else {
+            return;
+        };
+        if !backdrop.configured {
+            return;
+        }
+        let width = backdrop.width.max(1);
+        let height = backdrop.height.max(1);
+        let (px_w, px_h) = if backdrop.viewport.is_some() {
+            (1, 1)
+        } else {
+            (width, height)
+        };
+        let Some(index) = backdrop.buffers.acquire(&mut backdrop.pool, px_w, px_h) else {
+            return;
+        };
+        {
+            let TrayMenuBackdrop { buffers, pool, .. } = backdrop;
+            let Some(canvas) = buffers.canvas(index, pool) else {
+                return;
+            };
+            canvas.fill(0);
+        }
+        let wl = backdrop.layer.wl_surface();
+        if let Some(viewport) = &backdrop.viewport {
+            viewport.set_destination(width as i32, height as i32);
+        }
+        wl.set_buffer_scale(1);
+        wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
+        if !backdrop.buffers.attach(index, &wl) {
+            return;
+        }
+        backdrop.layer.commit();
     }
 
     fn update_power_blur(&mut self, shape: Option<BlurShape>) {
@@ -2899,96 +3064,150 @@ impl App {
     }
 
     fn redraw_power(&mut self) -> bool {
+        self.redraw_power_inner(false)
+    }
+
+    fn redraw_power_animation(&mut self) -> bool {
+        self.redraw_power_inner(true)
+    }
+
+    fn redraw_power_inner(&mut self, allow_cache: bool) -> bool {
         let now = Instant::now();
-        let Some((surface_w, scale, px_w, px_h)) = self.power_surface.as_ref().and_then(|s| {
-            if !s.configured || s.width == 0 || s.height == 0 {
-                None
-            } else {
-                let scale = s.scale.render_scale();
-                let px_w = (s.width as f32 * scale).round().max(1.0) as u32;
-                let px_h = (s.height as f32 * scale).round().max(1.0) as u32;
-                Some((s.width as f32, scale, px_w, px_h))
-            }
-        }) else {
+        let Some((surface_w, card_w, card_h, scale, full_w, full_h)) =
+            self.power_surface.as_ref().and_then(|s| {
+                if !s.configured || s.width == 0 || s.height == 0 {
+                    None
+                } else {
+                    let scale = s.scale.render_scale();
+                    let full_w = (s.width as f32 * scale).round().max(1.0) as u32;
+                    let full_h = (s.height as f32 * scale).round().max(1.0) as u32;
+                    Some((
+                        s.width as f32,
+                        s.card_width,
+                        power::card_height(),
+                        scale,
+                        full_w,
+                        full_h,
+                    ))
+                }
+            })
+        else {
             return false;
         };
         let index = {
             let Some(surface) = self.power_surface.as_mut() else {
                 return false;
             };
-            match surface.buffers.acquire(&mut surface.pool, px_w, px_h) {
+            match surface.buffers.acquire(&mut surface.pool, full_w, full_h) {
                 Some(index) => index,
-                None => {
-                    surface.pending = true;
-                    return false;
-                }
+                None => return false,
             }
         };
-        let scratch = self.power_surface.as_mut().and_then(|s| s.scratch.take());
-        let mut pixmap = match scratch {
-            Some(pixmap) if pixmap.width() == px_w && pixmap.height() == px_h => pixmap,
-            _ => Pixmap::new(px_w, px_h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
-        };
-        pixmap.fill(tiny_skia::Color::TRANSPARENT);
-        let entries = self.power.entries();
-        let card = if entries.is_empty() {
+        if let Some(surface) = self.power_surface.as_mut() {
+            surface.begin_pending_open(now);
+        }
+        let reuse_cache = allow_cache
+            && self.power_surface.as_ref().map_or(false, |s| {
+                s.has_card_anim() && s.card_cache.is_some() && s.cache_clean
+            });
+        let rendered = if reuse_cache {
             None
         } else {
-            Some(power::card_rect(surface_w, entries.len(), self.power.y(now)))
+            let reuse = self
+                .power_surface
+                .as_mut()
+                .and_then(|s| s.card_cache.take());
+            let pw = (card_w * scale).round().max(1.0) as u32;
+            let ph = (card_h * scale).round().max(1.0) as u32;
+            let mut pixmap = match reuse {
+                Some(pixmap) if pixmap.width() == pw && pixmap.height() == ph => pixmap,
+                _ => Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
+            };
+            pixmap.fill(tiny_skia::Color::TRANSPARENT);
+            {
+                let mut painter = Painter::new(pixmap, scale, &self.fonts, &mut self.icons);
+                power::draw_power_card(
+                    &mut painter,
+                    &self.power,
+                    lock::input::Rect::new(0.0, 0.0, card_w, card_h),
+                    1.0,
+                    &self.state.theme,
+                );
+                pixmap = painter.into_pixmap();
+            }
+            Some(pixmap)
         };
-        let blur_shape = if self.state.theme.transparent && self.power.visible() {
-            card.and_then(|card| {
-                BlurShape::rounded(
-                    card.x + 1.0,
-                    card.y + 1.0,
-                    card.w - 2.0,
-                    card.h - 2.0,
-                    self.state.theme.shape_extra_large() - 1.0,
-                )
-            })
+        let offset = self
+            .power_surface
+            .as_ref()
+            .map(|s| s.card_offset(now))
+            .unwrap_or(1.0);
+        let card_x = ((surface_w - card_w) / 2.0).round().max(0.0);
+        let card_y = POWER_CARD_SURFACE_TOP - (card_h + POWER_CARD_SURFACE_PAD) * offset;
+        let opacity = if self.state.theme.transparent {
+            1.0
+        } else {
+            (1.0 - offset).clamp(0.0, 1.0)
+        };
+        let blur_shape = if self.state.theme.transparent && !self.state.locked {
+            BlurShape::rounded(
+                card_x + 1.0,
+                card_y + 1.0,
+                card_w - 2.0,
+                card_h - 2.0,
+                self.state.theme.shape_extra_large() - 1.0,
+            )
         } else {
             None
         };
         self.update_power_blur(blur_shape);
-        {
-            let mut painter = Painter::new(pixmap, scale, &self.fonts, &mut self.icons);
-            power::draw_power_menu(
-                &mut painter,
-                &self.power,
-                surface_w,
-                now,
-                &self.state.theme,
-            );
-            pixmap = painter.into_pixmap();
-        }
-        let wrote = {
-            let Some(surface) = self.power_surface.as_mut() else {
-                return false;
-            };
-            match surface.buffers.canvas(index, &mut surface.pool) {
-                Some(canvas) => {
-                    for (dst, px) in canvas.chunks_exact_mut(4).zip(pixmap.data().chunks_exact(4)) {
-                        dst[0] = px[2];
-                        dst[1] = px[1];
-                        dst[2] = px[0];
-                        dst[3] = px[3];
-                    }
-                    true
-                }
-                None => false,
-            }
-        };
-        if let Some(surface) = self.power_surface.as_mut() {
-            surface.scratch = Some(pixmap);
-        }
-        if !wrote {
-            if let Some(surface) = self.power_surface.as_mut() {
-                surface.pending = true;
-            }
-            return false;
-        }
         let Some(surface) = self.power_surface.as_mut() else {
             return false;
+        };
+        if let Some(card_pix) = rendered {
+            surface.card_cache = Some(card_pix);
+            surface.cache_clean = true;
+        }
+        let old_rect = surface.buffer_dirty[index];
+        let card_px_x = (card_x * scale).round() as i32;
+        let card_px_y = (card_y * scale).round() as i32;
+        let patch = {
+            let PowerSurface {
+                buffers,
+                pool,
+                card_cache,
+                ..
+            } = surface;
+            let Some(canvas) = buffers.canvas(index, pool) else {
+                return false;
+            };
+            if let Some(rect) = old_rect {
+                clear_shm_rect(canvas, full_w, full_h, rect);
+            }
+            let Some(card_pix) = card_cache.as_ref() else {
+                return false;
+            };
+            blit_card_to_shm(
+                canvas,
+                full_w,
+                full_h,
+                card_pix,
+                card_px_x,
+                card_px_y,
+                opacity,
+            )
+        };
+        let damage = if old_rect.is_none() {
+            Some((0, 0, full_w as i32, full_h as i32))
+        } else {
+            match (old_rect, patch) {
+                (Some(a), Some(b)) => {
+                    Some((a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+                }
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            }
         };
         let wl = surface.layer.wl_surface();
         if let Some(viewport) = &surface.scale.viewport {
@@ -2998,13 +3217,16 @@ impl App {
             wl.set_buffer_scale(surface.scale.scale_factor.max(1));
         }
         wl.set_input_region(None);
-        wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
+        if let Some((x0, y0, x1, y1)) = damage {
+            if x1 > x0 && y1 > y0 {
+                wl.damage_buffer(x0, y0, x1 - x0, y1 - y0);
+            }
+        }
         if !surface.buffers.attach(index, &wl) {
-            surface.pending = true;
             return false;
         }
         surface.layer.commit();
-        surface.pending = false;
+        surface.buffer_dirty[index] = patch;
         true
     }
 
@@ -3012,35 +3234,70 @@ impl App {
         let unlocked = !self.state.locked;
         let open = self.state.ui.power_open && unlocked;
         let pending = self.state.ui.power_close_pending && unlocked;
-        if open || pending {
+        if open {
             if self.power_surface.is_none() {
+                self.power.sync(true, false, now);
                 self.open_power_surface(qh);
-            }
-            if self.power_surface.is_none() {
-                return false;
-            }
-            self.power.sync(open, pending, now);
-            let animating = self.power.animating(now);
-            let surface_pending = self
+                if self.power_surface.is_none() {
+                    return false;
+                }
+            } else if self
                 .power_surface
                 .as_ref()
-                .map_or(false, |surface| surface.pending);
-            if animating || self.power_anim_active_last || surface_pending {
-                self.redraw_power();
+                .map_or(false, |s| s.closing)
+            {
+                if let Some(surface) = self.power_surface.as_mut() {
+                    surface.start_open(now);
+                }
+                self.power.sync(true, false, now);
+            } else {
+                self.power.sync(true, pending, now);
             }
-            let still = self.power.animating(now);
-            self.power_anim_active_last = still;
-            still
-                || self
+            let active = self
+                .power_surface
+                .as_ref()
+                .map_or(false, |s| s.open_pending || s.card_animating(now));
+            let mut skipped = false;
+            if active || self.power_anim_active_last {
+                if !self.redraw_power_animation() && self.power_surface.is_some() {
+                    skipped = true;
+                }
+            }
+            let still = self
+                .power_surface
+                .as_ref()
+                .map_or(false, |s| s.open_pending || s.card_animating(now));
+            self.power_anim_active_last = still || skipped;
+            active || still || skipped
+        } else if self.power_surface.is_some() {
+            let closing = self
+                .power_surface
+                .as_ref()
+                .map_or(false, |s| s.closing);
+            if pending || closing {
+                if !closing {
+                    if let Some(surface) = self.power_surface.as_mut() {
+                        surface.start_close(now);
+                    }
+                    self.power.sync(false, true, now);
+                }
+                let done = self
                     .power_surface
                     .as_ref()
-                    .map_or(false, |surface| surface.pending)
-        } else {
-            if self.power_surface.is_some() || self.power.visible() {
-                self.finish_close_power_menu();
+                    .map_or(true, |s| s.close_anim_finished(now));
+                if done {
+                    self.finish_close_power_menu();
+                    return false;
+                }
+                let _ = self.redraw_power_animation();
+                self.power_anim_active_last = true;
+                self.power_surface.is_some()
             } else {
-                self.power_anim_active_last = false;
+                self.finish_close_power_menu();
+                false
             }
+        } else {
+            self.power_anim_active_last = false;
             false
         }
     }
@@ -3054,8 +3311,13 @@ impl App {
         if count == 0 {
             return None;
         }
+        let card_w = power::card_width(count);
+        let card_h = power::card_height();
+        let card_x = ((surface.width as f32 - card_w) / 2.0).round().max(0.0);
+        let card_y =
+            POWER_CARD_SURFACE_TOP - (card_h + POWER_CARD_SURFACE_PAD) * surface.card_offset(now);
         Some((
-            power::card_rect(surface.width as f32, count, self.power.y(now)),
+            lock::input::Rect::new(card_x, card_y, card_w, card_h),
             count,
         ))
     }
@@ -3138,12 +3400,16 @@ impl App {
     }
 
     fn handle_power_key(&mut self, event: &KeyEvent) {
-        if !self.state.ui.power_open {
+        if !self.state.ui.power_open
+            || self
+                .power_surface
+                .as_ref()
+                .map_or(false, |s| s.closing)
+        {
             return;
         }
         if event.keysym == Keysym::Escape {
             send_daemon(serde_json::json!({"op": "ui.power.requestClose"}));
-            self.redraw_power();
             return;
         }
         if event.keysym == Keysym::Return || event.keysym == Keysym::KP_Enter {
@@ -5989,6 +6255,21 @@ impl App {
         }
     }
 
+    fn handle_power_backdrop_pointer(&mut self, conn: &Connection, event: &PointerEvent) {
+        match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                let force = matches!(event.kind, PointerEventKind::Enter { .. });
+                self.set_cursor_icon(conn, CursorIcon::Default, force);
+            }
+            PointerEventKind::Press { button, .. } => {
+                if button == 272 {
+                    send_daemon(serde_json::json!({"op": "ui.power.requestClose"}));
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn handle_osd_pointer(
         &mut self,
         conn: &Connection,
@@ -6960,9 +7241,33 @@ impl OutputHandler for App {
                 }
             }
             if self.power_surface.as_ref().map_or(false, |s| s.output == output) {
+                let logical_w = info.logical_size.map(|(w, _)| w as u32).unwrap_or(1280);
                 if let Some(surface) = self.power_surface.as_mut() {
                     if surface.scale.set_output_scale(info.scale_factor) {
                         changed = true;
+                    }
+                    let margin = ((logical_w as f32 - surface.card_width) / 2.0)
+                        .round()
+                        .max(0.0) as i32;
+                    if surface.margin_x != margin {
+                        surface.margin_x = margin;
+                        surface.layer.set_margin(BAR_HEIGHT as i32, 0, 0, margin);
+                        surface.layer.commit();
+                    }
+                }
+            }
+            if self.power_backdrop.as_ref().map_or(false, |b| b.output == output) {
+                if let Some(backdrop) = self.power_backdrop.as_mut() {
+                    if backdrop.configured {
+                        let logical_w = info.logical_size.map(|(w, _)| w as u32).unwrap_or(1280);
+                        let logical_h = info.logical_size.map(|(_, h)| h as u32).unwrap_or(720);
+                        if backdrop.width != logical_w.max(1)
+                            || backdrop.height != logical_h.max(1)
+                        {
+                            backdrop.width = logical_w.max(1);
+                            backdrop.height = logical_h.max(1);
+                            changed = true;
+                        }
                     }
                 }
             }
@@ -6971,6 +7276,7 @@ impl OutputHandler for App {
                 self.redraw_settings_backdrop();
                 self.redraw_clock_backdrop();
                 self.redraw_control_backdrop();
+                self.redraw_power_backdrop();
                 self.redraw_all();
                 if self.menu.is_some() {
                     self.redraw_menu_and_refresh();
@@ -7047,6 +7353,10 @@ impl OutputHandler for App {
             .power_surface
             .as_ref()
             .map_or(false, |s| s.output == output)
+            || self
+                .power_backdrop
+                .as_ref()
+                .map_or(false, |b| b.output == output)
         {
             self.finish_close_power_menu();
         }
@@ -7099,6 +7409,10 @@ impl LayerShellHandler for App {
             .power_surface
             .as_ref()
             .map_or(false, |s| s.layer.wl_surface() == layer.wl_surface())
+            || self
+                .power_backdrop
+                .as_ref()
+                .map_or(false, |b| b.layer.wl_surface() == layer.wl_surface())
         {
             self.finish_close_power_menu();
             return;
@@ -7268,9 +7582,14 @@ impl LayerShellHandler for App {
                 .map(|i| i.scale_factor)
                 .unwrap_or(1)
                 .max(1);
-            let logical = info.as_ref().and_then(|i| i.logical_size);
-            let default_w = logical.map(|(w, _)| w as u32).unwrap_or(1280);
-            let default_h = logical.map(|(_, h)| h as u32).unwrap_or(720);
+            let default_w = self
+                .power_surface
+                .as_ref()
+                .map(|s| s.card_width.round().max(1.0) as u32)
+                .unwrap_or(744);
+            let default_h = (power::card_height() + POWER_CARD_SURFACE_PAD)
+                .round()
+                .max(1.0) as u32;
             let new_w = if configure.new_size.0 > 0 {
                 configure.new_size.0
             } else {
@@ -7288,6 +7607,36 @@ impl LayerShellHandler for App {
                 surface.configured = true;
             }
             self.redraw_power();
+            return;
+        }
+        if self
+            .power_backdrop
+            .as_ref()
+            .map_or(false, |b| b.layer.wl_surface() == layer.wl_surface())
+        {
+            let info = self
+                .power_backdrop
+                .as_ref()
+                .and_then(|b| self.output_state.info(&b.output));
+            let logical = info.as_ref().and_then(|i| i.logical_size);
+            let default_w = logical.map(|(w, _)| w as u32).unwrap_or(1280);
+            let default_h = logical.map(|(_, h)| h as u32).unwrap_or(720);
+            let new_w = if configure.new_size.0 > 0 {
+                configure.new_size.0
+            } else {
+                default_w
+            };
+            let new_h = if configure.new_size.1 > 0 {
+                configure.new_size.1
+            } else {
+                default_h
+            };
+            if let Some(backdrop) = self.power_backdrop.as_mut() {
+                backdrop.width = new_w.max(1);
+                backdrop.height = new_h.max(1);
+                backdrop.configured = true;
+            }
+            self.redraw_power_backdrop();
             return;
         }
         if self
@@ -7765,6 +8114,14 @@ impl PointerHandler for App {
     ) {
         for event in events {
             if self.lock_pointer_event(conn, event) {
+                continue;
+            }
+            let is_power_backdrop = self
+                .power_backdrop
+                .as_ref()
+                .map_or(false, |b| b.layer.wl_surface() == &event.surface);
+            if is_power_backdrop {
+                self.handle_power_backdrop_pointer(conn, event);
                 continue;
             }
             let is_power_surface = self
