@@ -669,13 +669,11 @@ fn execute(ctx: &Ctx, routes: &Routes, mapped: Mapped) -> Result<Value, String> 
             Ok(Value::Null)
         }
         Mapped::KeyboardBrightnessStep(delta) => {
-            if let Some(next) = crate::keyboard_backlight::step(delta) {
-                crate::handle_command(
-                    ctx,
-                    routes,
-                    json!({"op": "keyboard_brightness.set", "value": next}),
-                );
-            }
+            crate::handle_command(
+                ctx,
+                routes,
+                json!({"op": "keyboard_brightness.step", "delta": delta}),
+            );
             Ok(Value::Null)
         }
         Mapped::PerfGet => Ok(Value::String(crate::perf::current_mode())),

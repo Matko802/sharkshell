@@ -1,7 +1,6 @@
 pub(crate) mod auth;
 pub(crate) mod background;
-mod input;
-mod power;
+pub(crate) mod input;
 mod render;
 mod session;
 
@@ -36,6 +35,7 @@ use super::settings_menu::{decode_pixmap_file_cover, send_daemon, spawn_ipc};
 use super::osd::{
     outcome_messages, BrightnessOsd, KeyboardBrightnessOsd, OsdHit, OsdOutcome, VolumeOsd,
 };
+use super::power;
 use super::{App, ScaleState, SurfaceBuffers};
 use crate::wallpaper_media::LoadedMedia;
 use auth::{AuthResult, AuthState};

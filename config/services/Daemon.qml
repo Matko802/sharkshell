@@ -62,8 +62,6 @@ Singleton {
   property string settingsScreen: ""
   property int settingsStartTab: 0
   property bool settingsEnterFromRight: false
-  property bool powerOpen: false
-  property bool powerClosePending: false
   property bool overviewOpen: false
   property bool settingsReady: false
   property bool settingsInvalid: false
@@ -896,18 +894,6 @@ Singleton {
     root.send({ op: "ui.settings.close" })
   }
 
-  function togglePower() {
-    root.send({ op: "ui.power.toggle" })
-  }
-
-  function requestClosePower() {
-    root.send({ op: "ui.power.requestClose" })
-  }
-
-  function forceClosePower() {
-    root.send({ op: "ui.power.forceClose" })
-  }
-
   function isSettingsSection(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value)
   }
@@ -1449,10 +1435,6 @@ Singleton {
           root.settingsStartTab = Number(msg.settings_start_tab) || 0
         if (msg.settings_enter_from_right !== undefined)
           root.settingsEnterFromRight = !!msg.settings_enter_from_right
-        if (msg.power_open !== undefined)
-          root.powerOpen = !!msg.power_open
-        if (msg.power_close_pending !== undefined)
-          root.powerClosePending = !!msg.power_close_pending
         if (msg.overview_open !== undefined)
           root.overviewOpen = !!msg.overview_open
         return

@@ -168,7 +168,7 @@ ShellRoot {
                 launcher.requestClose()
                 emojiPicker.requestClose()
                 clipboard.requestClose()
-                Daemon.requestClosePower()
+                Daemon.send({ op: "ui.power.requestClose" })
                 wallpaperPicker.requestClose()
                 avatarPicker.requestClose()
                 Daemon.closeControl()
@@ -205,15 +205,13 @@ ShellRoot {
       launcher.forceClose()
       emojiPicker.forceClose()
       clipboard.forceClose()
-      Daemon.forceClosePower()
+      Daemon.send({ op: "ui.power.forceClose" })
       wallpaperPicker.forceClose()
       avatarPicker.forceClose()
       Daemon.closeControl()
       Daemon.closeClock()
       Daemon.closeSettings()
     }
-  }
-  PowerMenu {
   }
   Polkit {}
   Variants {
@@ -290,141 +288,6 @@ ShellRoot {
   Component.onCompleted: {
     root.sendBarUi()
     Daemon.notifSetDnd(Daemon.locked)
-  }
-
-  component PowerMenu: Scope {
-    id: root
-
-    property bool keepLoaded: false
-
-    Connections {
-      target: Daemon
-      function onPowerOpenChanged() {
-        if (Daemon.powerOpen)
-          root.keepLoaded = true
-      }
-      function onPowerClosePendingChanged() {
-        if (!Daemon.powerClosePending && !Daemon.powerOpen && powerLoader.item)
-          powerLoader.item.releaseIfClosed()
-      }
-    }
-
-    Component.onCompleted: {
-      if (Daemon.powerOpen)
-        root.keepLoaded = true
-    }
-
-    Loader {
-      id: powerLoader
-      active: root.keepLoaded
-      onLoaded: if (item && Daemon.powerOpen) item.focusPower()
-      sourceComponent: Component {
-        PanelWindow {
-          id: powerWindow
-          property bool appearReady: false
-          function focusPower() { if (Daemon.powerOpen) panel.forceActiveFocus() }
-          function releaseIfClosed() {
-            if (!Daemon.powerOpen && !Daemon.powerClosePending && panel.offsetScale >= 0.999)
-              root.keepLoaded = false
-          }
-          Component.onCompleted: {
-            if (visible && Daemon.powerOpen)
-              panel.forceActiveFocus()
-            Qt.callLater(function() {
-              powerWindow.appearReady = true
-              Qt.callLater(powerWindow.releaseIfClosed)
-            })
-          }
-          anchors.top: true
-          anchors.bottom: true
-          anchors.left: true
-          anchors.right: true
-          exclusionMode: ExclusionMode.Ignore
-          color: "transparent"
-          WlrLayershell.namespace: "quickshell-modal"
-          BackgroundEffect.blurRegion: Region {
-            item: Daemon.transparent ? powerBlur : null
-            radius: powerBlur.radius
-          }
-          WlrLayershell.layer: WlrLayer.Overlay
-          WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-          visible: (Daemon.powerOpen || Daemon.powerClosePending || panel.offsetScale < 0.999) && !Daemon.locked
-
-          onVisibleChanged: {
-            if (visible && Daemon.powerOpen)
-              panel.forceActiveFocus()
-          }
-
-      MouseArea {
-        anchors.fill: parent
-        onClicked: Daemon.requestClosePower()
-      }
-
-      Rectangle {
-        id: powerBlur
-        x: panel.x + 1
-        y: panel.y + 1
-        width: Math.max(0, panel.width - 2)
-        height: Math.max(0, panel.height - 2)
-        radius: Math.max(0, tiles.radius - 1)
-        color: "transparent"
-      }
-
-      Item {
-        id: panel
-        readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
-        property real offsetScale: Daemon.powerOpen && powerWindow.appearReady ? 0 : 1
-        width: tiles.width
-        height: tiles.height
-        x: Pixel.snap((parent.width - width) / 2, panel.dpr)
-        y: Pixel.snap(Theme.barHeight + 10, panel.dpr) - (height + Theme.barHeight + 22) * offsetScale
-        opacity: Daemon.transparent ? 1 : 1 - offsetScale
-        focus: true
-        Behavior on offsetScale { Anim {} }
-
-        onOffsetScaleChanged: {
-          if (offsetScale >= 0.999 && !Daemon.powerOpen && !Daemon.powerClosePending) {
-            Qt.callLater(function() {
-              if (panel.offsetScale >= 0.999)
-                powerWindow.releaseIfClosed()
-            })
-          }
-        }
-
-        Keys.priority: Keys.BeforeItem
-        Keys.onPressed: function(event) {
-          if (event.key === Qt.Key_Escape) {
-            Daemon.requestClosePower()
-            event.accepted = true
-          } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-            tiles.activate(tiles.selIdx)
-            event.accepted = true
-          } else if (event.key === Qt.Key_Up || event.key === Qt.Key_Left) {
-            tiles.move(-1)
-            event.accepted = true
-          } else if (event.key === Qt.Key_Down || event.key === Qt.Key_Right) {
-            tiles.move(1)
-            event.accepted = true
-          } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_N) {
-            tiles.move(1)
-            event.accepted = true
-          } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_P) {
-            tiles.move(-1)
-            event.accepted = true
-          }
-        }
-
-        MouseArea { anchors.fill: parent }
-
-        PowerMenuTiles {
-          id: tiles
-          anchors.centerIn: parent
-          open: Daemon.powerOpen
-        }
-      }
-    }
-      }
-    }
   }
 
   component Wallpaper: PanelWindow {

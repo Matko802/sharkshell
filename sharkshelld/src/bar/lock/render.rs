@@ -5,7 +5,7 @@ use tiny_skia::Pixmap;
 
 use super::background::{self, BlurCache, LockBackground};
 use super::input::{self, LayoutMetrics, LockHit, LockLayout};
-use super::power::{self, PowerMenu};
+use crate::bar::power::{self, PowerMenu};
 use super::session::UiSession;
 use crate::bar::control_center::{
     draw_control_center_with_max_height, ControlCenter, ControlLayout,
@@ -344,7 +344,7 @@ pub(super) fn draw_lock_scene(
         hover == Some(LockHit::Quick) && !ui.menu_open(),
     );
     if power.visible() && ui.content_shown() {
-        draw_power_menu(&mut painter, power, width, now, theme);
+        power::draw_power_menu(&mut painter, power, width, now, theme);
     }
     if let Some((pix, x, y)) = volume_draw {
         let rc = Rc::new(pix);
@@ -397,79 +397,6 @@ pub(super) fn draw_lock_scene(
         );
     }
     painter.into_pixmap()
-}
-
-fn draw_power_menu(
-    painter: &mut Painter<'_>,
-    power: &PowerMenu,
-    output_width: f32,
-    now: Instant,
-    theme: &Theme,
-) {
-    let entries = power.entries();
-    let opacity = power.opacity(now);
-    if opacity <= 0.001 || entries.is_empty() {
-        return;
-    }
-    let card = power::card_rect(output_width, entries.len(), power.y(now));
-    let cat = |c: Color| fade(c, opacity);
-    let radius = theme.shape_extra_large();
-    let card_bg = theme.surface_container_low.with_alpha(theme.surface_alpha());
-    painter.fill_rrect(card.x, card.y, card.w, card.h, radius, cat(card_bg));
-    painter.stroke_rrect(
-        card.x,
-        card.y,
-        card.w,
-        card.h,
-        radius,
-        1.0,
-        cat(theme.outline_variant_role),
-    );
-    for (index, entry) in entries.iter().enumerate() {
-        let tile = power::tile_rect(card, index);
-        let active = power.selected == index || power.hover == Some(index);
-        let bg = if active {
-            theme.secondary_container
-        } else {
-            theme.surface_container.with_alpha(theme.surface_alpha())
-        };
-        let fg = if active {
-            theme.on_secondary_container
-        } else {
-            theme.on_surface
-        };
-        let tile_radius = theme.shape_large();
-        painter.fill_rrect(tile.x, tile.y, tile.w, tile.h, tile_radius, cat(bg));
-        let border = if active {
-            theme.outline
-        } else {
-            theme.outline_variant_role
-        };
-        painter.stroke_rrect(tile.x, tile.y, tile.w, tile.h, tile_radius, 1.0, cat(border));
-        let cx = tile.x + tile.w / 2.0;
-        let icon_cy = tile.y + tile.h / 2.0 - 8.0;
-        painter.draw_material_icon(entry.icon, cx, icon_cy, 34.0, cat(fg));
-        let label_cy = icon_cy + 17.0 + 8.0 + 5.0;
-        let letter_spacing = 2.0;
-        let char_widths: Vec<f32> = entry
-            .name
-            .chars()
-            .map(|ch| {
-                let mut buf = [0u8; 4];
-                let s = ch.encode_utf8(&mut buf);
-                painter.text_width(s, 10.0)
-            })
-            .collect();
-        let total: f32 = char_widths.iter().sum::<f32>()
-            + letter_spacing * entry.name.chars().count().saturating_sub(1) as f32;
-        let mut x = cx - total / 2.0;
-        for (ch, w) in entry.name.chars().zip(char_widths.iter()) {
-            let mut buf = [0u8; 4];
-            let s = ch.encode_utf8(&mut buf);
-            painter.draw_text_left(s, x, label_cy + 5.0, 10.0, cat(fg));
-            x += w + letter_spacing;
-        }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
