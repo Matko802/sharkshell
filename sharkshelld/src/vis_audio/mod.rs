@@ -206,8 +206,8 @@ where
             emit(arr);
         }
         let now = Instant::now();
-        if let Some(until) = next.checked_duration_since(now) {
-            sleep_until(until, stop);
+        if next.checked_duration_since(now).is_some() {
+            sleep_until(next, stop);
             next = next
                 .checked_add(frame_dur)
                 .unwrap_or_else(Instant::now);
