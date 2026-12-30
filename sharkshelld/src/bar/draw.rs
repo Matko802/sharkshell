@@ -3,7 +3,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use tiny_skia::{
-    BlendMode, FillRule, FilterQuality, GradientStop, LineCap, LineJoin, Mask, Paint, PathBuilder,
+    FillRule, FilterQuality, GradientStop, LineCap, LineJoin, Mask, Paint, PathBuilder,
     Pixmap, PixmapMut, PixmapPaint, Point, RadialGradient, Rect, SpreadMode, Stroke, Transform,
 };
 
@@ -954,21 +954,6 @@ impl<'a> Painter<'a> {
         }
     }
 
-    pub(crate) fn draw_battery_indicator(
-        &mut self,
-        x: f32,
-        cy: f32,
-        percent: i32,
-        color: Color,
-    ) {
-        let fonts = self.fonts;
-        let scale = self.scale;
-        let icons = &mut *self.icons;
-        let pix = battery_pixmap(fonts, icons, percent, color, scale);
-        let top = cy - BATTERY_HEIGHT / 2.0;
-        self.draw_pixmap_at(&Rc::new(pix), x, top);
-    }
-
     pub(crate) fn draw_material_icon_rotated(
         &mut self,
         name: &str,
@@ -1397,18 +1382,6 @@ impl<'a> Painter<'a> {
     }
 }
 
-const BATTERY_HEIGHT: f32 = 16.0;
-const BATTERY_UNIT: f32 = BATTERY_HEIGHT / 14.0;
-const BATTERY_WIDTH: f32 = 24.0 * BATTERY_UNIT;
-const BATTERY_VIEW_W: f32 = 24.0;
-const BATTERY_VIEW_H: f32 = 14.0;
-const BATTERY_STROKE: f32 = 1.5;
-const BATTERY_FILL_LEFT: f32 = 3.5;
-const BATTERY_FILL_RIGHT: f32 = 1.5;
-const BATTERY_TEXT_SIZE: f32 = 10.0 * BATTERY_UNIT;
-const BATTERY_TEXT_CENTER_X: f32 = 13.0 * BATTERY_UNIT;
-const BATTERY_TEXT_BASELINE_Y: f32 = 10.5 * BATTERY_UNIT;
-
 fn battery_tone(theme: &Theme, battery: &BatteryState, fallback: Color) -> Color {
     if battery.status.eq_ignore_ascii_case("Charging") {
         return theme.primary;
@@ -1417,228 +1390,6 @@ fn battery_tone(theme: &Theme, battery: &BatteryState, fallback: Color) -> Color
         return theme.error;
     }
     fallback
-}
-
-fn battery_bg_color(color: Color) -> Color {
-    let luma = 0.2126 * color.r as f32 + 0.7152 * color.g as f32 + 0.0722 * color.b as f32;
-    if luma > 127.5 {
-        Color::rgba(0, 0, 0, (0.18f32 * 255.0).round() as u8)
-    } else {
-        Color::rgba(255, 255, 255, (0.22f32 * 255.0).round() as u8)
-    }
-}
-
-fn battery_paint(color: Color) -> Paint<'static> {
-    let mut paint = Paint::default();
-    paint.anti_alias = true;
-    paint.set_color_rgba8(color.r, color.g, color.b, color.a);
-    paint
-}
-
-fn battery_frame_path(ts: Transform) -> Option<tiny_skia::Path> {
-    let mut pb = PathBuilder::new();
-    pb.move_to(2.75, 3.0);
-    pb.cubic_to(2.75, 1.757, 3.757, 0.75, 5.0, 0.75);
-    pb.line_to(20.0, 0.75);
-    pb.cubic_to(21.795, 0.75, 23.25, 2.205, 23.25, 4.0);
-    pb.line_to(23.25, 10.0);
-    pb.cubic_to(23.25, 11.795, 21.795, 13.25, 20.0, 13.25);
-    pb.line_to(5.0, 13.25);
-    pb.cubic_to(3.757, 13.25, 2.75, 12.243, 2.75, 11.0);
-    pb.line_to(2.75, 3.0);
-    pb.close();
-    pb.finish()?.transform(ts)
-}
-
-fn battery_cap_path(ts: Transform) -> Option<tiny_skia::Path> {
-    let mut pb = PathBuilder::new();
-    pb.move_to(0.0, 4.0);
-    pb.cubic_to(0.0, 3.448, 0.448, 3.0, 1.0, 3.0);
-    pb.line_to(1.5, 3.0);
-    pb.line_to(1.5, 11.0);
-    pb.line_to(1.0, 11.0);
-    pb.cubic_to(0.448, 11.0, 0.0, 10.552, 0.0, 10.0);
-    pb.line_to(0.0, 4.0);
-    pb.close();
-    pb.finish()?.transform(ts)
-}
-
-fn battery_fill_layer(
-    pw: u32,
-    ph: u32,
-    pct: i32,
-    frame: &tiny_skia::Path,
-    scale_x: f32,
-) -> Option<Pixmap> {
-    let mut layer = Pixmap::new(pw, ph)?;
-    layer.fill(tiny_skia::Color::TRANSPARENT);
-    if pct <= 0 {
-        return Some(layer);
-    }
-    let left = BATTERY_FILL_LEFT * scale_x;
-    let right = BATTERY_FILL_RIGHT * scale_x;
-    let fill_w = (BATTERY_VIEW_W * scale_x - left - right).max(0.0);
-    let fill_h = ph as f32;
-    let start = if pct >= 100 {
-        0.0
-    } else {
-        (fill_w * (1.0 - pct as f32 / 100.0)).floor()
-    };
-    let start_x = left + start;
-    let mut mask = Mask::new(pw, ph)?;
-    mask.fill_path(frame, FillRule::Winding, true, Transform::identity());
-    if start_x < left + fill_w {
-        let rect = Rect::from_ltrb(start_x, 0.0, left + fill_w, fill_h)?;
-        let paint = battery_paint(Color::rgba(255, 255, 255, 255));
-        layer
-            .as_mut()
-            .fill_rect(rect, &paint, Transform::identity(), Some(&mask));
-    }
-    let clear = Paint {
-        blend_mode: BlendMode::Clear,
-        anti_alias: true,
-        ..Default::default()
-    };
-    let stroke = Stroke {
-        width: BATTERY_STROKE * scale_x,
-        ..Default::default()
-    };
-    layer
-        .as_mut()
-        .stroke_path(frame, &clear, &stroke, Transform::identity(), None);
-    Some(layer)
-}
-
-fn battery_pixmap(
-    fonts: &Fonts,
-    icons: &mut IconCache,
-    percent: i32,
-    color: Color,
-    scale: f32,
-) -> Pixmap {
-    let s = scale.max(0.01);
-    let pw = (BATTERY_WIDTH * s).round().max(1.0) as u32;
-    let ph = (BATTERY_HEIGHT * s).round().max(1.0) as u32;
-    let mut pix = Pixmap::new(pw, ph)
-        .unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
-    pix.fill(tiny_skia::Color::TRANSPARENT);
-    let pct = percent.clamp(0, 100);
-    let scale_x = pw as f32 / BATTERY_VIEW_W;
-    let scale_y = ph as f32 / BATTERY_VIEW_H;
-    let ts = Transform::from_row(scale_x, 0.0, 0.0, scale_y, 0.0, 0.0);
-    let Some(frame) = battery_frame_path(ts) else {
-        return pix;
-    };
-    let Some(cap) = battery_cap_path(ts) else {
-        return pix;
-    };
-    let frame_paint = battery_paint(color);
-    let bg_paint = battery_paint(battery_bg_color(color));
-    let mut target = pix.as_mut();
-    target.fill_path(
-        &frame,
-        &bg_paint,
-        FillRule::Winding,
-        Transform::identity(),
-        None,
-    );
-    target.fill_path(
-        &cap,
-        &frame_paint,
-        FillRule::Winding,
-        Transform::identity(),
-        None,
-    );
-    let frame_stroke = Stroke {
-        width: BATTERY_STROKE * scale_x,
-        ..Default::default()
-    };
-    target.stroke_path(
-        &frame,
-        &frame_paint,
-        &frame_stroke,
-        Transform::identity(),
-        None,
-    );
-    let fill_layer = battery_fill_layer(pw, ph, pct, &frame, scale_x)
-        .unwrap_or_else(|| Pixmap::new(pw, ph).unwrap());
-    let ca = color.a as u32;
-    {
-        let fdata = fill_layer.data();
-        let data = pix.data_mut();
-        let width = pw as i32;
-        for y in 0..ph as i32 {
-            for x in 0..width {
-                let idx = ((y as usize * pw as usize) + x as usize) * 4;
-                let cov = fdata[idx + 3] as u32;
-                if cov == 0 {
-                    continue;
-                }
-                let sa = (ca * cov + 127) / 255;
-                if sa == 0 {
-                    continue;
-                }
-                let inv = 255 - sa;
-                data[idx] =
-                    ((color.r as u32 * sa + data[idx] as u32 * inv + 127) / 255) as u8;
-                data[idx + 1] =
-                    ((color.g as u32 * sa + data[idx + 1] as u32 * inv + 127) / 255) as u8;
-                data[idx + 2] =
-                    ((color.b as u32 * sa + data[idx + 2] as u32 * inv + 127) / 255) as u8;
-                data[idx + 3] =
-                    (sa + (data[idx + 3] as u32 * inv + 127) / 255).min(255) as u8;
-            }
-        }
-    }
-    let mut mask = Pixmap::new(pw, ph)
-        .unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
-    mask.fill(tiny_skia::Color::TRANSPARENT);
-    {
-        let mut p = Painter::new_on_existing(mask, s, fonts, icons);
-        p.draw_text_baseline(
-            &pct.to_string(),
-            BATTERY_TEXT_CENTER_X,
-            BATTERY_TEXT_BASELINE_Y,
-            BATTERY_TEXT_SIZE,
-            Color::rgba(255, 255, 255, 255),
-        );
-        mask = p.into_pixmap();
-    }
-    let mdata = mask.data();
-    let fdata = fill_layer.data();
-    let data = pix.data_mut();
-    let width = pw as i32;
-    for y in 0..ph as i32 {
-        for x in 0..width {
-            let idx = ((y as usize * pw as usize) + x as usize) * 4;
-            let cov = mdata[idx + 3] as u32;
-            if cov == 0 {
-                continue;
-            }
-            let fill_cov = fdata[idx + 3] as u32;
-            let over_fill = (cov * fill_cov + 127) / 255;
-            if over_fill > 0 {
-                let keep = 255 - over_fill;
-                for c in 0..4 {
-                    data[idx + c] = ((data[idx + c] as u32 * keep + 127) / 255) as u8;
-                }
-            }
-            let over_bg = cov.saturating_sub(over_fill);
-            if over_bg > 0 {
-                let sa = (ca * over_bg + 127) / 255;
-                let inv = 255 - sa;
-                data[idx] =
-                    ((color.r as u32 * sa + data[idx] as u32 * inv + 127) / 255) as u8;
-                data[idx + 1] =
-                    ((color.g as u32 * sa + data[idx + 1] as u32 * inv + 127) / 255) as u8;
-                data[idx + 2] =
-                    ((color.b as u32 * sa + data[idx + 2] as u32 * inv + 127) / 255) as u8;
-                data[idx + 3] =
-                    (sa + (data[idx + 3] as u32 * inv + 127) / 255).min(255) as u8;
-            }
-        }
-    }
-    pix
 }
 
 pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width: f32, height: f32, scale: f32, hover: Option<&HitKind>, reuse: Option<Pixmap>) -> (Pixmap, Layout) {
@@ -1782,8 +1533,19 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
     let lang_w = painter.text_width(&language, 12.0);
     let audio_w = 18.0f32;
     let net_w = 18.0f32;
-    let bat_present = data.battery.present;
-    let bat_w = if bat_present { BATTERY_WIDTH } else { 0.0 };
+    let bat_name = data.battery.icon();
+    let bat_present = bat_name.is_some();
+    let bat_text = format!("{}%", data.battery.percent.clamp(0, 100));
+    let bat_text_w = if bat_present {
+        painter.text_width(&bat_text, 10.0)
+    } else {
+        0.0
+    };
+    let bat_w = if bat_present {
+        18.0 + 4.0 + bat_text_w
+    } else {
+        0.0
+    };
     let bat_spacing = if bat_present { 8.0 } else { 0.0 };
     let qs_row_w = audio_w + 8.0 + net_w + bat_spacing + bat_w;
     let qs_w = qs_row_w + 14.0;
@@ -1896,16 +1658,25 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
                 18.0,
                 net_color,
             );
-            if bat_present {
+            if let Some(bat_name) = bat_name.as_deref() {
                 let battery_color = if qs_hover {
                     audio_color
                 } else {
                     battery_tone(theme, data.battery, audio_color)
                 };
-                painter.draw_battery_indicator(
-                    row_x + 18.0 + 8.0 + 18.0 + 8.0,
+                let bat_x = row_x + 18.0 + 8.0 + 18.0 + 8.0;
+                painter.draw_material_icon(
+                    bat_name,
+                    bat_x + 9.0,
                     tile_cy,
-                    data.battery.percent,
+                    18.0,
+                    battery_color,
+                );
+                painter.draw_text_left(
+                    &bat_text,
+                    bat_x + 18.0 + 4.0,
+                    tile_cy,
+                    10.0,
                     battery_color,
                 );
             }
@@ -2513,69 +2284,6 @@ mod tests {
         assert!(pix.pixel(267, 10).unwrap().alpha() > 0);
         assert!(pix.pixel(339, 10).unwrap().alpha() > 0);
         assert_eq!(pix.pixel(340, 10).unwrap().alpha(), 0);
-    }
-
-    #[test]
-    fn battery_cuts_percentage_out_of_full_fill() {
-        let (fonts, mut icons) = painter_setup();
-        let pix = battery_pixmap(
-            &fonts,
-            &mut icons,
-            100,
-            Color::rgba(255, 255, 255, 255),
-            1.0,
-        );
-        let mut holes = 0;
-        let mut filled = 0;
-        for y in 4..10 {
-            for x in 3..20 {
-                let alpha = pix.pixel(x, y).unwrap().alpha();
-                if alpha < 128 {
-                    holes += 1;
-                } else if alpha > 200 {
-                    filled += 1;
-                }
-            }
-        }
-        assert!(holes > 0);
-        assert!(filled > 0);
-    }
-
-    #[test]
-    fn battery_draws_unfilled_percentage_in_foreground() {
-        let (fonts, mut icons) = painter_setup();
-        let pix = battery_pixmap(
-            &fonts,
-            &mut icons,
-            50,
-            Color::rgba(255, 255, 255, 255),
-            1.0,
-        );
-        let mut right_text = 0;
-        for y in 4..10 {
-            for x in 12..20 {
-                let pixel = pix.pixel(x, y).unwrap();
-                if pixel.alpha() > 0 && pixel.red() > 0 {
-                    right_text += 1;
-                }
-            }
-        }
-        assert!(right_text > 0);
-    }
-
-    #[test]
-    fn battery_body_has_rounded_corners() {
-        let (fonts, mut icons) = painter_setup();
-        let pix = battery_pixmap(
-            &fonts,
-            &mut icons,
-            72,
-            Color::rgba(255, 255, 255, 255),
-            1.0,
-        );
-        assert_eq!(pix.pixel(0, 0).unwrap().alpha(), 0);
-        assert!(pix.pixel(0, 8).unwrap().alpha() > 0);
-        assert!(pix.pixel(24, 8).unwrap().alpha() > 200);
     }
 
     #[test]
