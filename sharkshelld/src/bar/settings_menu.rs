@@ -426,6 +426,8 @@ pub struct SettingsData {
     pub avatar: String,
     pub avatar_pixmap: Option<(String, Rc<Pixmap>)>,
     pub logo: Option<Rc<Pixmap>>,
+    pub keyboard_brightness_available: bool,
+    pub keyboard_brightness: f32,
     pub lock_timeout: i64,
     pub screen_off_delay: i64,
     pub locked_screen_off_delay: i64,
@@ -460,6 +462,8 @@ impl Default for SettingsData {
             avatar: String::new(),
             avatar_pixmap: None,
             logo: None,
+            keyboard_brightness_available: false,
+            keyboard_brightness: -1.0,
             lock_timeout: 300,
             screen_off_delay: 300,
             locked_screen_off_delay: 60,
@@ -858,7 +862,46 @@ impl SettingsData {
                 self.apps = apps;
                 changed = true;
             }
-            "stats" => {}
+            "stats" => {
+                if let Some(value) = msg
+                    .get("keyboard_backlight_available")
+                    .and_then(Value::as_bool)
+                {
+                    if value != self.keyboard_brightness_available {
+                        self.keyboard_brightness_available = value;
+                        changed = true;
+                    }
+                }
+                if let Some(value) = msg
+                    .get("keyboard_backlight_bright")
+                    .and_then(Value::as_f64)
+                {
+                    let value = value as f32;
+                    if (value - self.keyboard_brightness).abs() > 0.0005 {
+                        self.keyboard_brightness = value;
+                        changed = true;
+                    }
+                }
+            }
+            "keyboard_brightness" => {
+                let available = msg
+                    .get("available")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if available != self.keyboard_brightness_available {
+                    self.keyboard_brightness_available = available;
+                    changed = true;
+                }
+                let value = if available {
+                    msg.get("bright").and_then(Value::as_f64).unwrap_or(-1.0) as f32
+                } else {
+                    -1.0
+                };
+                if (value - self.keyboard_brightness).abs() > 0.0005 {
+                    self.keyboard_brightness = value;
+                    changed = true;
+                }
+            }
             _ => {}
         }
         if changed {
@@ -1286,6 +1329,7 @@ pub enum SliderId {
     Blur,
     Corner,
     Transparency,
+    KeyboardBrightness,
     LockTimeout,
     ScreenOff,
     Suspend,
@@ -1297,6 +1341,7 @@ fn slider_quantized_value(id: &SliderId, value: f64) -> f64 {
     match id {
         SliderId::Blur | SliderId::Corner => (value * 32.0 * 10.0).round() / 10.0,
         SliderId::Transparency => (value * 0.5 * 100.0).round() / 100.0,
+        SliderId::KeyboardBrightness => (value * 100.0).round() / 100.0,
         SliderId::LockTimeout | SliderId::ScreenOff => (value * 1800.0).round(),
         SliderId::Suspend => (value * 3600.0).round(),
         SliderId::ChargeLimit => {
@@ -1317,6 +1362,10 @@ fn slider_preview_display(id: &SliderId, fraction: f32) -> (String, f32) {
         SliderId::Transparency => (
             format!("{}%", (value * 100.0).round() as i64),
             (value / 0.5).clamp(0.0, 1.0) as f32,
+        ),
+        SliderId::KeyboardBrightness => (
+            format!("{}%", (value * 100.0).round() as i64),
+            value.clamp(0.0, 1.0) as f32,
         ),
         SliderId::LockTimeout | SliderId::ScreenOff => {
             let seconds = value as i64;
@@ -2459,6 +2508,14 @@ impl SettingsHub {
                     changed = true;
                 }
             }
+            SliderId::KeyboardBrightness => {
+                let value = value as f32;
+                if (value - self.data.keyboard_brightness).abs() > 0.0001 {
+                    self.data.keyboard_brightness = value;
+                    send_daemon(json!({"op": "keyboard_brightness.set", "value": value}));
+                    changed = true;
+                }
+            }
             SliderId::LockTimeout => {
                 let value = value as i64;
                 if value != self.data.lock_timeout {
@@ -2531,6 +2588,10 @@ impl SettingsHub {
                 self.mark_echo("transparency.transparent", seq);
                 send_daemon(json!({"op": "transparency.resetAmount", "seq": seq}));
                 send_daemon(json!({"op": "transparency.set", "value": true, "seq": seq}));
+            }
+            SliderId::KeyboardBrightness => {
+                self.data.keyboard_brightness = 1.0;
+                send_daemon(json!({"op": "keyboard_brightness.set", "value": 1.0}));
             }
             SliderId::LockTimeout => {
                 let value = self.data.lock_def;
@@ -3158,6 +3219,19 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
             if perf.degraded {
                 items.push(PageItem::Banner {
                     label: "System reports degraded performance",
+                });
+            }
+            if data.keyboard_brightness_available {
+                items.push(PageItem::Section("Keyboard"));
+                items.push(PageItem::Slider {
+                    icon: "keyboard",
+                    label: "Keyboard brightness",
+                    text: format!(
+                        "{}%",
+                        (data.keyboard_brightness.clamp(0.0, 1.0) * 100.0).round() as i64
+                    ),
+                    value: data.keyboard_brightness.clamp(0.0, 1.0),
+                    id: SliderId::KeyboardBrightness,
                 });
             }
             if let Some(limit) = perf.charge_limit {

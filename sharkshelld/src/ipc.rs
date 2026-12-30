@@ -18,6 +18,7 @@ pub(crate) const TARGETS: &[(&str, &[&str])] = &[
     ),
     ("audio", &["up", "down", "mute"]),
     ("brightness", &["set", "up", "down"]),
+    ("keyboard-brightness", &["set", "up", "down"]),
     ("perf", &["set", "cycle", "get"]),
     ("icontheme", &["set", "cycle", "rescan", "state"]),
     ("power", &["toggle", "close"]),
@@ -205,6 +206,8 @@ enum Mapped {
     AudioStep(i32),
     BrightnessSet(f64),
     BrightnessStep(i32),
+    KeyboardBrightnessSet(f64),
+    KeyboardBrightnessStep(i64),
     PerfGet,
     IconThemeSet(String),
     IconThemeCycle,
@@ -411,6 +414,20 @@ fn resolve(request: &IpcRequest) -> Result<Mapped, String> {
         ("brightness", "down") => {
             expect_args(request, 0)?;
             Mapped::BrightnessStep(-5)
+        }
+        ("keyboard-brightness", "set") => {
+            expect_args(request, 1)?;
+            let value = parse_number(arg(request, 0)?)?;
+            let value = (value / 100.0).clamp(0.0, 1.0);
+            Mapped::KeyboardBrightnessSet(value)
+        }
+        ("keyboard-brightness", "up") => {
+            expect_args(request, 0)?;
+            Mapped::KeyboardBrightnessStep(1)
+        }
+        ("keyboard-brightness", "down") => {
+            expect_args(request, 0)?;
+            Mapped::KeyboardBrightnessStep(-1)
         }
         ("perf", "set") => {
             expect_args(request, 1)?;
@@ -643,6 +660,24 @@ fn execute(ctx: &Ctx, routes: &Routes, mapped: Mapped) -> Result<Value, String> 
             );
             Ok(Value::Null)
         }
+        Mapped::KeyboardBrightnessSet(value) => {
+            crate::handle_command(
+                ctx,
+                routes,
+                json!({"op": "keyboard_brightness.set", "value": value}),
+            );
+            Ok(Value::Null)
+        }
+        Mapped::KeyboardBrightnessStep(delta) => {
+            if let Some(next) = crate::keyboard_backlight::step(delta) {
+                crate::handle_command(
+                    ctx,
+                    routes,
+                    json!({"op": "keyboard_brightness.set", "value": next}),
+                );
+            }
+            Ok(Value::Null)
+        }
         Mapped::PerfGet => Ok(Value::String(crate::perf::current_mode())),
         Mapped::IconThemeSet(name) => {
             apply_icon_theme(ctx, routes, &name);
@@ -850,6 +885,18 @@ mod tests {
         assert_eq!(
             resolve(&request("brightness", "down", &[])).unwrap(),
             Mapped::BrightnessStep(-5)
+        );
+        assert_eq!(
+            resolve(&request("keyboard-brightness", "set", &["50"])).unwrap(),
+            Mapped::KeyboardBrightnessSet(0.5)
+        );
+        assert_eq!(
+            resolve(&request("keyboard-brightness", "up", &[])).unwrap(),
+            Mapped::KeyboardBrightnessStep(1)
+        );
+        assert_eq!(
+            resolve(&request("keyboard-brightness", "down", &[])).unwrap(),
+            Mapped::KeyboardBrightnessStep(-1)
         );
         assert_eq!(
             resolve(&request("perf", "set", &["power-saver"])).unwrap(),

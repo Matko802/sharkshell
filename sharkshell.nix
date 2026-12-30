@@ -207,6 +207,8 @@ in {
     services.udev.extraRules = ''
       SUBSYSTEM=="backlight", ACTION=="add|change", TEST=="brightness", RUN+="${pkgs.coreutils}/bin/chown ${user}:${group} $sys$devpath/brightness"
       SUBSYSTEM=="backlight", ACTION=="add|change", TEST=="brightness", RUN+="${pkgs.coreutils}/bin/chmod 0644 $sys$devpath/brightness"
+      SUBSYSTEM=="leds", ACTION=="add|change", KERNEL=="*kbd_backlight*", TEST=="brightness", RUN+="${pkgs.coreutils}/bin/chown ${user}:${group} $sys$devpath/brightness"
+      SUBSYSTEM=="leds", ACTION=="add|change", KERNEL=="*kbd_backlight*", TEST=="brightness", RUN+="${pkgs.coreutils}/bin/chmod 0644 $sys$devpath/brightness"
     ''
       + lib.optionalString cfg.chargeThreshold.enable ''
         SUBSYSTEM=="power_supply", ACTION=="add|change", TEST=="charge_control_end_threshold", RUN+="${pkgs.coreutils}/bin/chown ${user}:${group} $sys$devpath/charge_control_end_threshold"

@@ -14,8 +14,8 @@ use crate::bar::draw::{self, Painter};
 use crate::bar::icons::{Fonts, IconCache};
 use crate::bar::model::{BatteryState, Color, DaemonState, Theme};
 use crate::bar::osd::{
-    draw_brightness_surface, draw_volume_surface, CARD_HEIGHT as OSD_CARD_H,
-    CARD_WIDTH as OSD_CARD_W,
+    draw_brightness_surface, draw_keyboard_brightness_surface, draw_volume_surface,
+    CARD_HEIGHT as OSD_CARD_H, CARD_WIDTH as OSD_CARD_W,
 };
 
 const CLOCK_PX: f32 = 96.0;
@@ -121,6 +121,8 @@ pub(super) struct LockScene<'a> {
     pub volume_cache: &'a mut Option<Pixmap>,
     pub brightness_osd: &'a mut super::super::osd::BrightnessOsd,
     pub brightness_cache: &'a mut Option<Pixmap>,
+    pub keyboard_osd: &'a mut super::super::osd::KeyboardBrightnessOsd,
+    pub keyboard_cache: &'a mut Option<Pixmap>,
 }
 
 pub(super) fn draw_lock_scene(
@@ -158,6 +160,8 @@ pub(super) fn draw_lock_scene(
         volume_cache,
         brightness_osd,
         brightness_cache,
+        keyboard_osd,
+        keyboard_cache,
     } = scene;
     let theme = &state.theme;
     let control_draw = if ui.menu_visible(now) {
@@ -229,6 +233,27 @@ pub(super) fn draw_lock_scene(
         Some((pix, x, y))
     } else {
         brightness_cache.take();
+        None
+    };
+    let keyboard_draw = if keyboard_osd.visible(now) {
+        let reuse = keyboard_cache.take();
+        let pix = draw_keyboard_brightness_surface(
+            state.keyboard_brightness,
+            keyboard_osd,
+            fonts,
+            icons,
+            theme,
+            OSD_CARD_W,
+            osd_h,
+            scale,
+            now,
+            reuse,
+        );
+        let x = (width - OSD_CARD_W) / 2.0;
+        let y = height - osd_h;
+        Some((pix, x, y))
+    } else {
+        keyboard_cache.take();
         None
     };
     let mut painter = Painter::new(pixmap, scale, fonts, icons);
@@ -330,6 +355,11 @@ pub(super) fn draw_lock_scene(
         let rc = Rc::new(pix);
         painter.draw_pixmap_at_opacity(&rc, x, y, 1.0);
         *brightness_cache = Rc::try_unwrap(rc).ok();
+    }
+    if let Some((pix, x, y)) = keyboard_draw {
+        let rc = Rc::new(pix);
+        painter.draw_pixmap_at_opacity(&rc, x, y, 1.0);
+        *keyboard_cache = Rc::try_unwrap(rc).ok();
     }
     if let Some((pix, card, opacity)) = control_draw {
         if opacity > 0.0 {

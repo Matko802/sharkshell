@@ -33,7 +33,9 @@ use super::control_center::{
 };
 use super::model::DaemonState;
 use super::settings_menu::{decode_pixmap_file_cover, send_daemon, spawn_ipc};
-use super::osd::{outcome_messages, BrightnessOsd, OsdHit, OsdOutcome, VolumeOsd};
+use super::osd::{
+    outcome_messages, BrightnessOsd, KeyboardBrightnessOsd, OsdHit, OsdOutcome, VolumeOsd,
+};
 use super::{App, ScaleState, SurfaceBuffers};
 use crate::wallpaper_media::LoadedMedia;
 use auth::{AuthResult, AuthState};
@@ -62,6 +64,7 @@ pub(crate) struct LockSurface {
     control_layout: Option<ControlLayout>,
     volume_cache: Option<Pixmap>,
     brightness_cache: Option<Pixmap>,
+    keyboard_cache: Option<Pixmap>,
 }
 
 pub(crate) struct LockRuntime {
@@ -94,6 +97,8 @@ pub(crate) struct LockRuntime {
     volume_pressed: bool,
     pub(crate) brightness_osd: BrightnessOsd,
     brightness_pressed: bool,
+    pub(crate) keyboard_osd: KeyboardBrightnessOsd,
+    keyboard_pressed: bool,
 }
 
 impl LockRuntime {
@@ -128,6 +133,8 @@ impl LockRuntime {
             volume_pressed: false,
             brightness_osd: BrightnessOsd::new(Instant::now()),
             brightness_pressed: false,
+            keyboard_osd: KeyboardBrightnessOsd::new(Instant::now()),
+            keyboard_pressed: false,
         }
     }
 }
@@ -485,6 +492,7 @@ impl App {
             control_layout: None,
             volume_cache: None,
             brightness_cache: None,
+            keyboard_cache: None,
         });
         let _ = self.lock_sync_background(Instant::now());
     }
@@ -603,6 +611,7 @@ impl App {
             mut control_layout,
             mut volume_cache,
             mut brightness_cache,
+            mut keyboard_cache,
         ) = self
             .lock
             .surfaces
@@ -615,9 +624,10 @@ impl App {
                     surface.control_layout.take(),
                     surface.volume_cache.take(),
                     surface.brightness_cache.take(),
+                    surface.keyboard_cache.take(),
                 )
             })
-            .unwrap_or((None, None, None, None, None, None));
+            .unwrap_or((None, None, None, None, None, None, None));
         let scene = render::LockScene {
             width: logical_w as f32,
             height: logical_h as f32,
@@ -642,6 +652,8 @@ impl App {
             volume_cache: &mut volume_cache,
             brightness_osd: &mut self.lock.brightness_osd,
             brightness_cache: &mut brightness_cache,
+            keyboard_osd: &mut self.lock.keyboard_osd,
+            keyboard_cache: &mut keyboard_cache,
         };
         let pixmap = render::draw_lock_scene(scene, scratch, px_w, px_h);
         let wrote = {
@@ -668,6 +680,7 @@ impl App {
             surface.control_layout = control_layout;
             surface.volume_cache = volume_cache;
             surface.brightness_cache = brightness_cache;
+            surface.keyboard_cache = keyboard_cache;
         }
         if !wrote {
             if let Some(surface) = self.lock.surfaces.get_mut(index) {
@@ -758,6 +771,8 @@ impl App {
         self.lock.volume_pressed = false;
         self.lock.brightness_osd.reset_hidden(Instant::now());
         self.lock.brightness_pressed = false;
+        self.lock.keyboard_osd.reset_hidden(Instant::now());
+        self.lock.keyboard_pressed = false;
     }
 
     fn apply_lock_osd_outcome(&mut self, outcome: OsdOutcome, _now: Instant) {
@@ -783,6 +798,10 @@ impl App {
     }
 
     pub(crate) fn apply_lock_brightness_outcome(&mut self, outcome: OsdOutcome, now: Instant) {
+        self.apply_lock_osd_outcome(outcome, now);
+    }
+
+    pub(crate) fn apply_lock_keyboard_outcome(&mut self, outcome: OsdOutcome, now: Instant) {
         self.apply_lock_osd_outcome(outcome, now);
     }
 
@@ -848,6 +867,27 @@ impl App {
             x,
             y,
             self.lock.brightness_osd.visible(now),
+            card_rect,
+        )
+    }
+
+    fn lock_keyboard_local(
+        &self,
+        index: usize,
+        x: f32,
+        y: f32,
+        now: Instant,
+    ) -> Option<(f32, f32)> {
+        let osd_h = super::osd::CARD_HEIGHT + 64.0;
+        let card_rect =
+            self.lock
+                .keyboard_osd
+                .card_rect(super::osd::CARD_WIDTH, osd_h, now);
+        self.lock_osd_local(
+            index,
+            x,
+            y,
+            self.lock.keyboard_osd.visible(now),
             card_rect,
         )
     }
@@ -1117,6 +1157,25 @@ impl App {
                 pointer = true;
             }
         }
+        if self.lock.keyboard_osd.is_dragging() {
+            if let Some((lx, _)) = self.lock_keyboard_local(index, x, y, now) {
+                let outcome = self
+                    .lock
+                    .keyboard_osd
+                    .pointer_motion(lx, self.state.keyboard_brightness, now);
+                if outcome.redraw {
+                    redraw = true;
+                }
+                for message in outcome_messages(&outcome) {
+                    send_daemon(message);
+                }
+                pointer = true;
+            }
+        } else if let Some((lx, ly)) = self.lock_keyboard_local(index, x, y, now) {
+            if self.lock.keyboard_osd.hit_at(lx, ly).is_some() {
+                pointer = true;
+            }
+        }
         if self.state.ui.power_open && self.lock.power.visible() {
             let (width, _, _) = self.lock_surface_geometry(index).unwrap_or((0.0, 0.0, 1.0));
             let count = self.lock.power.entries().len();
@@ -1249,6 +1308,19 @@ impl App {
                 return;
             }
         }
+        if let Some((lx, ly)) = self.lock_keyboard_local(index, x, y, now) {
+            if self.lock.keyboard_osd.hit_at(lx, ly).is_some() {
+                let outcome = self.lock.keyboard_osd.pointer_press(
+                    lx,
+                    ly,
+                    self.state.keyboard_brightness,
+                    now,
+                );
+                self.lock.keyboard_pressed = true;
+                self.apply_lock_keyboard_outcome(outcome, now);
+                return;
+            }
+        }
         if let Some((lx, ly)) = self.lock_volume_local(index, x, y, now) {
             if self.lock.volume_osd.hit_at(lx, ly).is_some() {
                 let outcome = self.lock.volume_osd.pointer_press(lx, ly, &self.state.audio, now);
@@ -1336,6 +1408,20 @@ impl App {
                 .brightness_osd
                 .pointer_release(lx, ly, self.state.brightness, now);
             self.apply_lock_brightness_outcome(outcome, now);
+            return;
+        }
+        if self.lock.keyboard_pressed || self.lock.keyboard_osd.is_dragging() {
+            self.lock.keyboard_pressed = false;
+            let (lx, ly) = self
+                .lock_keyboard_local(index, x, y, now)
+                .unwrap_or((-1.0, -1.0));
+            let outcome = self.lock.keyboard_osd.pointer_release(
+                lx,
+                ly,
+                self.state.keyboard_brightness,
+                now,
+            );
+            self.apply_lock_keyboard_outcome(outcome, now);
             return;
         }
         if self.lock.volume_pressed || self.lock.volume_osd.is_dragging() {
@@ -1517,6 +1603,17 @@ impl App {
                 return;
             }
         }
+        if let Some((lx, ly)) = self.lock_keyboard_local(index, x, y, now) {
+            if self.lock.keyboard_osd.hit_at(lx, ly) == Some(OsdHit::Slider) {
+                let outcome = self.lock.keyboard_osd.wheel(
+                    up,
+                    self.state.keyboard_brightness,
+                    now,
+                );
+                self.apply_lock_keyboard_outcome(outcome, now);
+                return;
+            }
+        }
         if let Some((lx, ly)) = self.lock_volume_local(index, x, y, now) {
             if self.lock.volume_osd.hit_at(lx, ly) == Some(OsdHit::Slider) {
                 let outcome = self.lock.volume_osd.wheel(up, &self.state.audio, now);
@@ -1623,6 +1720,12 @@ impl App {
                     redraw = true;
                 }
             }
+            if !self.lock.ui.content_shown() && self.lock.keyboard_osd.visible(now) {
+                let outcome = self.lock.keyboard_osd.dismiss(now);
+                if outcome.redraw {
+                    redraw = true;
+                }
+            }
             let was_power_visible = self.lock.power.visible();
             if self.state.ui.power_open && !was_power_visible {
                 if self.lock.ui.menu_open() {
@@ -1658,6 +1761,15 @@ impl App {
             {
                 self.apply_lock_brightness_outcome(brightness_outcome, now);
             } else if brightness_outcome.redraw {
+                redraw = true;
+            }
+            let keyboard_outcome = self.lock.keyboard_osd.tick(now);
+            if keyboard_outcome.slider_delta != 0
+                || keyboard_outcome.set_keyboard_brightness.is_some()
+                || keyboard_outcome.toggle_mute
+            {
+                self.apply_lock_keyboard_outcome(keyboard_outcome, now);
+            } else if keyboard_outcome.redraw {
                 redraw = true;
             }
             self.lock_flush_force_close_power();
@@ -1717,6 +1829,7 @@ impl App {
                 || self.lock.power.animating(now)
                 || self.lock.volume_osd.animating(now)
                 || self.lock.brightness_osd.animating(now)
+                || self.lock.keyboard_osd.animating(now)
             {
                 delay = Some(
                     delay.map_or(FRAME_INTERVAL, |existing| existing.min(FRAME_INTERVAL)),
@@ -1753,6 +1866,10 @@ impl App {
                 delay = Some(delay.map_or(wait, |existing: Duration| existing.min(wait)));
             }
             if let Some(wait) = self.lock.brightness_osd.next_deadline(now) {
+                let wait = wait.max(Duration::from_millis(1));
+                delay = Some(delay.map_or(wait, |existing: Duration| existing.min(wait)));
+            }
+            if let Some(wait) = self.lock.keyboard_osd.next_deadline(now) {
                 let wait = wait.max(Duration::from_millis(1));
                 delay = Some(delay.map_or(wait, |existing: Duration| existing.min(wait)));
             }
@@ -1906,6 +2023,10 @@ impl App {
                 if self.lock.brightness_osd.is_dragging() {
                     let outcome = self.lock.brightness_osd.pointer_cancel();
                     self.apply_lock_brightness_outcome(outcome, now);
+                }
+                if self.lock.keyboard_osd.is_dragging() {
+                    let outcome = self.lock.keyboard_osd.pointer_cancel();
+                    self.apply_lock_keyboard_outcome(outcome, now);
                 }
                 if redraw {
                     self.lock_redraw_all();

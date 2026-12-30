@@ -35,6 +35,7 @@ mod gpu;
 mod icons;
 mod idle;
 mod ipc;
+mod keyboard_backlight;
 mod look;
 mod media;
 mod mpris;
@@ -746,6 +747,20 @@ fn serve(child: Option<Child>) -> ! {
         ui: Arc::new(Mutex::new(ui_state::UiState::default())),
     };
     ui_state::publish_initial(&ctx);
+    let keyboard_available = keyboard_backlight::read().0;
+    let keyboard_bright = keyboard_backlight::restore_saved().unwrap_or_else(|| {
+        let (available, _device, value, max) = keyboard_backlight::read();
+        if available && max > 0 && value >= 0 {
+            (value as f64 / max as f64).clamp(0.0, 1.0)
+        } else {
+            -1.0
+        }
+    });
+    ctx.publish(json!({
+        "type": "keyboard_brightness",
+        "available": keyboard_available,
+        "bright": keyboard_bright
+    }));
 
     thread::spawn(|| {
         let _inhibitor = hold_power_key_inhibitor();
@@ -1079,6 +1094,23 @@ pub(crate) fn handle_command(ctx: &Ctx, routes: &Routes, message: Value) {
         if available {
             ctx.publish(json!({
                 "type": "brightness",
+                "available": true,
+                "bright": published
+            }));
+        }
+        return;
+    }
+    if op == "keyboard_brightness.set" {
+        let value = message
+            .get("value")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        let published = keyboard_backlight::normalized_target(value);
+        keyboard_backlight::set(value);
+        if let Some(published) = published {
+            ctx.publish(json!({
+                "type": "keyboard_brightness",
                 "available": true,
                 "bright": published
             }));
@@ -1788,6 +1820,13 @@ fn stats_loop(ctx: Ctx) {
         } else {
             -1.0
         };
+        let (keyboard_available, _keyboard_device, keyboard_value, keyboard_max) =
+            keyboard_backlight::read();
+        let keyboard_bright = if keyboard_available && keyboard_max > 0 && keyboard_value >= 0 {
+            (keyboard_value as f64 / keyboard_max as f64).clamp(0.0, 1.0)
+        } else {
+            -1.0
+        };
 
         let message = json!({
             "type": "stats",
@@ -1802,6 +1841,8 @@ fn stats_loop(ctx: Ctx) {
             "backlight_value": backlight_value,
             "backlight_max": backlight_max,
             "backlight_bright": backlight_bright,
+            "keyboard_backlight_available": keyboard_available,
+            "keyboard_backlight_bright": keyboard_bright,
         });
         ctx.publish(message);
 

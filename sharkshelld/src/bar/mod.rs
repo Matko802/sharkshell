@@ -83,8 +83,9 @@ use model::{
 };
 use tray::{MenuEntry, TrayItem};
 use osd::{
-    draw_brightness_surface, draw_volume_surface, outcome_messages, BrightnessOsd, OsdHit,
-    OsdKind, OsdOutcome, VolumeOsd, VOLUME_SOUND_SCRIPT,
+    draw_brightness_surface, draw_keyboard_brightness_surface, draw_volume_surface,
+    outcome_messages, BrightnessOsd, KeyboardBrightnessOsd, OsdHit, OsdKind, OsdOutcome,
+    VolumeOsd, VOLUME_SOUND_SCRIPT,
 };
 
 const BAR_HEIGHT: f32 = 30.0;
@@ -937,6 +938,8 @@ struct App {
     volume_surfaces: Vec<OsdSurface>,
     brightness_osd: BrightnessOsd,
     brightness_surfaces: Vec<OsdSurface>,
+    keyboard_osd: KeyboardBrightnessOsd,
+    keyboard_surfaces: Vec<OsdSurface>,
     toasts: toast::ToastManager,
     toast_surfaces: Vec<ToastSurface>,
     settings_info_gen: u64,
@@ -1012,6 +1015,8 @@ impl App {
             volume_surfaces: Vec::new(),
             brightness_osd: BrightnessOsd::new(Instant::now()),
             brightness_surfaces: Vec::new(),
+            keyboard_osd: KeyboardBrightnessOsd::new(Instant::now()),
+            keyboard_surfaces: Vec::new(),
             toasts: toast::ToastManager::new(),
             toast_surfaces: Vec::new(),
             settings_info_gen: 0,
@@ -1121,6 +1126,9 @@ impl App {
         }
         if !self.brightness_surfaces.is_empty() {
             self.redraw_osd_surfaces(OsdKind::Brightness);
+        }
+        if !self.keyboard_surfaces.is_empty() {
+            self.redraw_osd_surfaces(OsdKind::KeyboardBrightness);
         }
         if !self.toast_surfaces.is_empty() {
             self.redraw_toast_surfaces();
@@ -1374,6 +1382,7 @@ impl App {
         match kind {
             OsdKind::Volume => &self.volume_surfaces,
             OsdKind::Brightness => &self.brightness_surfaces,
+            OsdKind::KeyboardBrightness => &self.keyboard_surfaces,
         }
     }
 
@@ -1434,6 +1443,7 @@ impl App {
         match kind {
             OsdKind::Volume => self.volume_surfaces.extend(created),
             OsdKind::Brightness => self.brightness_surfaces.extend(created),
+            OsdKind::KeyboardBrightness => self.keyboard_surfaces.extend(created),
         }
     }
 
@@ -1465,6 +1475,7 @@ impl App {
         let surface = match kind {
             OsdKind::Volume => self.volume_surfaces.get_mut(index),
             OsdKind::Brightness => self.brightness_surfaces.get_mut(index),
+            OsdKind::KeyboardBrightness => self.keyboard_surfaces.get_mut(index),
         };
         if let Some(surface) = surface {
             surface.blur_applied = shape.is_some();
@@ -1501,6 +1512,7 @@ impl App {
             let surface = match kind {
                 OsdKind::Volume => self.volume_surfaces.get_mut(index),
                 OsdKind::Brightness => self.brightness_surfaces.get_mut(index),
+                OsdKind::KeyboardBrightness => self.keyboard_surfaces.get_mut(index),
             };
             let Some(surface) = surface else {
                 return false;
@@ -1516,6 +1528,7 @@ impl App {
         let reuse = match kind {
             OsdKind::Volume => self.volume_surfaces.get_mut(index),
             OsdKind::Brightness => self.brightness_surfaces.get_mut(index),
+            OsdKind::KeyboardBrightness => self.keyboard_surfaces.get_mut(index),
         }
         .and_then(|s| s.scratch.take());
         let pixmap = match kind {
@@ -1543,11 +1556,24 @@ impl App {
                 now,
                 reuse,
             ),
+            OsdKind::KeyboardBrightness => draw_keyboard_brightness_surface(
+                self.state.keyboard_brightness,
+                &mut self.keyboard_osd,
+                &self.fonts,
+                &mut self.icons,
+                &self.state.theme,
+                logical_w as f32,
+                logical_h as f32,
+                scale,
+                now,
+                reuse,
+            ),
         };
         let wrote = {
             let surface = match kind {
                 OsdKind::Volume => self.volume_surfaces.get_mut(index),
                 OsdKind::Brightness => self.brightness_surfaces.get_mut(index),
+                OsdKind::KeyboardBrightness => self.keyboard_surfaces.get_mut(index),
             };
             let Some(surface) = surface else {
                 return false;
@@ -1568,6 +1594,7 @@ impl App {
         let surface = match kind {
             OsdKind::Volume => self.volume_surfaces.get_mut(index),
             OsdKind::Brightness => self.brightness_surfaces.get_mut(index),
+            OsdKind::KeyboardBrightness => self.keyboard_surfaces.get_mut(index),
         };
         if let Some(surface) = surface {
             surface.scratch = Some(pixmap);
@@ -1576,6 +1603,7 @@ impl App {
             let surface = match kind {
                 OsdKind::Volume => self.volume_surfaces.get_mut(index),
                 OsdKind::Brightness => self.brightness_surfaces.get_mut(index),
+                OsdKind::KeyboardBrightness => self.keyboard_surfaces.get_mut(index),
             };
             if let Some(surface) = surface {
                 surface.pending = true;
@@ -1593,6 +1621,11 @@ impl App {
             OsdKind::Brightness => {
                 let visible = self.brightness_osd.visible(now);
                 let (x, y, w, h) = self.brightness_osd.card_rect(width, height, now);
+                (visible, x, y, w, h)
+            }
+            OsdKind::KeyboardBrightness => {
+                let visible = self.keyboard_osd.visible(now);
+                let (x, y, w, h) = self.keyboard_osd.card_rect(width, height, now);
                 (visible, x, y, w, h)
             }
         };
@@ -1624,6 +1657,7 @@ impl App {
         let surface = match kind {
             OsdKind::Volume => self.volume_surfaces.get_mut(index),
             OsdKind::Brightness => self.brightness_surfaces.get_mut(index),
+            OsdKind::KeyboardBrightness => self.keyboard_surfaces.get_mut(index),
         };
         let Some(surface) = surface else {
             return false;
@@ -1654,6 +1688,7 @@ impl App {
         match kind {
             OsdKind::Volume => self.volume_osd.mark_ready(),
             OsdKind::Brightness => self.brightness_osd.mark_ready(),
+            OsdKind::KeyboardBrightness => self.keyboard_osd.mark_ready(),
         }
         true
     }
@@ -1676,12 +1711,14 @@ impl App {
             let enter_pending = match kind {
                 OsdKind::Volume => self.volume_osd.enter_pending(),
                 OsdKind::Brightness => self.brightness_osd.enter_pending(),
+                OsdKind::KeyboardBrightness => self.keyboard_osd.enter_pending(),
             };
             let configured = self.osd_surfaces(kind).iter().any(|s| s.configured);
             if enter_pending && configured {
                 match kind {
                     OsdKind::Volume => self.volume_osd.begin_enter(Instant::now()),
                     OsdKind::Brightness => self.brightness_osd.begin_enter(Instant::now()),
+                    OsdKind::KeyboardBrightness => self.keyboard_osd.begin_enter(Instant::now()),
                 }
                 self.redraw_osd_surfaces(kind);
             }
@@ -1690,6 +1727,7 @@ impl App {
             match kind {
                 OsdKind::Volume => self.volume_surfaces.clear(),
                 OsdKind::Brightness => self.brightness_surfaces.clear(),
+                OsdKind::KeyboardBrightness => self.keyboard_surfaces.clear(),
             }
             self.cursor_icon = CursorIcon::Default;
         }
@@ -1704,6 +1742,10 @@ impl App {
 
     fn apply_brightness_outcome(&mut self, qh: &QueueHandle<App>, outcome: OsdOutcome) {
         self.apply_osd_outcome(qh, OsdKind::Brightness, outcome);
+    }
+
+    fn apply_keyboard_outcome(&mut self, qh: &QueueHandle<App>, outcome: OsdOutcome) {
+        self.apply_osd_outcome(qh, OsdKind::KeyboardBrightness, outcome);
     }
 
     fn toast_menu_open(&self) -> bool {
@@ -4240,11 +4282,15 @@ impl App {
                 let old_lock = self.state.locked;
                 let old_menu_open = self.toast_menu_open();
                 let old_brightness = self.state.brightness;
+                let old_keyboard_brightness = self.state.keyboard_brightness;
                 let settings_changed = self.settings.apply_message(value);
                 let state_changed = self.state.apply_message(value);
                 let brightness_changed = (kind == "stats" || kind == "brightness")
                     && self.state.brightness_available
                     && (self.state.brightness - old_brightness).abs() > 0.0005;
+                let keyboard_changed = (kind == "stats" || kind == "keyboard_brightness")
+                    && self.state.keyboard_brightness_available
+                    && (self.state.keyboard_brightness - old_keyboard_brightness).abs() > 0.0005;
                 let menu_open = self.toast_menu_open();
                 if menu_open && !old_menu_open {
                     self.hide_toasts(true);
@@ -4279,6 +4325,13 @@ impl App {
                                     self.apply_brightness_outcome(qh, outcome);
                                 }
                             }
+                            if !self.keyboard_surfaces.is_empty() {
+                                self.keyboard_surfaces.clear();
+                                if self.keyboard_osd.is_dragging() {
+                                    let outcome = self.keyboard_osd.pointer_cancel();
+                                    self.apply_keyboard_outcome(qh, outcome);
+                                }
+                            }
                             self.cursor_icon = CursorIcon::Default;
                         }
                     }
@@ -4310,6 +4363,9 @@ impl App {
                 if !self.brightness_surfaces.is_empty() && (state_changed || is_theme) {
                     self.redraw_osd_surfaces(OsdKind::Brightness);
                 }
+                if !self.keyboard_surfaces.is_empty() && (state_changed || is_theme) {
+                    self.redraw_osd_surfaces(OsdKind::KeyboardBrightness);
+                }
                 if brightness_changed {
                     let now = Instant::now();
                     let outcome = self.brightness_osd.on_brightness(
@@ -4334,6 +4390,33 @@ impl App {
                             self.apply_lock_brightness_outcome(outcome, now);
                         } else {
                             self.lock.brightness_osd.reset_hidden(now);
+                        }
+                    }
+                }
+                if keyboard_changed {
+                    let now = Instant::now();
+                    let outcome = self.keyboard_osd.on_keyboard_brightness(
+                        now,
+                        old_keyboard_brightness,
+                        self.state.keyboard_brightness,
+                        self.state.keyboard_brightness_available,
+                        self.state.locked,
+                        self.state.ui.control_open,
+                    );
+                    self.apply_keyboard_outcome(qh, outcome);
+                    if self.state.locked {
+                        if self.lock.ui.content_shown() {
+                            let outcome = self.lock.keyboard_osd.on_keyboard_brightness(
+                                now,
+                                old_keyboard_brightness,
+                                self.state.keyboard_brightness,
+                                self.state.keyboard_brightness_available,
+                                false,
+                                false,
+                            );
+                            self.apply_lock_keyboard_outcome(outcome, now);
+                        } else {
+                            self.lock.keyboard_osd.reset_hidden(now);
                         }
                     }
                 }
@@ -4502,6 +4585,11 @@ impl App {
             brightness_outcome.redraw = true;
         }
         self.apply_brightness_outcome(qh, brightness_outcome);
+        let mut keyboard_outcome = self.keyboard_osd.tick(now);
+        if self.keyboard_osd.animating(now) {
+            keyboard_outcome.redraw = true;
+        }
+        self.apply_keyboard_outcome(qh, keyboard_outcome);
         let toast_out = self.toasts.tick(&self.fonts, now);
         for message in toast_out.messages {
             send_daemon(message);
@@ -4885,6 +4973,11 @@ impl App {
                 self.redraw_osd_surface(OsdKind::Brightness, i);
             }
         }
+        for i in 0..self.keyboard_surfaces.len() {
+            if self.keyboard_surfaces[i].pending {
+                self.redraw_osd_surface(OsdKind::KeyboardBrightness, i);
+            }
+        }
         for i in 0..self.toast_surfaces.len() {
             if self.toast_surfaces[i].pending {
                 self.redraw_toast_surface(i);
@@ -4925,6 +5018,19 @@ impl App {
         if let Some(deadline) = brightness_deadline {
             delay = delay.min(deadline.max(Duration::from_millis(1)));
         }
+        let keyboard_active = self.keyboard_osd.animating(now)
+            || self.keyboard_surfaces.iter().any(|s| s.pending);
+        let keyboard_deadline = if !self.keyboard_surfaces.is_empty()
+            || self.keyboard_osd.visible(now)
+            || self.keyboard_osd.enter_pending()
+        {
+            self.keyboard_osd.next_deadline(now)
+        } else {
+            None
+        };
+        if let Some(deadline) = keyboard_deadline {
+            delay = delay.min(deadline.max(Duration::from_millis(1)));
+        }
         if settings_animating {
             delay = delay.min(frame_delay());
         }
@@ -4946,7 +5052,7 @@ impl App {
         if let Some(lock_delay) = lock_delay {
             delay = delay.min(lock_delay);
         }
-        if volume_active || brightness_active {
+        if volume_active || brightness_active || keyboard_active {
             delay = delay.min(frame_delay());
         }
         if toast_active {
@@ -5508,6 +5614,7 @@ impl App {
         let (card_x, card_y, card_w, card_h) = match kind {
             OsdKind::Volume => self.volume_osd.card_rect(width, height, now),
             OsdKind::Brightness => self.brightness_osd.card_rect(width, height, now),
+            OsdKind::KeyboardBrightness => self.keyboard_osd.card_rect(width, height, now),
         };
         let lx = x - card_x;
         let ly = y - card_y;
@@ -5519,6 +5626,7 @@ impl App {
                     match kind {
                         OsdKind::Volume => self.volume_osd.hit_at(lx, ly),
                         OsdKind::Brightness => self.brightness_osd.hit_at(lx, ly),
+                        OsdKind::KeyboardBrightness => self.keyboard_osd.hit_at(lx, ly),
                     }
                 } else {
                     None
@@ -5526,6 +5634,7 @@ impl App {
                 let surface = match kind {
                     OsdKind::Volume => self.volume_surfaces.get_mut(index),
                     OsdKind::Brightness => self.brightness_surfaces.get_mut(index),
+                    OsdKind::KeyboardBrightness => self.keyboard_surfaces.get_mut(index),
                 };
                 if let Some(surface) = surface {
                     surface.pointer = (x, y);
@@ -5534,6 +5643,7 @@ impl App {
                 let dragging = match kind {
                     OsdKind::Volume => self.volume_osd.is_dragging(),
                     OsdKind::Brightness => self.brightness_osd.is_dragging(),
+                    OsdKind::KeyboardBrightness => self.keyboard_osd.is_dragging(),
                 };
                 if dragging {
                     let outcome = match kind {
@@ -5542,6 +5652,9 @@ impl App {
                             self.brightness_osd
                                 .pointer_motion(lx, self.state.brightness, now)
                         }
+                        OsdKind::KeyboardBrightness => self
+                            .keyboard_osd
+                            .pointer_motion(lx, self.state.keyboard_brightness, now),
                     };
                     self.apply_osd_outcome(qh, kind, outcome);
                 }
@@ -5561,11 +5674,13 @@ impl App {
                 let outcome = match kind {
                     OsdKind::Volume => self.volume_osd.pointer_cancel(),
                     OsdKind::Brightness => self.brightness_osd.pointer_cancel(),
+                    OsdKind::KeyboardBrightness => self.keyboard_osd.pointer_cancel(),
                 };
                 self.apply_osd_outcome(qh, kind, outcome);
                 let surface = match kind {
                     OsdKind::Volume => self.volume_surfaces.get_mut(index),
                     OsdKind::Brightness => self.brightness_surfaces.get_mut(index),
+                    OsdKind::KeyboardBrightness => self.keyboard_surfaces.get_mut(index),
                 };
                 if let Some(surface) = surface {
                     surface.hover = None;
@@ -5583,6 +5698,9 @@ impl App {
                             self.brightness_osd
                                 .pointer_press(lx, ly, self.state.brightness, now)
                         }
+                        OsdKind::KeyboardBrightness => self
+                            .keyboard_osd
+                            .pointer_press(lx, ly, self.state.keyboard_brightness, now),
                     };
                     self.apply_osd_outcome(qh, kind, outcome);
                 }
@@ -5597,6 +5715,9 @@ impl App {
                             self.brightness_osd
                                 .pointer_release(lx, ly, self.state.brightness, now)
                         }
+                        OsdKind::KeyboardBrightness => self
+                            .keyboard_osd
+                            .pointer_release(lx, ly, self.state.keyboard_brightness, now),
                     };
                     self.apply_osd_outcome(qh, kind, outcome);
                 }
@@ -5623,12 +5744,16 @@ impl App {
                 let hit = match kind {
                     OsdKind::Volume => self.volume_osd.hit_at(lx, ly),
                     OsdKind::Brightness => self.brightness_osd.hit_at(lx, ly),
+                    OsdKind::KeyboardBrightness => self.keyboard_osd.hit_at(lx, ly),
                 };
                 if inside && hit == Some(OsdHit::Slider) {
                     let outcome = match kind {
                         OsdKind::Volume => self.volume_osd.wheel(up, &self.audio, now),
                         OsdKind::Brightness => {
                             self.brightness_osd.wheel(up, self.state.brightness, now)
+                        }
+                        OsdKind::KeyboardBrightness => {
+                            self.keyboard_osd.wheel(up, self.state.keyboard_brightness, now)
                         }
                     };
                     self.apply_osd_outcome(qh, kind, outcome);
@@ -6291,6 +6416,11 @@ impl OutputHandler for App {
                     changed = true;
                 }
             }
+            for s in &mut self.keyboard_surfaces {
+                if s.output == output && s.scale.set_output_scale(info.scale_factor) {
+                    changed = true;
+                }
+            }
             for s in &mut self.toast_surfaces {
                 if s.output == output {
                     if s.scale.set_output_scale(info.scale_factor) {
@@ -6454,6 +6584,9 @@ impl OutputHandler for App {
                 if !self.brightness_surfaces.is_empty() {
                     self.redraw_osd_surfaces(OsdKind::Brightness);
                 }
+                if !self.keyboard_surfaces.is_empty() {
+                    self.redraw_osd_surfaces(OsdKind::KeyboardBrightness);
+                }
                 if !self.toast_surfaces.is_empty() {
                     self.redraw_toast_surfaces();
                 }
@@ -6528,8 +6661,16 @@ impl OutputHandler for App {
             let outcome = self.brightness_osd.pointer_cancel();
             self.apply_brightness_outcome(qh, outcome);
         }
+        let keyboard_before = self.keyboard_surfaces.len();
+        self.keyboard_surfaces.retain(|s| s.output != output);
+        let keyboard_removed = self.keyboard_surfaces.len() != keyboard_before;
+        if keyboard_removed && self.keyboard_osd.is_dragging() {
+            let outcome = self.keyboard_osd.pointer_cancel();
+            self.apply_keyboard_outcome(qh, outcome);
+        }
         if (volume_removed && self.volume_surfaces.is_empty())
             || (brightness_removed && self.brightness_surfaces.is_empty())
+            || (keyboard_removed && self.keyboard_surfaces.is_empty())
         {
             self.cursor_icon = CursorIcon::Default;
         }
@@ -6612,6 +6753,21 @@ impl LayerShellHandler for App {
                 self.apply_brightness_outcome(qh, outcome);
             }
             if self.brightness_surfaces.is_empty() {
+                self.cursor_icon = CursorIcon::Default;
+            }
+            return;
+        }
+        if let Some(index) = self
+            .keyboard_surfaces
+            .iter()
+            .position(|s| s.layer.wl_surface() == layer.wl_surface())
+        {
+            self.keyboard_surfaces.remove(index);
+            if self.keyboard_osd.is_dragging() {
+                let outcome = self.keyboard_osd.pointer_cancel();
+                self.apply_keyboard_outcome(qh, outcome);
+            }
+            if self.keyboard_surfaces.is_empty() {
                 self.cursor_icon = CursorIcon::Default;
             }
             return;
@@ -6978,6 +7134,42 @@ impl LayerShellHandler for App {
             self.redraw_osd_surface(OsdKind::Brightness, index);
             return;
         }
+        if let Some(index) = self
+            .keyboard_surfaces
+            .iter()
+            .position(|s| s.layer.wl_surface() == layer.wl_surface())
+        {
+            let info = self
+                .keyboard_surfaces
+                .get(index)
+                .and_then(|s| self.output_state.info(&s.output));
+            let output_scale = info
+                .as_ref()
+                .map(|i| i.scale_factor)
+                .unwrap_or(1)
+                .max(1);
+            let new_w = if configure.new_size.0 > 0 {
+                configure.new_size.0
+            } else {
+                osd::SURFACE_WIDTH as u32
+            };
+            let new_h = if configure.new_size.1 > 0 {
+                configure.new_size.1
+            } else {
+                osd::SURFACE_HEIGHT as u32
+            };
+            if let Some(surface) = self.keyboard_surfaces.get_mut(index) {
+                surface.scale.set_output_scale(output_scale);
+                surface.width = new_w.max(1);
+                surface.height = new_h.max(1);
+                surface.configured = true;
+            }
+            if self.keyboard_osd.enter_pending() {
+                self.keyboard_osd.begin_enter(Instant::now());
+            }
+            self.redraw_osd_surface(OsdKind::KeyboardBrightness, index);
+            return;
+        }
         if self
             .menu_surface
             .as_ref()
@@ -7196,6 +7388,14 @@ impl PointerHandler for App {
                 continue;
             }
             if self
+                .keyboard_surfaces
+                .iter()
+                .any(|s| s.layer.wl_surface() == &event.surface)
+            {
+                self.handle_osd_pointer(conn, qh, event, OsdKind::KeyboardBrightness);
+                continue;
+            }
+            if self
                 .toast_surfaces
                 .iter()
                 .any(|s| s.layer.wl_surface() == &event.surface)
@@ -7408,6 +7608,9 @@ impl BackgroundEffectHandler for App {
         }
         if !self.brightness_surfaces.is_empty() {
             self.redraw_osd_surfaces(OsdKind::Brightness);
+        }
+        if !self.keyboard_surfaces.is_empty() {
+            self.redraw_osd_surfaces(OsdKind::KeyboardBrightness);
         }
         if !self.toast_surfaces.is_empty() {
             self.redraw_toast_surfaces();

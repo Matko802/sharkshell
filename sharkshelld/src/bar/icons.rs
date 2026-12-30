@@ -261,6 +261,7 @@ pub fn material_codepoint(name: &str) -> Option<u32> {
         "trash" => 0xE872,
         "brightness-low" => 0xE1C6,
         "brightness-high" => 0xE1AC,
+        "keyboard" => 0xE312,
         "mic-muted" => 0xE02B,
         "bluetooth" => 0xE1A7,
         "bluetooth-off" => 0xE1A9,

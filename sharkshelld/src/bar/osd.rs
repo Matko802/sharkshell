@@ -41,6 +41,7 @@ const WAVE_THRESHOLD: f32 = 0.005;
 pub enum OsdKind {
     Volume,
     Brightness,
+    KeyboardBrightness,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +60,7 @@ pub struct OsdOutcome {
     pub play_sound: bool,
     pub set_volume: Option<i32>,
     pub set_brightness: Option<f32>,
+    pub set_keyboard_brightness: Option<f32>,
     pub toggle_mute: bool,
     pub slider_delta: i64,
 }
@@ -94,6 +96,12 @@ pub fn outcome_messages(outcome: &OsdOutcome) -> Vec<serde_json::Value> {
     if let Some(value) = outcome.set_brightness {
         messages.push(serde_json::json!({
             "op": "brightness.set",
+            "value": value
+        }));
+    }
+    if let Some(value) = outcome.set_keyboard_brightness {
+        messages.push(serde_json::json!({
+            "op": "keyboard_brightness.set",
             "value": value
         }));
     }
@@ -451,14 +459,16 @@ impl Osd {
 
     fn set_value_outcome(&self, redraw: bool, value: f32, slider_delta: i64) -> OsdOutcome {
         let value = value.clamp(0.0, 1.0);
-        let (set_volume, set_brightness) = match self.kind {
-            OsdKind::Volume => (Some(round_pct(value)), None),
-            OsdKind::Brightness => (None, Some(value)),
+        let (set_volume, set_brightness, set_keyboard_brightness) = match self.kind {
+            OsdKind::Volume => (Some(round_pct(value)), None, None),
+            OsdKind::Brightness => (None, Some(value), None),
+            OsdKind::KeyboardBrightness => (None, None, Some(value)),
         };
         OsdOutcome {
             redraw,
             set_volume,
             set_brightness,
+            set_keyboard_brightness,
             slider_delta,
             ..OsdOutcome::default()
         }
@@ -1245,6 +1255,86 @@ impl std::ops::DerefMut for BrightnessOsd {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct KeyboardBrightnessOsd {
+    inner: Osd,
+}
+
+impl KeyboardBrightnessOsd {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            inner: Osd::new(OsdKind::KeyboardBrightness, now),
+        }
+    }
+
+    pub fn on_keyboard_brightness(
+        &mut self,
+        now: Instant,
+        prev: f32,
+        next: f32,
+        available: bool,
+        locked: bool,
+        control_open: bool,
+    ) -> OsdOutcome {
+        let prev_value = clamped_brightness(prev);
+        let next_value = clamped_brightness(next);
+        let changed = available && (next_value - prev_value).abs() > 0.0005;
+        self.inner
+            .on_change(now, prev_value, next_value, changed, locked, control_open, 0)
+    }
+
+    pub fn pointer_press(
+        &mut self,
+        x: f32,
+        y: f32,
+        brightness: f32,
+        now: Instant,
+    ) -> OsdOutcome {
+        self.inner
+            .pointer_press(x, y, clamped_brightness(brightness), now)
+    }
+
+    pub fn pointer_motion(
+        &mut self,
+        x: f32,
+        brightness: f32,
+        now: Instant,
+    ) -> OsdOutcome {
+        self.inner
+            .pointer_motion(x, clamped_brightness(brightness), now)
+    }
+
+    pub fn pointer_release(
+        &mut self,
+        x: f32,
+        y: f32,
+        brightness: f32,
+        now: Instant,
+    ) -> OsdOutcome {
+        self.inner
+            .pointer_release(x, y, clamped_brightness(brightness), now)
+    }
+
+    pub fn wheel(&mut self, up: bool, brightness: f32, now: Instant) -> OsdOutcome {
+        self.inner
+            .wheel(up, clamped_brightness(brightness), now)
+    }
+}
+
+impl std::ops::Deref for KeyboardBrightnessOsd {
+    type Target = Osd;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for KeyboardBrightnessOsd {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
+}
+
 pub fn draw_volume_surface(
     audio: &AudioState,
     osd: &mut VolumeOsd,
@@ -1292,6 +1382,35 @@ pub fn draw_brightness_surface(
     draw_osd_surface(
         value,
         icon,
+        false,
+        &mut osd.inner,
+        fonts,
+        icons,
+        theme,
+        surface_width,
+        surface_height,
+        scale,
+        now,
+        reuse,
+    )
+}
+
+pub fn draw_keyboard_brightness_surface(
+    brightness: f32,
+    osd: &mut KeyboardBrightnessOsd,
+    fonts: &Fonts,
+    icons: &mut IconCache,
+    theme: &Theme,
+    surface_width: f32,
+    surface_height: f32,
+    scale: f32,
+    now: Instant,
+    reuse: Option<Pixmap>,
+) -> Pixmap {
+    let value = clamped_brightness(brightness);
+    draw_osd_surface(
+        value,
+        "keyboard",
         false,
         &mut osd.inner,
         fonts,
@@ -1780,6 +1899,70 @@ mod tests {
         assert_eq!(release.slider_delta, -1);
         let wheel = osd.wheel(true, 0.3, armed + Duration::from_millis(40));
         assert!((wheel.set_brightness.unwrap() - 0.65).abs() < 0.001);
+    }
+
+    #[test]
+    fn keyboard_brightness_trigger_drag_wheel_and_icon_click_are_silent() {
+        let t0 = Instant::now();
+        let armed = t0 + Duration::from_millis(1500);
+        let mut osd = KeyboardBrightnessOsd::new(t0);
+        let out = osd.on_keyboard_brightness(
+            armed - Duration::from_millis(1),
+            0.0,
+            0.5,
+            true,
+            false,
+            false,
+        );
+        assert!(!out.show_surfaces && !out.play_sound);
+        let out = osd.on_keyboard_brightness(armed, 0.0, 0.5, false, false, false);
+        assert!(!out.show_surfaces);
+        let out = osd.on_keyboard_brightness(armed, 0.0, 0.5, true, true, false);
+        assert!(!out.show_surfaces);
+        let out = osd.on_keyboard_brightness(armed, 0.0, 0.5, true, false, true);
+        assert!(!out.show_surfaces);
+        let out = osd.on_keyboard_brightness(armed, 0.0, 0.5, true, false, false);
+        assert!(out.show_surfaces && out.redraw && !out.play_sound);
+        assert!(osd.enter_pending());
+        osd.begin_enter(armed);
+        osd.mark_ready();
+        assert_eq!(osd.hit_at(30.0, 28.0), Some(OsdHit::Icon));
+        let press = osd.pointer_press(30.0, 28.0, 0.5, armed);
+        assert!(!press.toggle_mute && !press.redraw);
+        let release = osd.pointer_release(30.0, 28.0, 0.5, armed);
+        assert!(!release.toggle_mute && !release.redraw);
+        let press = osd.pointer_press(
+            card_x_for_slider(0.25),
+            28.0,
+            0.5,
+            armed + Duration::from_millis(10),
+        );
+        assert_eq!(press.set_keyboard_brightness, Some(0.25));
+        assert_eq!(press.set_brightness, None);
+        assert_eq!(press.set_volume, None);
+        assert_eq!(press.slider_delta, 1);
+        assert_eq!(
+            outcome_messages(&press),
+            vec![
+                serde_json::json!({"op": "ui.control.sliderDrags", "delta": 1}),
+                serde_json::json!({"op": "keyboard_brightness.set", "value": 0.25})
+            ]
+        );
+        let motion = osd.pointer_motion(
+            card_x_for_slider(0.6),
+            0.5,
+            armed + Duration::from_millis(20),
+        );
+        assert!((motion.set_keyboard_brightness.unwrap() - 0.6).abs() < 0.001);
+        let release = osd.pointer_release(
+            card_x_for_slider(0.6),
+            28.0,
+            0.5,
+            armed + Duration::from_millis(30),
+        );
+        assert_eq!(release.slider_delta, -1);
+        let wheel = osd.wheel(true, 0.5, armed + Duration::from_millis(40));
+        assert!((wheel.set_keyboard_brightness.unwrap() - 0.65).abs() < 0.001);
     }
 
     #[test]

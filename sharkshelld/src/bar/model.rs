@@ -412,6 +412,8 @@ pub struct DaemonState {
     pub stats_gpu: i64,
     pub brightness_available: bool,
     pub brightness: f32,
+    pub keyboard_brightness_available: bool,
+    pub keyboard_brightness: f32,
     pub perf_mode: String,
     pub perf_has_performance: bool,
     pub perf_degraded: bool,
@@ -498,6 +500,8 @@ impl Default for DaemonState {
             stats_gpu: -1,
             brightness_available: false,
             brightness: -1.0,
+            keyboard_brightness_available: false,
+            keyboard_brightness: -1.0,
             perf_mode: "balanced".to_string(),
             perf_has_performance: false,
             perf_degraded: false,
@@ -1050,6 +1054,14 @@ impl DaemonState {
                     .get("backlight_bright")
                     .and_then(Value::as_f64)
                     .unwrap_or(-1.0) as f32;
+                self.keyboard_brightness_available = msg
+                    .get("keyboard_backlight_available")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.keyboard_brightness = msg
+                    .get("keyboard_backlight_bright")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(-1.0) as f32;
                 true
             }
             "brightness" => {
@@ -1059,6 +1071,21 @@ impl DaemonState {
                     .unwrap_or(false);
                 self.brightness_available = available;
                 self.brightness = if available {
+                    msg.get("bright")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(-1.0) as f32
+                } else {
+                    -1.0
+                };
+                true
+            }
+            "keyboard_brightness" => {
+                let available = msg
+                    .get("available")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.keyboard_brightness_available = available;
+                self.keyboard_brightness = if available {
                     msg.get("bright")
                         .and_then(Value::as_f64)
                         .unwrap_or(-1.0) as f32
@@ -2089,6 +2116,37 @@ mod tests {
         })));
         assert!(!state.brightness_available);
         assert_eq!(state.brightness, 0.5);
+    }
+
+    #[test]
+    fn keyboard_brightness_messages_update_stats_and_state() {
+        let mut state = DaemonState::default();
+        assert!(state.apply_message(&json!({
+            "type": "stats",
+            "keyboard_backlight_available": true,
+            "keyboard_backlight_bright": 0.5
+        })));
+        assert!(state.keyboard_brightness_available);
+        assert!((state.keyboard_brightness - 0.5).abs() < 0.001);
+        assert!(state.apply_message(&json!({
+            "type": "stats",
+            "keyboard_backlight_available": false
+        })));
+        assert!(!state.keyboard_brightness_available);
+        assert_eq!(state.keyboard_brightness, -1.0);
+        assert!(state.apply_message(&json!({
+            "type": "keyboard_brightness",
+            "available": true,
+            "bright": 1.0
+        })));
+        assert!(state.keyboard_brightness_available);
+        assert!((state.keyboard_brightness - 1.0).abs() < 0.001);
+        assert!(state.apply_message(&json!({
+            "type": "keyboard_brightness",
+            "available": false
+        })));
+        assert!(!state.keyboard_brightness_available);
+        assert_eq!(state.keyboard_brightness, -1.0);
     }
 
     #[test]
