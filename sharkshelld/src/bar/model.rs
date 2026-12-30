@@ -78,6 +78,8 @@ pub struct Theme {
     pub transparent: bool,
     pub transparency_amount: f64,
     pub corner: f64,
+    pub cover_path: String,
+    pub cover_ratio: f64,
 }
 
 impl Default for Theme {
@@ -113,6 +115,8 @@ impl Default for Theme {
             transparent: false,
             transparency_amount: 0.15,
             corner: 16.0,
+            cover_path: String::new(),
+            cover_ratio: 1.0,
         }
     }
 }
@@ -168,6 +172,8 @@ pub struct BarUi {
     pub settings_open: bool,
     pub settings_screen: Option<String>,
     pub menu_open: bool,
+    pub power_open: bool,
+    pub power_close_pending: bool,
 }
 
 impl Default for BarUi {
@@ -184,6 +190,8 @@ impl Default for BarUi {
             settings_open: false,
             settings_screen: None,
             menu_open: false,
+            power_open: false,
+            power_close_pending: false,
         }
     }
 }
@@ -410,6 +418,20 @@ pub struct DaemonState {
     pub rgb_enabled: bool,
     pub rgb_available: bool,
     pub wallpaper_pause_mode: String,
+    pub wallpaper_path: String,
+    pub wallpaper_lock_path: String,
+    pub wallpaper_pos_x: f64,
+    pub wallpaper_pos_y: f64,
+    pub wallpaper_lock_pos_x: f64,
+    pub wallpaper_lock_pos_y: f64,
+    pub avatar_path: String,
+    pub blur_radius: f32,
+    pub lock_blur_enabled: bool,
+    pub idle_dimmed: bool,
+    pub idle_dim_ratio: f64,
+    pub idle_screen_is_off: bool,
+    pub idle_wake_held: bool,
+    pub idle_wake_guard: bool,
     pub idle_stay_awake: bool,
     pub vis_mode: String,
     pub vis_bars: i64,
@@ -482,6 +504,20 @@ impl Default for DaemonState {
             rgb_enabled: false,
             rgb_available: false,
             wallpaper_pause_mode: "off".to_string(),
+            wallpaper_path: String::new(),
+            wallpaper_lock_path: String::new(),
+            wallpaper_pos_x: 0.5,
+            wallpaper_pos_y: 0.5,
+            wallpaper_lock_pos_x: 0.5,
+            wallpaper_lock_pos_y: 0.5,
+            avatar_path: String::new(),
+            blur_radius: 16.0,
+            lock_blur_enabled: true,
+            idle_dimmed: false,
+            idle_dim_ratio: 0.3,
+            idle_screen_is_off: false,
+            idle_wake_held: false,
+            idle_wake_guard: false,
             idle_stay_awake: false,
             vis_mode: "bars".to_string(),
             vis_bars: 48,
@@ -794,13 +830,26 @@ impl DaemonState {
                 true
             }
             "ui_state" => {
-                let next = msg
-                    .get("control_slider_drags")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(self.control_slider_drags);
-                let changed = next != self.control_slider_drags;
-                self.control_slider_drags = next;
-                changed
+                let old_slider = self.control_slider_drags;
+                let old_locked = self.locked;
+                let old_power_open = self.ui.power_open;
+                let old_power_pending = self.ui.power_close_pending;
+                if let Some(next) = msg.get("control_slider_drags").and_then(Value::as_i64) {
+                    self.control_slider_drags = next;
+                }
+                if let Some(locked) = msg.get("locked").and_then(Value::as_bool) {
+                    self.locked = locked;
+                }
+                if let Some(open) = msg.get("power_open").and_then(Value::as_bool) {
+                    self.ui.power_open = open;
+                }
+                if let Some(pending) = msg.get("power_close_pending").and_then(Value::as_bool) {
+                    self.ui.power_close_pending = pending;
+                }
+                self.control_slider_drags != old_slider
+                    || self.locked != old_locked
+                    || self.ui.power_open != old_power_open
+                    || self.ui.power_close_pending != old_power_pending
             }
             "bar_notif" => {
                 self.notif_count = msg
@@ -1069,14 +1118,100 @@ impl DaemonState {
                 if let Some(mode) = msg.get("pause_mode").and_then(Value::as_str) {
                     self.wallpaper_pause_mode = mode.to_string();
                 }
+                if let Some(path) = msg.get("path").and_then(Value::as_str) {
+                    self.wallpaper_path = path.to_string();
+                }
+                if let Some(path) = msg.get("lock_path").and_then(Value::as_str) {
+                    self.wallpaper_lock_path = path.to_string();
+                }
+                self.wallpaper_pos_x = parse_coord(msg.get("pos_x"), self.wallpaper_pos_x);
+                self.wallpaper_pos_y = parse_coord(msg.get("pos_y"), self.wallpaper_pos_y);
+                self.wallpaper_lock_pos_x =
+                    parse_coord(msg.get("lock_pos_x"), self.wallpaper_lock_pos_x);
+                self.wallpaper_lock_pos_y =
+                    parse_coord(msg.get("lock_pos_y"), self.wallpaper_lock_pos_y);
                 true
             }
+            "avatar" => {
+                let path = msg.get("path").and_then(Value::as_str);
+                match path {
+                    Some(path) if path != self.avatar_path => {
+                        self.avatar_path = path.to_string();
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            "blur" => {
+                let radius = msg
+                    .get("radius")
+                    .and_then(Value::as_f64)
+                    .filter(|value| value.is_finite());
+                match radius {
+                    Some(radius) => {
+                        let next = radius.clamp(0.0, 32.0) as f32;
+                        if (next - self.blur_radius).abs() > f32::EPSILON {
+                            self.blur_radius = next;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    None => false,
+                }
+            }
             "idle" => {
+                if let Some(value) = msg.get("dimmed").and_then(Value::as_bool) {
+                    self.idle_dimmed = value;
+                }
+                if let Some(value) = msg
+                    .get("dim_ratio")
+                    .and_then(Value::as_f64)
+                    .filter(|value| value.is_finite())
+                {
+                    self.idle_dim_ratio = value;
+                }
+                if let Some(value) = msg.get("screen_is_off").and_then(Value::as_bool) {
+                    self.idle_screen_is_off = value;
+                }
+                if let Some(value) = msg.get("wake_held").and_then(Value::as_bool) {
+                    self.idle_wake_held = value;
+                }
+                if let Some(value) = msg.get("wake_guard").and_then(Value::as_bool) {
+                    self.idle_wake_guard = value;
+                }
                 self.idle_stay_awake = msg
                     .get("stay_awake")
                     .and_then(Value::as_bool)
                     .unwrap_or(self.idle_stay_awake);
                 true
+            }
+            "ipc" => {
+                let target = msg.get("target").and_then(Value::as_str).unwrap_or("");
+                if target != "lock" {
+                    return false;
+                }
+                match msg.get("action").and_then(Value::as_str).unwrap_or("") {
+                    "toggleBlur" => {
+                        self.lock_blur_enabled = !self.lock_blur_enabled;
+                        true
+                    }
+                    "setBlur" => {
+                        let next = msg
+                            .get("args")
+                            .and_then(Value::as_array)
+                            .and_then(|args| args.first())
+                            .and_then(Value::as_bool);
+                        match next {
+                            Some(value) if value != self.lock_blur_enabled => {
+                                self.lock_blur_enabled = value;
+                                true
+                            }
+                            _ => false,
+                        }
+                    }
+                    _ => false,
+                }
             }
             "bluetooth" => {
                 self.bluetooth.available = msg
@@ -1221,6 +1356,13 @@ impl DaemonState {
         self.theme.on_error_container =
             Color::from_hex(&role("on_error_container", "#ffdad6"), 1.0);
         self.theme.tertiary = Color::from_hex(&role("tertiary", "#7dd2c9"), 1.0);
+        if let Some(path) = msg.get("coverPath").and_then(Value::as_str) {
+            self.theme.cover_path = path.to_string();
+        }
+        if let Some(ratio) = msg.get("coverRatio") {
+            let parsed = ratio.as_f64().filter(|value| value.is_finite()).unwrap_or(0.0);
+            self.theme.cover_ratio = if parsed > 0.0 { parsed } else { 1.0 };
+        }
         if let Some(theme) = msg.get("iconTheme").and_then(Value::as_str) {
             if !theme.is_empty() {
                 self.theme.icon_theme = theme.to_string();
@@ -1386,6 +1528,14 @@ fn parse_screen(value: Option<&Value>) -> Option<String> {
         Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
         _ => None,
     }
+}
+
+fn parse_coord(value: Option<&Value>, current: f64) -> f64 {
+    value
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
+        .map(|value| value.clamp(0.0, 1.0))
+        .unwrap_or(current)
 }
 
 fn parse_workspaces(value: Option<&Value>) -> Vec<Workspace> {
@@ -2100,5 +2250,235 @@ mod tests {
             })
         );
         assert!(!state.apply_message(&json!({"type": "settings_state"})));
+    }
+
+    #[test]
+    fn lock_state_defaults() {
+        let state = DaemonState::default();
+        assert_eq!(state.theme.cover_path, "");
+        assert_eq!(state.theme.cover_ratio, 1.0);
+        assert_eq!(state.wallpaper_path, "");
+        assert_eq!(state.wallpaper_lock_path, "");
+        assert_eq!(state.wallpaper_pos_x, 0.5);
+        assert_eq!(state.wallpaper_pos_y, 0.5);
+        assert_eq!(state.wallpaper_lock_pos_x, 0.5);
+        assert_eq!(state.wallpaper_lock_pos_y, 0.5);
+        assert_eq!(state.avatar_path, "");
+        assert_eq!(state.blur_radius, 16.0);
+        assert!(!state.idle_dimmed);
+        assert_eq!(state.idle_dim_ratio, 0.3);
+        assert!(!state.idle_screen_is_off);
+        assert!(!state.idle_wake_held);
+        assert!(!state.idle_wake_guard);
+        assert!(!state.idle_stay_awake);
+        assert!(!state.ui.power_open);
+        assert!(!state.ui.power_close_pending);
+        assert!(state.lock_blur_enabled);
+    }
+
+    #[test]
+    fn wallpaper_state_parses_lock_fields_and_partial_updates() {
+        let mut state = DaemonState::default();
+        assert!(state.apply_message(&json!({
+            "type": "wallpaper_state",
+            "path": "/wall.png",
+            "lock_path": "/lock.png",
+            "pos_x": 0.25,
+            "pos_y": 0.75,
+            "lock_pos_x": 0.1,
+            "lock_pos_y": 0.9,
+            "pause_mode": "window"
+        })));
+        assert_eq!(state.wallpaper_path, "/wall.png");
+        assert_eq!(state.wallpaper_lock_path, "/lock.png");
+        assert_eq!(state.wallpaper_pos_x, 0.25);
+        assert_eq!(state.wallpaper_pos_y, 0.75);
+        assert_eq!(state.wallpaper_lock_pos_x, 0.1);
+        assert_eq!(state.wallpaper_lock_pos_y, 0.9);
+        assert_eq!(state.wallpaper_pause_mode, "window");
+
+        assert!(state.apply_message(&json!({
+            "type": "wallpaper_state",
+            "lock_path": "/other.png",
+            "lock_pos_x": 0.4
+        })));
+        assert_eq!(state.wallpaper_path, "/wall.png");
+        assert_eq!(state.wallpaper_lock_path, "/other.png");
+        assert_eq!(state.wallpaper_pos_x, 0.25);
+        assert_eq!(state.wallpaper_lock_pos_x, 0.4);
+        assert_eq!(state.wallpaper_lock_pos_y, 0.9);
+    }
+
+    #[test]
+    fn avatar_message_updates_path_only_when_present() {
+        let mut state = DaemonState::default();
+        assert!(!state.apply_message(&json!({"type": "avatar"})));
+        assert_eq!(state.avatar_path, "");
+        assert!(state.apply_message(&json!({"type": "avatar", "path": "/avatar.png"})));
+        assert_eq!(state.avatar_path, "/avatar.png");
+        assert!(!state.apply_message(&json!({"type": "avatar", "path": "/avatar.png"})));
+        assert!(state.apply_message(&json!({"type": "avatar", "path": ""})));
+        assert_eq!(state.avatar_path, "");
+    }
+
+    #[test]
+    fn theme_cover_path_and_ratio_parse_with_positive_ratio_default() {
+        let mut state = DaemonState::default();
+        assert!(state.apply_message(&json!({
+            "type": "theme",
+            "roles": {},
+            "coverPath": "/cover.png",
+            "coverRatio": 1.75
+        })));
+        assert_eq!(state.theme.cover_path, "/cover.png");
+        assert_eq!(state.theme.cover_ratio, 1.75);
+
+        assert!(state.apply_message(&json!({
+            "type": "theme",
+            "roles": {},
+            "coverRatio": -2.0
+        })));
+        assert_eq!(state.theme.cover_path, "/cover.png");
+        assert_eq!(state.theme.cover_ratio, 1.0);
+
+        assert!(state.apply_message(&json!({
+            "type": "theme",
+            "roles": {},
+            "coverRatio": 0.0
+        })));
+        assert_eq!(state.theme.cover_ratio, 1.0);
+
+        assert!(state.apply_message(&json!({
+            "type": "theme",
+            "roles": {},
+            "coverPath": "",
+            "coverRatio": 2.5
+        })));
+        assert_eq!(state.theme.cover_path, "");
+        assert_eq!(state.theme.cover_ratio, 2.5);
+    }
+
+    #[test]
+    fn blur_radius_is_clamped_and_partial_updates_preserve_value() {
+        let mut state = DaemonState::default();
+        assert!(state.apply_message(&json!({"type": "blur", "radius": 64})));
+        assert_eq!(state.blur_radius, 32.0);
+        assert!(state.apply_message(&json!({"type": "blur", "radius": -5.0})));
+        assert_eq!(state.blur_radius, 0.0);
+        assert!(state.apply_message(&json!({"type": "blur", "radius": 7.5})));
+        assert_eq!(state.blur_radius, 7.5);
+        assert!(!state.apply_message(&json!({"type": "blur", "radius": 7.5})));
+        assert!(!state.apply_message(&json!({"type": "blur"})));
+        assert_eq!(state.blur_radius, 7.5);
+    }
+
+    #[test]
+    fn idle_snapshot_parses_lock_overlay_fields() {
+        let mut state = DaemonState::default();
+        assert!(state.apply_message(&json!({
+            "type": "idle",
+            "dimmed": true,
+            "dim_ratio": 0.4,
+            "screen_is_off": true,
+            "wake_held": true,
+            "wake_guard": true,
+            "stay_awake": true
+        })));
+        assert!(state.idle_dimmed);
+        assert_eq!(state.idle_dim_ratio, 0.4);
+        assert!(state.idle_screen_is_off);
+        assert!(state.idle_wake_held);
+        assert!(state.idle_wake_guard);
+        assert!(state.idle_stay_awake);
+
+        assert!(state.apply_message(&json!({
+            "type": "idle",
+            "dimmed": false
+        })));
+        assert!(!state.idle_dimmed);
+        assert_eq!(state.idle_dim_ratio, 0.4);
+        assert!(state.idle_screen_is_off);
+        assert!(state.idle_wake_held);
+        assert!(state.idle_wake_guard);
+        assert!(state.idle_stay_awake);
+    }
+
+    #[test]
+    fn ui_state_parses_lock_and_power_fields() {
+        let mut state = DaemonState::default();
+        assert!(state.apply_message(&json!({
+            "type": "ui_state",
+            "locked": true,
+            "power_open": true,
+            "power_close_pending": false,
+            "control_slider_drags": 0
+        })));
+        assert!(state.locked);
+        assert!(state.ui.power_open);
+        assert!(!state.ui.power_close_pending);
+        assert!(!state.apply_message(&json!({
+            "type": "ui_state",
+            "locked": true,
+            "power_open": true,
+            "power_close_pending": false
+        })));
+        assert!(state.apply_message(&json!({
+            "type": "ui_state",
+            "power_open": false,
+            "power_close_pending": true
+        })));
+        assert!(state.locked);
+        assert!(!state.ui.power_open);
+        assert!(state.ui.power_close_pending);
+    }
+
+    #[test]
+    fn lock_ipc_blur_messages_update_state() {
+        let mut state = DaemonState::default();
+        assert!(!state.apply_message(&json!({
+            "type": "ipc",
+            "target": "bar",
+            "action": "toggleBlur",
+            "args": []
+        })));
+        assert!(!state.apply_message(&json!({
+            "type": "ipc",
+            "target": "lock",
+            "action": "unknown",
+            "args": []
+        })));
+        assert!(state.apply_message(&json!({
+            "type": "ipc",
+            "target": "lock",
+            "action": "toggleBlur",
+            "args": []
+        })));
+        assert!(!state.lock_blur_enabled);
+        assert!(state.apply_message(&json!({
+            "type": "ipc",
+            "target": "lock",
+            "action": "setBlur",
+            "args": [true]
+        })));
+        assert!(state.lock_blur_enabled);
+        assert!(!state.apply_message(&json!({
+            "type": "ipc",
+            "target": "lock",
+            "action": "setBlur",
+            "args": [true]
+        })));
+        assert!(state.apply_message(&json!({
+            "type": "ipc",
+            "target": "lock",
+            "action": "setBlur",
+            "args": [false]
+        })));
+        assert!(!state.lock_blur_enabled);
+        assert!(!state.apply_message(&json!({
+            "type": "ipc",
+            "target": "lock",
+            "action": "setBlur",
+            "args": []
+        })));
     }
 }

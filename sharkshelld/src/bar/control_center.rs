@@ -2312,7 +2312,18 @@ impl ControlCenter {
         dpr: f32,
         now: Instant,
     ) -> ControlLayout {
-        let base = self.layout(daemon, screen_height, dpr);
+        self.prepare_layout_with_max_height(daemon, screen_height, dpr, None, now)
+    }
+
+    pub fn prepare_layout_with_max_height(
+        &mut self,
+        daemon: &DaemonState,
+        screen_height: f32,
+        dpr: f32,
+        max_card_height: Option<f32>,
+        now: Instant,
+    ) -> ControlLayout {
+        let base = self.layout_with_max_height(daemon, screen_height, dpr, max_card_height);
         let app_target = if base.app_shown {
             base.app_height
         } else {
@@ -2363,7 +2374,7 @@ impl ControlCenter {
             .as_ref()
             .map(|anim| anim.eval(now))
             .unwrap_or(grid_target);
-        let mut params = self.layout_params(screen_height, dpr);
+        let mut params = self.layout_params_with_max_height(screen_height, dpr, max_card_height);
         params.app_height = Some(app_h);
         params.unused_height = Some(unused_h);
         params.net_height = Some(net_h);
@@ -2375,10 +2386,20 @@ impl ControlCenter {
     }
 
     pub fn layout_params(&self, screen_height: f32, dpr: f32) -> LayoutParams {
+        self.layout_params_with_max_height(screen_height, dpr, None)
+    }
+
+    pub fn layout_params_with_max_height(
+        &self,
+        screen_height: f32,
+        dpr: f32,
+        max_card_height: Option<f32>,
+    ) -> LayoutParams {
         let (drag_dx, drag_dy) = self.drag_offset();
         LayoutParams {
             screen_height,
             dpr,
+            max_card_height,
             scroll: self.scroll,
             editing: self.editing,
             volume_expanded: self.volume_expanded,
@@ -2402,7 +2423,17 @@ impl ControlCenter {
         screen_height: f32,
         dpr: f32,
     ) -> ControlLayout {
-        let params = self.layout_params(screen_height, dpr);
+        self.layout_with_max_height(daemon, screen_height, dpr, None)
+    }
+
+    pub fn layout_with_max_height(
+        &self,
+        daemon: &DaemonState,
+        screen_height: f32,
+        dpr: f32,
+        max_card_height: Option<f32>,
+    ) -> ControlLayout {
+        let params = self.layout_params_with_max_height(screen_height, dpr, max_card_height);
         ControlLayout::build(daemon, &self.tiles, &params)
     }
 }
@@ -2411,6 +2442,7 @@ impl ControlCenter {
 pub struct LayoutParams {
     pub screen_height: f32,
     pub dpr: f32,
+    pub max_card_height: Option<f32>,
     pub scroll: f32,
     pub editing: bool,
     pub volume_expanded: bool,
@@ -2432,6 +2464,7 @@ impl Default for LayoutParams {
         LayoutParams {
             screen_height: 900.0,
             dpr: 1.0,
+            max_card_height: None,
             scroll: 0.0,
             editing: false,
             volume_expanded: false,
@@ -2856,7 +2889,9 @@ impl ControlLayout {
         } else {
             900.0
         };
-        let max_card_height = 320.0_f32.max(640.0_f32.min(screen_height - 80.0));
+        let max_card_height = params
+            .max_card_height
+            .unwrap_or_else(|| 320.0_f32.max(640.0_f32.min(screen_height - 80.0)));
         let card_height = snap((content_height + 32.0).min(max_card_height), dpr);
         let viewport_height = (card_height - 2.0 * margin).max(0.0);
         let max_scroll = (content_height - viewport_height).max(0.0);
@@ -5339,7 +5374,40 @@ pub fn draw_control_center(
     now: Instant,
     reuse: Option<Pixmap>,
 ) -> (Pixmap, ControlLayout) {
-    let layout = state.prepare_layout(daemon, screen_height, scale, now);
+    draw_control_center_with_max_height(
+        daemon,
+        state,
+        theme,
+        fonts,
+        icons,
+        screen_height,
+        scale,
+        None,
+        now,
+        reuse,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_control_center_with_max_height(
+    daemon: &DaemonState,
+    state: &mut ControlCenter,
+    theme: &Theme,
+    fonts: &Fonts,
+    icons: &mut IconCache,
+    screen_height: f32,
+    scale: f32,
+    max_card_height: Option<f32>,
+    now: Instant,
+    reuse: Option<Pixmap>,
+) -> (Pixmap, ControlLayout) {
+    let layout = state.prepare_layout_with_max_height(
+        daemon,
+        screen_height,
+        scale,
+        max_card_height,
+        now,
+    );
     state.update_connecting(&daemon.net_connecting, now);
     state.update_tile_transitions(daemon, &layout, now);
     let s = scale.max(0.01);

@@ -798,6 +798,8 @@ fn niri_keys_text() -> String {
         "  XF86AudioLowerVolume allow-when-locked=true { spawn \"sharkshellctl\" \"audio\" \"down\"; }",
         "  XF86AudioMute allow-when-locked=true { spawn \"sharkshellctl\" \"audio\" \"mute\"; }",
         "  XF86AudioPlay allow-when-locked=true { spawn \"playpause\"; }",
+        "  XF86MonBrightnessUp allow-when-locked=true { spawn \"sharkshellctl\" \"brightness\" \"up\"; }",
+        "  XF86MonBrightnessDown allow-when-locked=true { spawn \"sharkshellctl\" \"brightness\" \"down\"; }",
         "}",
     ]
     .join("\n")

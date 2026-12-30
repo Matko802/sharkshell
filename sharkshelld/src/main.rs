@@ -45,6 +45,7 @@ mod settings_state;
 mod ui_state;
 mod visualizer;
 mod wallpaper;
+mod wallpaper_media;
 mod wallpaper_state;
 
 pub type Clients = Arc<Mutex<Vec<UnixStream>>>;
@@ -1021,6 +1022,16 @@ pub(crate) fn handle_command(ctx: &Ctx, routes: &Routes, message: Value) {
     }
     if bluetooth::handle(ctx, &message) {
         return;
+    }
+    if op == "ui.lock" {
+        let before = ctx.ui.lock().unwrap().is_locked();
+        if ui_state::handle(ctx, &message) {
+            let after = ctx.ui.lock().unwrap().is_locked();
+            if before != after {
+                let _ = routes.idle.send(json!({"op": "idle.locked", "locked": after}));
+            }
+            return;
+        }
     }
     if ui_state::handle(ctx, &message) {
         return;
@@ -2549,6 +2560,7 @@ pub fn read_backlight() -> (bool, String, i64, i64) {
         Ok(entries) => entries,
         Err(_) => return (false, String::new(), -1, -1),
     };
+    let mut candidates = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         let base = entry.path();
@@ -2560,9 +2572,78 @@ pub fn read_backlight() -> (bool, String, i64, i64) {
             .ok()
             .and_then(|text| text.trim().parse::<i64>().ok())
             .unwrap_or(-1);
+        let kind = fs::read_to_string(base.join("type"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let rank = match kind.as_str() {
+            "raw" => 0,
+            "platform" => 1,
+            "firmware" => 2,
+            _ if !name.starts_with("acpi_video") => 1,
+            _ => 2,
+        };
+        candidates.push((rank, name, value, max));
+    }
+    candidates.sort_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| right.3.cmp(&left.3))
+            .then_with(|| left.1.cmp(&right.1))
+    });
+    if let Some((_, name, value, max)) = candidates.into_iter().next() {
         return (true, name, value, max);
     }
     (false, String::new(), -1, -1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_ctx() -> Ctx {
+        Ctx {
+            clients: Arc::new(Mutex::new(Vec::new())),
+            state: Arc::new(Mutex::new(SharedState::default())),
+            ui: Arc::new(Mutex::new(ui_state::UiState::default())),
+        }
+    }
+
+    #[test]
+    fn ui_lock_changes_sync_idle_locked_once() {
+        let ctx = test_ctx();
+        let (audio_tx, _audio_rx) = mpsc::channel();
+        let (idle_tx, idle_rx) = mpsc::channel();
+        let (look_tx, _look_rx) = mpsc::channel();
+        let (net_tx, _net_rx) = mpsc::channel();
+        let (media_tx, _media_rx) = mpsc::channel();
+        let (apps_tx, _apps_rx) = mpsc::channel();
+        let routes = Routes {
+            audio: audio_tx,
+            idle: idle_tx,
+            look: look_tx,
+            net: net_tx,
+            media: media_tx,
+            apps: apps_tx,
+        };
+
+        handle_command(&ctx, &routes, json!({"op": "ui.lock", "locked": true}));
+        assert!(ctx.ui.lock().unwrap().is_locked());
+        assert_eq!(
+            idle_rx.try_recv().unwrap(),
+            json!({"op": "idle.locked", "locked": true})
+        );
+
+        handle_command(&ctx, &routes, json!({"op": "ui.lock", "locked": true}));
+        assert!(idle_rx.try_recv().is_err());
+
+        handle_command(&ctx, &routes, json!({"op": "ui.lock", "locked": false}));
+        assert!(!ctx.ui.lock().unwrap().is_locked());
+        assert_eq!(
+            idle_rx.try_recv().unwrap(),
+            json!({"op": "idle.locked", "locked": false})
+        );
+    }
 }
 
 fn read_gpu() -> i64 {

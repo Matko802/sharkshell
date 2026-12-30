@@ -948,6 +948,47 @@ impl VolumeOsd {
         self.dragging
     }
 
+    pub fn dismiss(&mut self, now: Instant) -> VolumeOutcome {
+        if !self.shown {
+            return VolumeOutcome::default();
+        }
+        self.shown = false;
+        self.hide_at = None;
+        self.exit_until = Some(now + EXIT_DURATION);
+        self.card_margin
+            .retarget(HIDDEN_MARGIN, now, CARD_ANIM_DURATION);
+        self.card_opacity.retarget(0.0, now, CARD_ANIM_DURATION);
+        self.card_scale
+            .retarget(HIDDEN_SCALE, now, CARD_ANIM_DURATION);
+        VolumeOutcome {
+            redraw: true,
+            ..VolumeOutcome::default()
+        }
+    }
+
+    pub fn reset_hidden(&mut self, now: Instant) {
+        self.shown = false;
+        self.enter_pending = false;
+        self.hide_at = None;
+        self.exit_until = None;
+        self.dragging = false;
+        self.drag_value = 0.0;
+        self.held = false;
+        self.held_value = 0.0;
+        self.hold_until = None;
+        self.ready = false;
+        self.pressed_icon = false;
+        self.waving = false;
+        self.wave_hold_until = None;
+        self.wave_rise_from = 0.0;
+        self.wave_rise_start = now;
+        self.wave_fall = None;
+        self.phase_origin = None;
+        self.card_margin = ScalarAnim::fixed(HIDDEN_MARGIN, now);
+        self.card_opacity = ScalarAnim::fixed(0.0, now);
+        self.card_scale = ScalarAnim::fixed(HIDDEN_SCALE, now);
+    }
+
     fn held_active(&self, now: Instant) -> bool {
         self.held && self.hold_until.map_or(true, |until| now < until)
     }
@@ -1427,4 +1468,27 @@ mod tests {
         assert!(VOLUME_SOUND_SCRIPT.contains("pw-play"));
         assert!(VOLUME_SOUND_SCRIPT.contains("paplay"));
     }
+
+    #[test]
+    fn lock_osd_dismiss_and_reset_hide_without_surfaces() {
+        let t0 = Instant::now();
+        let start = t0 + Duration::from_millis(1500);
+        let mut osd = VolumeOsd::new(t0);
+        let out = osd.on_audio(start, &audio(10, false), &audio(20, false), false, false, 0);
+        assert!(out.show_surfaces);
+        osd.begin_enter(start);
+        assert!(osd.visible(start));
+        let out = osd.dismiss(start);
+        assert!(out.redraw && !out.destroy_surfaces);
+        assert!(osd.visible(start));
+        let done = osd.tick(start + Duration::from_millis(520));
+        assert!(done.destroy_surfaces && done.redraw);
+        assert!(!osd.visible(start + Duration::from_millis(520)));
+        let out = osd.on_audio(start + Duration::from_millis(600), &audio(20, false), &audio(30, false), false, false, 0);
+        assert!(out.show_surfaces);
+        osd.reset_hidden(start + Duration::from_millis(600));
+        assert!(!osd.visible(start + Duration::from_millis(600)));
+        assert!(!osd.animating(start + Duration::from_millis(600)));
+    }
+
 }

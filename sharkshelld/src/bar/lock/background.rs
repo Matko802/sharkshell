@@ -1,0 +1,1316 @@
+use std::fs;
+use std::process::Child;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use calloop::channel;
+use tiny_skia::Pixmap;
+
+use super::super::draw::Painter;
+use super::super::model::{Color, DaemonState};
+use super::super::AppEvent;
+use crate::gpu::{self, Command as GpuCommand};
+use crate::wallpaper_media::{
+    blur_pixmap, current_source, load_media, push_pixmap_scene, rgba_into_pixmap, spawn_video,
+    video_decode_size, LoadedMedia, Media, MediaKind, StaticOverview, StaticSource, VideoEvent,
+};
+
+pub(crate) const MAX_BLUR_RADIUS: f32 = 32.0;
+pub(crate) const BLUR_DURATION: Duration = Duration::from_millis(400);
+pub(crate) const SCRIM_ALPHA: u8 = 64;
+pub(crate) const LIQUID_TICK_MS: f64 = 66.0;
+pub(crate) const LIQUID_CROSSFADE_MS: f64 = 1000.0;
+pub(crate) const LIQUID_ROTATION_PERIOD_MS: f64 = 8_190_000.0;
+const PERIOD_A_MS: f64 = 130_000.0;
+const PERIOD_B_MS: f64 = 90_000.0;
+const PERIOD_C_MS: f64 = 70_000.0;
+const BLUR_EPSILON: f32 = 0.01;
+
+pub(crate) fn effective_path(state: &DaemonState) -> &str {
+    if !state.wallpaper_lock_path.is_empty() {
+        &state.wallpaper_lock_path
+    } else {
+        &state.wallpaper_path
+    }
+}
+
+pub(crate) fn effective_position(state: &DaemonState) -> (f32, f32) {
+    (
+        (state.wallpaper_lock_pos_x as f32).clamp(0.0, 1.0),
+        (state.wallpaper_lock_pos_y as f32).clamp(0.0, 1.0),
+    )
+}
+
+pub(crate) fn scrim_alpha(state: &DaemonState) -> u8 {
+    if effective_path(state).is_empty() {
+        0
+    } else {
+        SCRIM_ALPHA
+    }
+}
+
+pub(crate) fn liquid_active(state: &DaemonState) -> bool {
+    state.vis_follow_music
+        && !state.theme.cover_path.is_empty()
+        && state.wallpaper_lock_path.is_empty()
+}
+
+pub(crate) fn media_playing(state: &DaemonState) -> bool {
+    state
+        .media_current
+        .as_ref()
+        .map(|media| media.is_playing)
+        .unwrap_or(false)
+}
+
+pub(crate) fn clamp_blur_radius(radius: f32) -> f32 {
+    if radius.is_finite() {
+        radius.clamp(0.0, MAX_BLUR_RADIUS)
+    } else {
+        0.0
+    }
+}
+
+pub(crate) fn blur_size(width: u32, height: u32) -> (u32, u32) {
+    (
+        ((width as f32 / 2.0).round() as u32).max(1),
+        ((height as f32 / 2.0).round() as u32).max(1),
+    )
+}
+
+pub(crate) fn blur_sigma(radius: f32) -> f32 {
+    let radius = clamp_blur_radius(radius);
+    if radius <= 0.0 {
+        0.0
+    } else {
+        (radius + 1.0) / 3.3333
+    }
+}
+
+pub(crate) fn out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+pub(crate) fn liquid_ease(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    let mut t = x;
+    for _ in 0..8 {
+        let mt = 1.0 - t;
+        let cx = 3.0 * mt * mt * t * 0.4 + 3.0 * mt * t * t * 0.2 + t * t * t;
+        let dx =
+            3.0 * mt * mt * 0.4 + 6.0 * mt * t * (0.2 - 0.4) + 3.0 * t * t * (1.0 - 0.2);
+        if dx.abs() < 0.00001 {
+            break;
+        }
+        t = (t - (cx - x) / dx).clamp(0.0, 1.0);
+    }
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub(crate) fn liquid_trig(rotation_ms: f64) -> ([f32; 3], [f32; 3]) {
+    let t = rotation_ms.rem_euclid(LIQUID_ROTATION_PERIOD_MS);
+    let a0 = -2.0 * std::f64::consts::PI * (t % PERIOD_A_MS) / PERIOD_A_MS;
+    let a1 = 2.0 * std::f64::consts::PI * (t % PERIOD_B_MS) / PERIOD_B_MS;
+    let a2 = 2.0 * std::f64::consts::PI * (t % PERIOD_C_MS) / PERIOD_C_MS;
+    (
+        [a0.cos() as f32, a1.cos() as f32, a2.cos() as f32],
+        [a0.sin() as f32, a1.sin() as f32, a2.sin() as f32],
+    )
+}
+
+pub(crate) fn liquid_rotation_advance(rotation_ms: f64, dt_ms: f64) -> f64 {
+    let dt = dt_ms.clamp(0.0, 100.0);
+    (rotation_ms + dt).rem_euclid(LIQUID_ROTATION_PERIOD_MS)
+}
+
+pub(crate) fn liquid_timer_running(
+    paused: bool,
+    playing: bool,
+    ready: bool,
+    crossfade_active: bool,
+) -> bool {
+    !paused && (crossfade_active || (playing && ready))
+}
+
+pub(crate) fn linearize_channel(value: u8) -> f32 {
+    let v = value as f32 / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+pub(crate) fn is_light_color(color: Color) -> bool {
+    let lum = 0.2126 * linearize_channel(color.r)
+        + 0.7152 * linearize_channel(color.g)
+        + 0.0722 * linearize_channel(color.b);
+    lum >= 0.5
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BlurAnimation {
+    from: f32,
+    to: f32,
+    start: Option<Instant>,
+    duration: Duration,
+    pending_final: bool,
+}
+
+impl Default for BlurAnimation {
+    fn default() -> Self {
+        Self {
+            from: 0.0,
+            to: 0.0,
+            start: None,
+            duration: BLUR_DURATION,
+            pending_final: false,
+        }
+    }
+}
+
+impl BlurAnimation {
+    pub(crate) fn value(&self, now: Instant) -> f32 {
+        match self.start {
+            Some(start) => {
+                let elapsed = now.saturating_duration_since(start);
+                if elapsed >= self.duration || self.duration.is_zero() {
+                    self.to
+                } else {
+                    let t = elapsed.as_secs_f32() / self.duration.as_secs_f32();
+                    self.from + (self.to - self.from) * out_cubic(t)
+                }
+            }
+            None => self.to,
+        }
+    }
+
+    pub(crate) fn set_target(&mut self, target: f32, now: Instant) -> bool {
+        let target = clamp_blur_radius(target);
+        if (target - self.to).abs() <= f32::EPSILON {
+            return false;
+        }
+        self.from = self.value(now);
+        self.to = target;
+        self.start = if (self.to - self.from).abs() <= 0.0001 {
+            None
+        } else {
+            Some(now)
+        };
+        self.pending_final = self.start.is_some();
+        true
+    }
+
+    pub(crate) fn snap(&mut self, target: f32) -> bool {
+        let target = clamp_blur_radius(target);
+        if (self.to - target).abs() <= f32::EPSILON
+            && self.start.is_none()
+            && !self.pending_final
+        {
+            return false;
+        }
+        self.from = target;
+        self.to = target;
+        self.start = None;
+        self.pending_final = false;
+        true
+    }
+
+    pub(crate) fn animating(&self, now: Instant) -> bool {
+        matches!(self.start, Some(start) if now.saturating_duration_since(start) < self.duration)
+    }
+
+    pub(crate) fn tick(&mut self, now: Instant) -> bool {
+        if self.pending_final && !self.animating(now) {
+            self.pending_final = false;
+            self.start = None;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn next_deadline(&self, now: Instant) -> Option<Instant> {
+        if self.animating(now) {
+            self.start.map(|start| start + self.duration)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LiquidState {
+    pub active_path: String,
+    pub active_ratio: f32,
+    pub previous_path: String,
+    pub previous_ratio: f32,
+    pub active_ready: bool,
+    pub crossfade_active: bool,
+    pub crossfade: f32,
+    pub crossfade_elapsed_ms: f64,
+    pub rotation_ms: f64,
+    pub active_tex: Option<Rc<Pixmap>>,
+    pub previous_tex: Option<Rc<Pixmap>>,
+}
+
+impl Default for LiquidState {
+    fn default() -> Self {
+        Self {
+            active_path: String::new(),
+            active_ratio: 1.0,
+            previous_path: String::new(),
+            previous_ratio: 1.0,
+            active_ready: false,
+            crossfade_active: false,
+            crossfade: 1.0,
+            crossfade_elapsed_ms: 0.0,
+            rotation_ms: 0.0,
+            active_tex: None,
+            previous_tex: None,
+        }
+    }
+}
+
+impl LiquidState {
+    pub(crate) fn is_ready(&self) -> bool {
+        !self.active_path.is_empty() && (self.active_ready || !self.previous_path.is_empty())
+    }
+
+    pub(crate) fn set_path(&mut self, path: &str, ratio: f32) -> bool {
+        let path = path.to_string();
+        let ratio = if ratio > 0.0 { ratio } else { 1.0 };
+        if path == self.active_path && (ratio - self.active_ratio).abs() <= f32::EPSILON {
+            return false;
+        }
+        if path.is_empty() {
+            self.cleared();
+            return true;
+        }
+        if self.active_ready && !self.active_path.is_empty() && self.active_path != path {
+            self.previous_path = self.active_path.clone();
+            self.previous_ratio = self.active_ratio;
+            self.previous_tex = self.active_tex.take();
+        } else if self.previous_path == path {
+            self.previous_path.clear();
+            self.previous_ratio = 1.0;
+            self.previous_tex = None;
+        }
+        self.active_path = path;
+        self.active_ratio = ratio;
+        self.active_ready = false;
+        self.active_tex = None;
+        self.crossfade_active = false;
+        self.crossfade = if !self.previous_path.is_empty() {
+            0.0
+        } else {
+            1.0
+        };
+        self.crossfade_elapsed_ms = 0.0;
+        true
+    }
+
+    pub(crate) fn update_ratio(&mut self, path: &str, ratio: f32) -> bool {
+        let ratio = if ratio > 0.0 { ratio } else { 1.0 };
+        if self.active_path == path && (self.active_ratio - ratio).abs() > f32::EPSILON {
+            self.active_ratio = ratio;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn cleared(&mut self) {
+        self.active_path.clear();
+        self.active_ratio = 1.0;
+        self.previous_path.clear();
+        self.previous_ratio = 1.0;
+        self.active_ready = false;
+        self.crossfade_active = false;
+        self.crossfade = 1.0;
+        self.crossfade_elapsed_ms = 0.0;
+        self.rotation_ms = 0.0;
+        self.active_tex = None;
+        self.previous_tex = None;
+    }
+
+    pub(crate) fn handle_active_ready(&mut self, path: &str, texture: Rc<Pixmap>) -> bool {
+        if self.active_ready || self.active_path.is_empty() || self.active_path != path {
+            return false;
+        }
+        self.active_ready = true;
+        self.active_tex = Some(texture);
+        if !self.previous_path.is_empty() && self.previous_path != self.active_path {
+            self.crossfade = 0.0;
+            self.crossfade_elapsed_ms = 0.0;
+            self.crossfade_active = true;
+        } else {
+            self.previous_path.clear();
+            self.previous_ratio = 1.0;
+            self.previous_tex = None;
+            self.crossfade = 1.0;
+            self.crossfade_active = false;
+        }
+        true
+    }
+
+    pub(crate) fn handle_active_error(&mut self, path: &str) -> bool {
+        if self.active_path.is_empty() || self.active_path != path {
+            return false;
+        }
+        if !self.previous_path.is_empty() {
+            self.active_path = std::mem::take(&mut self.previous_path);
+            self.active_ratio = self.previous_ratio;
+            self.previous_ratio = 1.0;
+            self.active_tex = self.previous_tex.take();
+            self.active_ready = self.active_tex.is_some();
+            self.crossfade = 1.0;
+            self.crossfade_active = false;
+            self.crossfade_elapsed_ms = 0.0;
+            if !self.active_ready {
+                self.player_clear_active();
+            }
+            return true;
+        }
+        self.cleared();
+        true
+    }
+
+    fn player_clear_active(&mut self) {
+        self.active_path.clear();
+        self.active_ratio = 1.0;
+    }
+
+    pub(crate) fn tick(&mut self, dt_ms: f64) -> bool {
+        let dt = dt_ms.clamp(0.0, 100.0);
+        self.rotation_ms = liquid_rotation_advance(self.rotation_ms, dt);
+        if !self.crossfade_active {
+            return true;
+        }
+        self.crossfade_elapsed_ms += dt;
+        let progress = (self.crossfade_elapsed_ms / LIQUID_CROSSFADE_MS).clamp(0.0, 1.0);
+        self.crossfade = liquid_ease(progress as f32);
+        if progress >= 1.0 {
+            self.crossfade = 1.0;
+            self.crossfade_active = false;
+            self.previous_path.clear();
+            self.previous_ratio = 1.0;
+            self.previous_tex = None;
+        }
+        true
+    }
+
+    pub(crate) fn frame(&self, state: &DaemonState, viewport: [f32; 2]) -> Option<LiquidFrame> {
+        if !self.is_ready() {
+            return None;
+        }
+        let active = self
+            .active_tex
+            .as_ref()
+            .or(self.previous_tex.as_ref())?
+            .clone();
+        let previous = self
+            .previous_tex
+            .as_ref()
+            .unwrap_or(&active)
+            .clone();
+        let previous_ratio = if !self.previous_path.is_empty() {
+            self.previous_ratio
+        } else {
+            self.active_ratio
+        };
+        let (cosines, sines) = liquid_trig(self.rotation_ms);
+        let surface = state.theme.surface;
+        Some(LiquidFrame {
+            active,
+            previous,
+            viewport,
+            ratios: [self.active_ratio, previous_ratio],
+            cosines,
+            sines,
+            crossfade: self.crossfade,
+            background: [surface.r, surface.g, surface.b, 255],
+            light: is_light_color(surface),
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct LiquidFrame {
+    pub active: Rc<Pixmap>,
+    pub previous: Rc<Pixmap>,
+    pub viewport: [f32; 2],
+    pub ratios: [f32; 2],
+    pub cosines: [f32; 3],
+    pub sines: [f32; 3],
+    pub crossfade: f32,
+    pub background: [u8; 4],
+    pub light: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BlurSourceKey {
+    Wallpaper {
+        serial: u64,
+        source: usize,
+        pos_x: u32,
+        pos_y: u32,
+    },
+    Liquid {
+        serial: u64,
+        active: usize,
+        previous: usize,
+        viewport: [u32; 2],
+        ratios: [u32; 2],
+        cosines: [u32; 3],
+        sines: [u32; 3],
+        crossfade: u32,
+        background: [u8; 4],
+        light: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BlurKey {
+    pub source: BlurSourceKey,
+    pub width: u32,
+    pub height: u32,
+    pub radius: u32,
+}
+
+pub(crate) struct BlurCache {
+    pub key: BlurKey,
+    pub pixmap: Rc<Pixmap>,
+}
+
+struct BackgroundVideo {
+    child: Child,
+    paused: Arc<AtomicBool>,
+    kill: Arc<AtomicBool>,
+}
+
+pub(crate) struct LockBackground {
+    load_generation: u64,
+    media_generation: u64,
+    requested_path: String,
+    media_path: String,
+    media: Option<Media>,
+    video: Option<BackgroundVideo>,
+    cover_generation: u64,
+    requested_cover_path: String,
+    requested_cover_ratio: f32,
+    pub liquid: LiquidState,
+    liquid_last_tick: Option<Instant>,
+    liquid_running: bool,
+    blur: BlurAnimation,
+    media_serial: u64,
+    liquid_serial: u64,
+    output_visible: bool,
+}
+
+impl Default for LockBackground {
+    fn default() -> Self {
+        Self {
+            load_generation: 0,
+            media_generation: 0,
+            requested_path: String::new(),
+            media_path: String::new(),
+            media: None,
+            video: None,
+            cover_generation: 0,
+            requested_cover_path: String::new(),
+            requested_cover_ratio: 1.0,
+            liquid: LiquidState::default(),
+            liquid_last_tick: None,
+            liquid_running: false,
+            blur: BlurAnimation::default(),
+            media_serial: 0,
+            liquid_serial: 0,
+            output_visible: false,
+        }
+    }
+}
+
+impl LockBackground {
+    pub(crate) fn reset(&mut self) {
+        self.load_generation += 1;
+        self.media_generation += 1;
+        self.stop_video();
+        self.requested_path.clear();
+        self.media_path.clear();
+        self.media = None;
+        self.cover_generation += 1;
+        self.requested_cover_path.clear();
+        self.requested_cover_ratio = 1.0;
+        self.liquid.cleared();
+        self.liquid_last_tick = None;
+        self.liquid_running = false;
+        self.blur = BlurAnimation::default();
+        self.media_serial = self.media_serial.wrapping_add(1);
+        self.liquid_serial = self.liquid_serial.wrapping_add(1);
+        self.output_visible = false;
+    }
+
+    fn stop_video(&mut self) {
+        if let Some(mut video) = self.video.take() {
+            video.kill.store(true, Ordering::Relaxed);
+            let _ = video.child.kill();
+            let _ = video.child.wait();
+        }
+    }
+
+    fn wallpaper_paused(&self, state: &DaemonState) -> bool {
+        !self.output_visible || (liquid_active(state) && self.liquid.is_ready())
+    }
+
+    fn update_video_pause(&self, state: &DaemonState) {
+        if let Some(video) = self.video.as_ref() {
+            video
+                .paused
+                .store(self.wallpaper_paused(state), Ordering::Relaxed);
+        }
+    }
+
+    fn start_video(
+        &mut self,
+        generation: u64,
+        path: &str,
+        width: u32,
+        height: u32,
+        paused: bool,
+        tx: &channel::Sender<AppEvent>,
+    ) {
+        let paused = Arc::new(AtomicBool::new(paused));
+        let kill = Arc::new(AtomicBool::new(false));
+        let tx = tx.clone();
+        match spawn_video(
+            path,
+            width,
+            height,
+            generation,
+            tx,
+            |event| match event {
+                VideoEvent::Frame(generation, width, height, data) => {
+                    AppEvent::LockVideoFrame(generation, width, height, data)
+                }
+                VideoEvent::Exit(generation) => AppEvent::LockVideoExit(generation),
+            },
+            paused.clone(),
+            kill.clone(),
+        ) {
+            Ok(child) => {
+                self.video = Some(BackgroundVideo {
+                    child,
+                    paused,
+                    kill,
+                });
+            }
+            Err(err) => {
+                eprintln!("sharkshelld: lock wallpaper video failed: {}", err);
+            }
+        }
+    }
+
+    pub(crate) fn sync(
+        &mut self,
+        state: &DaemonState,
+        content_shown: bool,
+        locked: bool,
+        output_visible: bool,
+        now: Instant,
+        tx: &channel::Sender<AppEvent>,
+    ) -> bool {
+        if !locked {
+            self.output_visible = false;
+            if self.media.is_some()
+                || self.video.is_some()
+                || !self.requested_path.is_empty()
+                || !self.requested_cover_path.is_empty()
+                || self.liquid.is_ready()
+            {
+                self.reset();
+                return true;
+            }
+            return false;
+        }
+        let visibility_changed = self.output_visible != output_visible;
+        self.output_visible = output_visible;
+        let mut dirty = visibility_changed;
+        let path = effective_path(state).to_string();
+        if path != self.requested_path {
+            self.requested_path = path.clone();
+            self.media_path = path.clone();
+            self.media_generation += 1;
+            self.stop_video();
+            self.media = None;
+            self.load_generation += 1;
+            self.media_serial = self.media_serial.wrapping_add(1);
+            if !path.is_empty() {
+                let generation = self.load_generation;
+                let tx = tx.clone();
+                thread::spawn(move || {
+                    let result = load_media(&path);
+                    let _ = tx.send(AppEvent::LockMediaLoaded(generation, result));
+                });
+            }
+            dirty = true;
+        }
+        let want_cover = if liquid_active(state) {
+            state.theme.cover_path.clone()
+        } else {
+            String::new()
+        };
+        let ratio = if state.theme.cover_ratio > 0.0 {
+            state.theme.cover_ratio as f32
+        } else {
+            1.0
+        };
+        if want_cover != self.requested_cover_path {
+            self.requested_cover_path = want_cover.clone();
+            self.requested_cover_ratio = ratio;
+            self.cover_generation += 1;
+            self.liquid_serial = self.liquid_serial.wrapping_add(1);
+            if want_cover.is_empty() {
+                self.liquid.cleared();
+            } else {
+                self.liquid.set_path(&want_cover, ratio);
+                let generation = self.cover_generation;
+                let path = want_cover.clone();
+                let tx = tx.clone();
+                thread::spawn(move || {
+                    let result = load_cover_pixmap(&path);
+                    let _ = tx.send(AppEvent::LockCoverLoaded(generation, path, result));
+                });
+            }
+            dirty = true;
+        } else if !want_cover.is_empty() {
+            self.requested_cover_ratio = ratio;
+            if self.liquid.update_ratio(&want_cover, ratio) {
+                self.liquid_serial = self.liquid_serial.wrapping_add(1);
+                dirty = true;
+            }
+        }
+        if content_shown {
+            let target = clamp_blur_radius(state.blur_radius);
+            if self.blur.set_target(target, now) {
+                dirty = true;
+            }
+        } else if self.blur.snap(0.0) {
+            dirty = true;
+        }
+        self.update_video_pause(state);
+        dirty
+    }
+
+    pub(crate) fn on_media_loaded(
+        &mut self,
+        generation: u64,
+        result: Result<LoadedMedia, String>,
+        locked: bool,
+        state: &DaemonState,
+        tx: &channel::Sender<AppEvent>,
+    ) -> bool {
+        if generation != self.load_generation {
+            return false;
+        }
+        let loaded = match result {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                eprintln!("sharkshelld: lock wallpaper load failed: {}", err);
+                self.media = None;
+                return true;
+            }
+        };
+        self.media_generation += 1;
+        let media_generation = self.media_generation;
+        self.stop_video();
+        match loaded {
+            LoadedMedia::Static {
+                pixmap,
+                overview_dark,
+                overview_light,
+                cache_path,
+                source_path,
+            } => {
+                self.media = Some(Media {
+                    kind: MediaKind::Static(StaticSource {
+                        source: Some(Rc::new(pixmap)),
+                        cache_path,
+                        source_path,
+                    }),
+                    overview: Some(StaticOverview {
+                        dark: Rc::new(overview_dark),
+                        light: Rc::new(overview_light),
+                    }),
+                });
+            }
+            LoadedMedia::Animated { frames, delays } => {
+                let next_at = Instant::now()
+                    + delays
+                        .first()
+                        .copied()
+                        .unwrap_or(Duration::from_millis(100))
+                        .max(Duration::from_millis(10));
+                self.media = Some(Media {
+                    kind: MediaKind::Animated {
+                        frames: frames.into_iter().map(Rc::new).collect(),
+                        delays,
+                        index: 0,
+                        next_at,
+                    },
+                    overview: None,
+                });
+            }
+            LoadedMedia::Video { width, height } => {
+                let (decode_w, decode_h) = video_decode_size(width, height);
+                self.media = Some(Media {
+                    kind: MediaKind::Video { frame: None },
+                    overview: None,
+                });
+                if locked {
+                    let paused = self.wallpaper_paused(state);
+                    let path = self.media_path.clone();
+                    self.start_video(media_generation, &path, decode_w, decode_h, paused, tx);
+                }
+            }
+        }
+        self.media_serial = self.media_serial.wrapping_add(1);
+        self.update_video_pause(state);
+        true
+    }
+
+    pub(crate) fn on_video_frame(
+        &mut self,
+        generation: u64,
+        width: u32,
+        height: u32,
+        data: Vec<u8>,
+        paused: bool,
+    ) -> bool {
+        if generation != self.media_generation || paused {
+            return false;
+        }
+        let Some(size) = tiny_skia::IntSize::from_wh(width, height) else {
+            return false;
+        };
+        let Some(pixmap) = Pixmap::from_vec(data, size) else {
+            return false;
+        };
+        let mut accepted = false;
+        if let Some(media) = self.media.as_mut() {
+            if let MediaKind::Video { frame } = &mut media.kind {
+                *frame = Some(Rc::new(pixmap));
+                accepted = true;
+            }
+        }
+        if accepted {
+            self.media_serial = self.media_serial.wrapping_add(1);
+        }
+        accepted
+    }
+
+    pub(crate) fn on_video_exit(&mut self, generation: u64) -> bool {
+        if generation != self.media_generation {
+            return false;
+        }
+        false
+    }
+
+    pub(crate) fn on_cover_loaded(
+        &mut self,
+        generation: u64,
+        path: String,
+        result: Result<Pixmap, String>,
+    ) -> bool {
+        if generation != self.cover_generation {
+            return false;
+        }
+        let changed = match result {
+            Ok(pixmap) => self.liquid.handle_active_ready(&path, Rc::new(pixmap)),
+            Err(err) => {
+                eprintln!("sharkshelld: lock cover load failed: {}", err);
+                self.liquid.handle_active_error(&path)
+            }
+        };
+        if changed {
+            self.liquid_serial = self.liquid_serial.wrapping_add(1);
+        }
+        changed
+    }
+
+    pub(crate) fn liquid_wallpaper_paused(&self, state: &DaemonState) -> bool {
+        self.wallpaper_paused(state)
+    }
+
+    pub(crate) fn tick(
+        &mut self,
+        state: &DaemonState,
+        content_shown: bool,
+        now: Instant,
+    ) -> bool {
+        let mut dirty = false;
+        let paused = self.wallpaper_paused(state);
+        if !paused {
+            if let Some(media) = self.media.as_mut() {
+                if media.advance_animation(now) {
+                    self.media_serial = self.media_serial.wrapping_add(1);
+                    dirty = true;
+                }
+            }
+        }
+        let ready = liquid_active(state) && self.liquid.is_ready();
+        let playing = media_playing(state);
+        let running = liquid_timer_running(
+            content_shown,
+            playing,
+            ready,
+            self.liquid.crossfade_active,
+        );
+        if running {
+            if !self.liquid_running {
+                self.liquid.tick(LIQUID_TICK_MS);
+                self.liquid_last_tick = Some(now);
+                dirty = true;
+            } else {
+                let dt = self
+                    .liquid_last_tick
+                    .map(|last| now.saturating_duration_since(last).as_secs_f64() * 1000.0)
+                    .unwrap_or(LIQUID_TICK_MS);
+                self.liquid_last_tick = Some(now);
+                self.liquid.tick(dt);
+                dirty = true;
+            }
+        } else {
+            self.liquid_last_tick = None;
+        }
+        if running {
+            self.liquid_serial = self.liquid_serial.wrapping_add(1);
+        }
+        self.liquid_running = running;
+        if self.blur.tick(now) {
+            dirty = true;
+        }
+        dirty
+    }
+
+    pub(crate) fn next_deadline(&self, state: &DaemonState, content_shown: bool, now: Instant) -> Option<Instant> {
+        let mut deadline: Option<Instant> = None;
+        let mut merge = |candidate: Instant| {
+            deadline = Some(match deadline {
+                Some(existing) => existing.min(candidate),
+                None => candidate,
+            });
+        };
+        if !self.wallpaper_paused(state) {
+            if let Some(next_at) = self.media.as_ref().and_then(Media::next_frame_at) {
+                merge(next_at);
+            }
+        }
+        if let Some(blur_deadline) = self.blur.next_deadline(now) {
+            merge(blur_deadline);
+        }
+        let ready = liquid_active(state) && self.liquid.is_ready();
+        let playing = media_playing(state);
+        let running = liquid_timer_running(
+            content_shown,
+            playing,
+            ready,
+            self.liquid.crossfade_active,
+        );
+        if running {
+            let next = match self.liquid_last_tick {
+                Some(last) => last + Duration::from_millis(LIQUID_TICK_MS as u64),
+                None => now,
+            };
+            merge(next);
+        }
+        deadline
+    }
+
+    pub(crate) fn blur_animating(&self, now: Instant) -> bool {
+        self.blur.animating(now)
+    }
+
+    pub(crate) fn draw(
+        &self,
+        painter: &mut Painter<'_>,
+        state: &DaemonState,
+        content_shown: bool,
+        now: Instant,
+        width: f32,
+        height: f32,
+        px_w: u32,
+        px_h: u32,
+        blur_cache: &mut Option<BlurCache>,
+    ) {
+        let radius = self.blur.value(now);
+        let blur_on = state.lock_blur_enabled && content_shown && radius > BLUR_EPSILON;
+        let liquid_ready = liquid_active(state) && self.liquid.is_ready();
+        if blur_on {
+            if let Some(blurred) = self.blurred_layer(
+                state,
+                liquid_ready,
+                width,
+                height,
+                px_w,
+                px_h,
+                radius,
+                blur_cache,
+            ) {
+                painter.draw_background_image(&blurred);
+                return;
+            }
+        }
+        if liquid_ready {
+            if let Some(frame) = self.liquid.frame(state, [width, height]) {
+                painter.draw_liquid_background(&frame);
+                return;
+            }
+        }
+        if let Some(source) = self.media.as_ref().and_then(current_source) {
+            let (pos_x, pos_y) = effective_position(state);
+            painter.draw_cover_background(source, pos_x, pos_y);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn blurred_layer(
+        &self,
+        state: &DaemonState,
+        liquid_ready: bool,
+        width: f32,
+        height: f32,
+        px_w: u32,
+        px_h: u32,
+        radius: f32,
+        cache: &mut Option<BlurCache>,
+    ) -> Option<Rc<Pixmap>> {
+        let frame = if liquid_ready {
+            self.liquid.frame(state, [width, height])
+        } else {
+            None
+        };
+        let source_key = if let Some(frame) = frame.as_ref() {
+            BlurSourceKey::Liquid {
+                serial: self.liquid_serial,
+                active: Rc::as_ptr(&frame.active) as usize,
+                previous: Rc::as_ptr(&frame.previous) as usize,
+                viewport: [frame.viewport[0].to_bits(), frame.viewport[1].to_bits()],
+                ratios: [frame.ratios[0].to_bits(), frame.ratios[1].to_bits()],
+                cosines: [
+                    frame.cosines[0].to_bits(),
+                    frame.cosines[1].to_bits(),
+                    frame.cosines[2].to_bits(),
+                ],
+                sines: [
+                    frame.sines[0].to_bits(),
+                    frame.sines[1].to_bits(),
+                    frame.sines[2].to_bits(),
+                ],
+                crossfade: frame.crossfade.to_bits(),
+                background: frame.background,
+                light: frame.light,
+            }
+        } else if let Some(source) = self.media.as_ref().and_then(current_source) {
+            let (pos_x, pos_y) = effective_position(state);
+            BlurSourceKey::Wallpaper {
+                serial: self.media_serial,
+                source: Rc::as_ptr(source) as usize,
+                pos_x: pos_x.to_bits(),
+                pos_y: pos_y.to_bits(),
+            }
+        } else {
+            return None;
+        };
+        let (half_w, half_h) = blur_size(px_w, px_h);
+        let key = BlurKey {
+            source: source_key,
+            width: half_w,
+            height: half_h,
+            radius: radius.to_bits(),
+        };
+        if let Some(cached) = cache.as_ref() {
+            if cached.key == key {
+                return Some(Rc::clone(&cached.pixmap));
+            }
+        }
+        let mut scene = gpu::Scene::new();
+        if let Some(frame) = frame {
+            scene.commands.push(GpuCommand::Liquid {
+                active: frame.active,
+                previous: frame.previous,
+                viewport: frame.viewport,
+                ratios: frame.ratios,
+                cosines: frame.cosines,
+                sines: frame.sines,
+                crossfade: frame.crossfade,
+                background: frame.background,
+                light: frame.light,
+            });
+        } else {
+            let source = self.media.as_ref().and_then(current_source)?;
+            let (pos_x, pos_y) = effective_position(state);
+            push_pixmap_scene(
+                &mut scene,
+                half_w as f32,
+                half_h as f32,
+                source,
+                pos_x,
+                pos_y,
+                1.0,
+            );
+        }
+        let mut pixmap = Pixmap::new(half_w, half_h)?;
+        gpu::draw_scene(&scene, &mut pixmap);
+        let blurred = blur_pixmap(&pixmap, half_w.max(half_h), blur_sigma(radius));
+        let blurred = Rc::new(blurred);
+        *cache = Some(BlurCache {
+            key,
+            pixmap: Rc::clone(&blurred),
+        });
+        Some(blurred)
+    }
+}
+
+const MAX_COVER_DIMENSION: u32 = 512;
+
+fn fit_cover_size(width: u32, height: u32) -> (u32, u32) {
+    if width == 0 || height == 0 {
+        return (width, height);
+    }
+    let max = width.max(height);
+    if max <= MAX_COVER_DIMENSION {
+        return (width, height);
+    }
+    let scale = f64::from(MAX_COVER_DIMENSION) / f64::from(max);
+    (
+        ((f64::from(width) * scale).round() as u32).max(1),
+        ((f64::from(height) * scale).round() as u32).max(1),
+    )
+}
+
+fn load_cover_pixmap(path: &str) -> Result<Pixmap, String> {
+    let bytes = fs::read(path).map_err(|err| err.to_string())?;
+    let mut image = crate::artwork::decode_rgba(&bytes, true).map_err(|err| err.to_string())?;
+    let (width, height) = fit_cover_size(image.width(), image.height());
+    if (width, height) != image.dimensions() {
+        image = image::imageops::resize(
+            &image,
+            width,
+            height,
+            image::imageops::FilterType::Triangle,
+        );
+    }
+    rgba_into_pixmap(image).ok_or_else(|| "invalid cover image".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> DaemonState {
+        DaemonState::default()
+    }
+
+    #[test]
+    fn effective_path_prefers_lock_then_desktop() {
+        let mut s = state();
+        assert_eq!(effective_path(&s), "");
+        assert_eq!(scrim_alpha(&s), 0);
+        s.wallpaper_path = "/desktop.png".into();
+        assert_eq!(effective_path(&s), "/desktop.png");
+        assert_eq!(scrim_alpha(&s), SCRIM_ALPHA);
+        s.wallpaper_lock_path = "/lock.png".into();
+        assert_eq!(effective_path(&s), "/lock.png");
+        s.wallpaper_path.clear();
+        assert_eq!(effective_path(&s), "/lock.png");
+    }
+
+    #[test]
+    fn position_clamps_to_unit_range() {
+        let mut s = state();
+        s.wallpaper_lock_pos_x = -2.0;
+        s.wallpaper_lock_pos_y = 3.0;
+        assert_eq!(effective_position(&s), (0.0, 1.0));
+        s.wallpaper_lock_pos_x = 0.25;
+        s.wallpaper_lock_pos_y = 0.75;
+        assert_eq!(effective_position(&s), (0.25, 0.75));
+    }
+
+    #[test]
+    fn blur_size_rounds_half_and_keeps_minimum() {
+        assert_eq!(blur_size(1920, 1080), (960, 540));
+        assert_eq!(blur_size(1, 1), (1, 1));
+        assert_eq!(blur_size(1919, 1079), (960, 540));
+        assert_eq!(blur_size(3, 2), (2, 1));
+    }
+
+    #[test]
+    fn cover_size_preserves_aspect_and_caps_512() {
+        assert_eq!(fit_cover_size(200, 100), (200, 100));
+        assert_eq!(fit_cover_size(512, 512), (512, 512));
+        assert_eq!(fit_cover_size(1024, 512), (512, 256));
+        assert_eq!(fit_cover_size(512, 1024), (256, 512));
+        assert_eq!(fit_cover_size(1000, 333), (512, 170));
+        assert_eq!(fit_cover_size(0, 1000), (0, 1000));
+    }
+
+    #[test]
+    fn blur_radius_clamps_and_sigma_scales() {
+        assert_eq!(clamp_blur_radius(-5.0), 0.0);
+        assert_eq!(clamp_blur_radius(99.0), 32.0);
+        assert_eq!(clamp_blur_radius(f32::NAN), 0.0);
+        assert_eq!(blur_sigma(0.0), 0.0);
+        assert!(blur_sigma(16.0) > blur_sigma(4.0));
+        assert!(blur_sigma(64.0) <= blur_sigma(32.0) + f32::EPSILON);
+    }
+
+    #[test]
+    fn blur_animation_uses_out_cubic_and_deadline() {
+        let start = Instant::now();
+        let mut anim = BlurAnimation::default();
+        assert!(anim.set_target(16.0, start));
+        assert!(!anim.set_target(16.0, start));
+        assert!(anim.animating(start));
+        assert_eq!(anim.next_deadline(start), Some(start + BLUR_DURATION));
+        let half = start + Duration::from_millis(200);
+        assert!((anim.value(half) - 14.0).abs() < 0.001);
+        let end = start + BLUR_DURATION;
+        assert_eq!(anim.value(end), 16.0);
+        assert!(!anim.animating(end));
+        assert!(anim.tick(end));
+        assert!(!anim.tick(end));
+        assert_eq!(anim.next_deadline(end), None);
+        assert!(!anim.snap(16.0));
+        assert!(anim.snap(0.0));
+        assert_eq!(anim.value(end), 0.0);
+        assert!(!anim.snap(0.0));
+    }
+
+    #[test]
+    fn liquid_activation_requires_follow_cover_and_no_lock_path() {
+        let mut s = state();
+        s.vis_follow_music = true;
+        s.theme.cover_path = "/cover.png".into();
+        assert!(liquid_active(&s));
+        s.wallpaper_lock_path = "/lock.png".into();
+        assert!(!liquid_active(&s));
+        s.wallpaper_lock_path.clear();
+        s.vis_follow_music = false;
+        assert!(!liquid_active(&s));
+        s.vis_follow_music = true;
+        s.theme.cover_path.clear();
+        assert!(!liquid_active(&s));
+    }
+
+    #[test]
+    fn liquid_ease_matches_curve_endpoints_and_monotonic() {
+        assert_eq!(liquid_ease(0.0), 0.0);
+        assert!((liquid_ease(1.0) - 1.0).abs() < 1e-5);
+        assert!(liquid_ease(-1.0) == 0.0);
+        assert!(liquid_ease(2.0) >= 0.9999);
+        let mut last = 0.0;
+        for i in 0..=20 {
+            let value = liquid_ease(i as f32 / 20.0);
+            assert!(value >= last - 1e-5);
+            last = value;
+        }
+        assert!(liquid_ease(0.5) > 0.5);
+    }
+
+    #[test]
+    fn liquid_trig_periods_match_qml() {
+        let (cos, sin) = liquid_trig(0.0);
+        assert!((cos[0] - 1.0).abs() < 1e-5);
+        assert!(sin[0].abs() < 1e-5);
+        let (cos, _) = liquid_trig(130_000.0);
+        assert!((cos[0] - 1.0).abs() < 1e-5);
+        let (cos, sin) = liquid_trig(90_000.0);
+        assert!((cos[1] - 1.0).abs() < 1e-5);
+        assert!(sin[1].abs() < 1e-5);
+        let (cos, _) = liquid_trig(70_000.0);
+        assert!((cos[2] - 1.0).abs() < 1e-5);
+        assert_eq!(
+            liquid_rotation_advance(LIQUID_ROTATION_PERIOD_MS - 10.0, 20.0),
+            10.0
+        );
+        assert_eq!(liquid_rotation_advance(5.0, 500.0), 105.0);
+        assert_eq!(liquid_rotation_advance(5.0, -10.0), 5.0);
+    }
+
+    #[test]
+    fn liquid_timer_pause_and_playing_rules() {
+        assert!(!liquid_timer_running(true, true, true, true));
+        assert!(!liquid_timer_running(false, false, true, false));
+        assert!(!liquid_timer_running(false, true, false, false));
+        assert!(liquid_timer_running(false, true, true, false));
+        assert!(liquid_timer_running(false, false, true, true));
+        assert!(liquid_timer_running(false, true, false, true));
+    }
+
+    #[test]
+    fn liquid_set_path_crossfade_and_tick_completion() {
+        let mut liquid = LiquidState::default();
+        assert!(liquid.set_path("/a.png", 1.5));
+        assert!(!liquid.is_ready());
+        assert_eq!(liquid.crossfade, 1.0);
+        assert!(liquid.handle_active_ready("/a.png", Rc::new(Pixmap::new(2, 2).unwrap())));
+        assert!(liquid.is_ready());
+        assert!(!liquid.handle_active_ready("/a.png", Rc::new(Pixmap::new(2, 2).unwrap())));
+        assert!(liquid.set_path("/b.png", 0.5));
+        assert_eq!(liquid.previous_path, "/a.png");
+        assert_eq!(liquid.previous_ratio, 1.5);
+        assert_eq!(liquid.active_path, "/b.png");
+        assert_eq!(liquid.crossfade, 0.0);
+        assert!(liquid.is_ready());
+        liquid.handle_active_ready("/b.png", Rc::new(Pixmap::new(2, 2).unwrap()));
+        assert!(liquid.crossfade_active);
+        assert_eq!(liquid.crossfade, 0.0);
+        for _ in 0..5 {
+            liquid.tick(100.0);
+        }
+        assert!(liquid.crossfade > 0.5 && liquid.crossfade < 1.0);
+        assert!(liquid.crossfade_active);
+        for _ in 0..5 {
+            liquid.tick(100.0);
+        }
+        assert_eq!(liquid.crossfade, 1.0);
+        assert!(!liquid.crossfade_active);
+        assert_eq!(liquid.previous_path, "");
+        assert_eq!(liquid.rotation_ms, 1000.0);
+    }
+
+    #[test]
+    fn liquid_error_falls_back_to_previous_then_clears() {
+        let mut liquid = LiquidState::default();
+        liquid.set_path("/a.png", 1.0);
+        liquid.handle_active_ready("/a.png", Rc::new(Pixmap::new(2, 2).unwrap()));
+        liquid.set_path("/b.png", 1.0);
+        assert!(liquid.handle_active_error("/b.png"));
+        assert_eq!(liquid.active_path, "/a.png");
+        assert!(liquid.active_ready);
+        assert!(liquid.is_ready());
+        assert_eq!(liquid.previous_path, "");
+        assert!(liquid.set_path("/c.png", 1.0));
+        assert_eq!(liquid.previous_path, "/a.png");
+        assert!(liquid.handle_active_error("/c.png"));
+        assert_eq!(liquid.active_path, "/a.png");
+        let mut fresh = LiquidState::default();
+        assert!(fresh.set_path("/x.png", 1.0));
+        assert!(fresh.handle_active_error("/x.png"));
+        assert_eq!(fresh.active_path, "");
+        assert!(!fresh.is_ready());
+    }
+
+    #[test]
+    fn light_theme_uses_linearized_luminance() {
+        assert!(!is_light_color(Color::rgba(0, 0, 0, 255)));
+        assert!(is_light_color(Color::rgba(255, 255, 255, 255)));
+        assert!(is_light_color(Color::rgba(200, 200, 200, 255)));
+        assert!(!is_light_color(Color::rgba(128, 128, 128, 255)));
+        assert!(!is_light_color(Color::rgba(20, 19, 19, 255)));
+    }
+}

@@ -17,6 +17,7 @@ pub(crate) const TARGETS: &[(&str, &[&str])] = &[
         &["setLock", "setScreenOff", "setLockedScreenOff", "setSuspend"],
     ),
     ("audio", &["up", "down", "mute"]),
+    ("brightness", &["set", "up", "down"]),
     ("perf", &["set", "cycle", "get"]),
     ("icontheme", &["set", "cycle", "rescan", "state"]),
     ("power", &["toggle", "close"]),
@@ -202,6 +203,8 @@ enum Mapped {
     },
     SettingsOpen,
     AudioStep(i32),
+    BrightnessSet(f64),
+    BrightnessStep(i32),
     PerfGet,
     IconThemeSet(String),
     IconThemeCycle,
@@ -394,6 +397,20 @@ fn resolve(request: &IpcRequest) -> Result<Mapped, String> {
         ("audio", "mute") => {
             expect_args(request, 0)?;
             Mapped::Op(json!({"op": "audio.toggleMute"}))
+        }
+        ("brightness", "set") => {
+            expect_args(request, 1)?;
+            let value = parse_number(arg(request, 0)?)?;
+            let value = (value / 100.0).clamp(0.0, 1.0);
+            Mapped::BrightnessSet(value)
+        }
+        ("brightness", "up") => {
+            expect_args(request, 0)?;
+            Mapped::BrightnessStep(5)
+        }
+        ("brightness", "down") => {
+            expect_args(request, 0)?;
+            Mapped::BrightnessStep(-5)
         }
         ("perf", "set") => {
             expect_args(request, 1)?;
@@ -604,6 +621,28 @@ fn execute(ctx: &Ctx, routes: &Routes, mapped: Mapped) -> Result<Value, String> 
             );
             Ok(Value::Null)
         }
+        Mapped::BrightnessSet(value) => {
+            crate::handle_command(
+                ctx,
+                routes,
+                json!({"op": "brightness.set", "value": value}),
+            );
+            Ok(Value::Null)
+        }
+        Mapped::BrightnessStep(delta) => {
+            let (available, _device, current, max) = crate::read_backlight();
+            if !available || max <= 0 || current < 0 {
+                return Ok(Value::Null);
+            }
+            let base = (current as f64 / max as f64).clamp(0.0, 1.0);
+            let next = (base + delta as f64 / 100.0).clamp(0.0, 1.0);
+            crate::handle_command(
+                ctx,
+                routes,
+                json!({"op": "brightness.set", "value": next}),
+            );
+            Ok(Value::Null)
+        }
         Mapped::PerfGet => Ok(Value::String(crate::perf::current_mode())),
         Mapped::IconThemeSet(name) => {
             apply_icon_theme(ctx, routes, &name);
@@ -799,6 +838,18 @@ mod tests {
         assert_eq!(
             resolve(&request("audio", "mute", &[])).unwrap(),
             Mapped::Op(json!({"op": "audio.toggleMute"}))
+        );
+        assert_eq!(
+            resolve(&request("brightness", "set", &["50"])).unwrap(),
+            Mapped::BrightnessSet(0.5)
+        );
+        assert_eq!(
+            resolve(&request("brightness", "up", &[])).unwrap(),
+            Mapped::BrightnessStep(5)
+        );
+        assert_eq!(
+            resolve(&request("brightness", "down", &[])).unwrap(),
+            Mapped::BrightnessStep(-5)
         );
         assert_eq!(
             resolve(&request("perf", "set", &["power-saver"])).unwrap(),

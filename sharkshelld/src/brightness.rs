@@ -1,3 +1,4 @@
+use std::fs;
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread;
@@ -28,13 +29,44 @@ fn worker(rx: mpsc::Receiver<f64>) {
 }
 
 fn apply(value: f64) {
-    let percent = (value * 100.0).round() as i64;
-    let device = crate::read_backlight().1;
-    let script = format!(
-        "if command -v brightnessctl >/dev/null 2>&1; then brightnessctl --quiet set {percent}%; elif [ -n \"{device}\" ]; then m=$(cat /sys/class/backlight/{device}/max_brightness 2>/dev/null); v=$((m * {percent} / 100)); [ \"$v\" -lt 1 ] && v=1; busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager SetBrightness ssu backlight \"{device}\" \"$v\"; fi"
-    );
-    let _ = Command::new("bash")
-        .args(["-c", &script])
+    let value = value.clamp(0.0, 1.0);
+    let (available, device, _current, max) = crate::read_backlight();
+    if !available || device.is_empty() || max <= 0 {
+        return;
+    }
+    let target = ((max as f64 * value).round() as i64).clamp(0, max);
+    let path = format!("/sys/class/backlight/{device}/brightness");
+    if fs::write(&path, format!("{target}\n")).is_ok() {
+        return;
+    }
+    let bctl = Command::new("brightnessctl")
+        .args([
+            "--quiet",
+            "--device",
+            &device,
+            "set",
+            &target.to_string(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if bctl {
+        return;
+    }
+    let _ = Command::new("busctl")
+        .args([
+            "call",
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+            "SetBrightness",
+            "ssu",
+            "backlight",
+            &device,
+            &target.to_string(),
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();

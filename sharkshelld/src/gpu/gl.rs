@@ -124,7 +124,7 @@ impl Renderer {
         unsafe {
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-            let sizes = [2i32, 2, 4, 4, 4, 4, 4, 4, 4];
+            let sizes = [2i32, 2, 4, 4, 4, 4, 4, 4, 4, 4, 4];
             let mut offset = 0i32;
             for (index, size) in sizes.into_iter().enumerate() {
                 gl.enable_vertex_attrib_array(index as u32);
