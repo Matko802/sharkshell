@@ -504,11 +504,15 @@ fn draw_top_section(
         return;
     }
     let s = scale.max(0.01);
+    let clip_x0 = (top.x * s).round();
+    let clip_y0 = (top.y * s).round();
+    let clip_x1 = ((top.x + top.w) * s).round();
+    let clip_y1 = ((top.y + top.h) * s).round();
     painter.set_clip_rounded(
-        (top.x * s).round(),
-        (top.y * s).round(),
-        (top.w * s).round().max(1.0),
-        (top.h * s).round().max(1.0),
+        clip_x0,
+        clip_y0,
+        (clip_x1 - clip_x0).max(1.0),
+        (clip_y1 - clip_y0).max(1.0),
         0.0,
         0.0,
         0.0,
@@ -586,11 +590,15 @@ fn draw_bottom_section(
         return;
     }
     let s = scale.max(0.01);
+    let clip_x0 = (bottom.x * s).round();
+    let clip_y0 = (bottom.y * s).round();
+    let clip_x1 = ((bottom.x + bottom.w) * s).round();
+    let clip_y1 = ((bottom.y + bottom.h) * s).round();
     painter.set_clip_rounded(
-        (bottom.x * s).round(),
-        (bottom.y * s).round(),
-        (bottom.w * s).round().max(1.0),
-        (bottom.h * s).round().max(1.0),
+        clip_x0,
+        clip_y0,
+        (clip_x1 - clip_x0).max(1.0),
+        (clip_y1 - clip_y0).max(1.0),
         0.0,
         0.0,
         0.0,
