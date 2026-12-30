@@ -1218,7 +1218,7 @@ pub fn collect_perf() -> PerfData {
         mode,
         has_performance,
         degraded,
-        charge_limit: crate::charge::read_limit(),
+        charge_limit: crate::charge::current_limit(),
     }
 }
 
@@ -2551,6 +2551,7 @@ impl SettingsHub {
                 if Some(value) != self.data.perf.charge_limit {
                     let actual = crate::charge::write_limit(value)
                         .or_else(crate::charge::read_limit);
+                    crate::charge::save_limit(actual.unwrap_or(value));
                     if actual != self.data.perf.charge_limit {
                         self.data.perf.charge_limit = actual;
                         changed = true;
@@ -2614,6 +2615,7 @@ impl SettingsHub {
             SliderId::ChargeLimit => {
                 let actual = crate::charge::write_limit(crate::charge::MAX_LIMIT)
                     .or_else(crate::charge::read_limit);
+                crate::charge::save_limit(actual.unwrap_or(crate::charge::MAX_LIMIT));
                 self.data.perf.charge_limit = actual;
             }
         }

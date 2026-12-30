@@ -64,7 +64,7 @@ pub(super) fn build_layout(
     avatar_present: bool,
     username: &str,
     language: &str,
-    battery_present: bool,
+    battery: &BatteryState,
     now: Instant,
 ) -> LockLayout {
     let avatar_h = if avatar_present {
@@ -94,7 +94,11 @@ pub(super) fn build_layout(
         height_progress: ui.height_progress(now),
     };
     let language_w = text_width(fonts, scale, language, 12.0);
-    LockLayout::compute(width, height, &metrics).with_top_controls(language_w, battery_present)
+    let battery_text = input::quick_battery_text(battery);
+    let battery_text_w = battery_text
+        .as_deref()
+        .map(|text| text_width(fonts, scale, text, input::TOP_BATTERY_PX));
+    LockLayout::compute(width, height, &metrics).with_top_controls(language_w, battery_text_w)
 }
 
 pub(super) struct LockScene<'a> {
@@ -277,7 +281,6 @@ pub(super) fn draw_lock_scene(
     let mut painter = Painter::new_on_existing(pixmap, scale, fonts, icons);
     let avatar_present = !state.avatar_path.is_empty();
     let language = state.language_label();
-    let battery_present = battery.present;
     let layout = build_layout(
         fonts,
         scale,
@@ -287,7 +290,7 @@ pub(super) fn draw_lock_scene(
         avatar_present,
         username,
         &language,
-        battery_present,
+        battery,
         now,
     );
     let opacity = ui.opacity_progress(now);
@@ -433,7 +436,11 @@ fn draw_top_controls(
             cat(theme.fg),
         );
     }
-    let row_w = input::top_quick_row_width(battery.present);
+    let battery_text = input::quick_battery_text(battery);
+    let battery_text_w = battery_text
+        .as_deref()
+        .map(|text| painter.text_width(text, input::TOP_BATTERY_PX));
+    let row_w = input::top_quick_row_width(battery_text_w);
     let row_x = quick.x + (quick.w - row_w) / 2.0;
     let cy = quick.y + quick.h / 2.0;
     let audio_color = if qs_hover { theme.bg } else { theme.fg };
@@ -468,6 +475,15 @@ fn draw_top_controls(
             input::TOP_ICON_SIZE,
             cat(audio_color),
         );
+        if let Some(text) = battery_text.as_deref() {
+            painter.draw_text_left(
+                text,
+                bat_x + input::TOP_ICON_SIZE + input::TOP_BATTERY_GAP,
+                cy,
+                input::TOP_BATTERY_PX,
+                cat(audio_color),
+            );
+        }
     }
 }
 

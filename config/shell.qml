@@ -297,6 +297,7 @@ ShellRoot {
     anchors.right: true
     exclusionMode: ExclusionMode.Ignore
     color: "transparent"
+    visible: !Daemon.overviewOpen
     WlrLayershell.namespace: "quickshell-wallpaper"
     WlrLayershell.layer: WlrLayer.Bottom
 

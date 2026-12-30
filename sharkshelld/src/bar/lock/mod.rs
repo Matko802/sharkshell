@@ -2013,7 +2013,6 @@ impl App {
         let scale = surface.scale.render_scale();
         let avatar_present = !self.state.avatar_path.is_empty();
         let language = self.state.language_label();
-        let battery_present = self.battery.present;
         Some(render::build_layout(
             &self.fonts,
             scale,
@@ -2023,7 +2022,7 @@ impl App {
             avatar_present,
             &self.lock.username,
             &language,
-            battery_present,
+            &self.battery,
             now,
         ))
     }

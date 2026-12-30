@@ -208,7 +208,7 @@ impl BarUi {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Workspace {
     pub idx: i64,
     pub id: i64,
@@ -217,7 +217,7 @@ pub struct Workspace {
     pub active_window_id: Option<i64>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Window {
     pub id: i64,
     pub title: String,
@@ -637,12 +637,10 @@ impl DaemonState {
                 }
                 true
             }
-            "niri" => {
-                if let Some(event) = msg.get("event") {
-                    self.apply_niri_event(event);
-                }
-                true
-            }
+            "niri" => msg
+                .get("event")
+                .map(|event| self.apply_niri_event(event))
+                .unwrap_or(false),
             "theme" => {
                 self.apply_theme(msg);
                 true
@@ -1422,11 +1420,15 @@ impl DaemonState {
         self.theme.bg = base.with_alpha(alpha);
     }
 
-    fn apply_niri_event(&mut self, event: &Value) {
+    fn apply_niri_event(&mut self, event: &Value) -> bool {
+        let was_available = self.niri_available;
         self.niri_available = true;
-        if let Some(changed) = event.get("WorkspacesChanged") {
-            self.workspaces = parse_workspaces(changed.get("workspaces"));
-            return;
+        let mut changed = !was_available;
+        if let Some(workspaces) = event.get("WorkspacesChanged") {
+            let next = parse_workspaces(workspaces.get("workspaces"));
+            changed |= next != self.workspaces;
+            self.workspaces = next;
+            return changed;
         }
         if let Some(activated) = event.get("WorkspaceActivated") {
             let id = activated.get("id").and_then(Value::as_i64).unwrap_or(-1);
@@ -1436,21 +1438,30 @@ impl DaemonState {
                 .unwrap_or(false);
             if focused {
                 for ws in &mut self.workspaces {
-                    ws.is_focused = ws.id == id;
+                    let next = ws.id == id;
+                    if ws.is_focused != next {
+                        ws.is_focused = next;
+                        changed = true;
+                    }
                 }
             }
-            return;
+            return changed;
         }
-        if let Some(changed) = event.get("WorkspaceActiveWindowChanged") {
-            let ws_id = changed
+        if let Some(active_changed) = event.get("WorkspaceActiveWindowChanged") {
+            let ws_id = active_changed
                 .get("workspace_id")
                 .and_then(Value::as_i64)
                 .unwrap_or(-1);
-            let active = changed.get("active_window_id").and_then(Value::as_i64);
+            let active = active_changed
+                .get("active_window_id")
+                .and_then(Value::as_i64);
             if let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == ws_id) {
-                ws.active_window_id = active;
+                if ws.active_window_id != active {
+                    ws.active_window_id = active;
+                    changed = true;
+                }
             }
-            return;
+            return changed;
         }
         if let Some(urgency) = event.get("WorkspaceUrgencyChanged") {
             let id = urgency.get("id").and_then(Value::as_i64).unwrap_or(-1);
@@ -1459,51 +1470,66 @@ impl DaemonState {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             if let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == id) {
-                ws.is_urgent = urgent;
+                if ws.is_urgent != urgent {
+                    ws.is_urgent = urgent;
+                    changed = true;
+                }
             }
-            return;
+            return changed;
         }
-        if let Some(changed) = event.get("WindowsChanged") {
-            self.windows = parse_windows(changed.get("windows"));
-            return;
+        if let Some(windows) = event.get("WindowsChanged") {
+            let next = parse_windows(windows.get("windows"));
+            changed |= next != self.windows;
+            self.windows = next;
+            return changed;
         }
-        if let Some(changed) = event.get("WindowOpenedOrChanged") {
-            if let Some(window) = changed.get("window") {
+        if let Some(window_changed) = event.get("WindowOpenedOrChanged") {
+            if let Some(window) = window_changed.get("window") {
                 if let Some(parsed) = parse_window(window) {
                     if let Some(existing) = self.windows.iter_mut().find(|w| w.id == parsed.id) {
-                        *existing = parsed.clone();
+                        if *existing != parsed {
+                            *existing = parsed.clone();
+                            changed = true;
+                        }
                     } else {
                         self.windows.push(parsed.clone());
+                        changed = true;
                     }
                     if parsed.is_focused {
                         for w in &mut self.windows {
-                            if w.id != parsed.id {
+                            if w.id != parsed.id && w.is_focused {
                                 w.is_focused = false;
+                                changed = true;
                             }
                         }
                     }
                 }
             }
-            return;
+            return changed;
         }
-        if let Some(changed) = event.get("WindowClosed") {
-            let id = changed.get("id").and_then(Value::as_i64).unwrap_or(-1);
+        if let Some(closed) = event.get("WindowClosed") {
+            let id = closed.get("id").and_then(Value::as_i64).unwrap_or(-1);
+            let before = self.windows.len();
             self.windows.retain(|w| w.id != id);
-            return;
+            return changed || self.windows.len() != before;
         }
-        if let Some(changed) = event.get("WindowFocusChanged") {
-            let id = changed.get("id").and_then(Value::as_i64);
+        if let Some(focused) = event.get("WindowFocusChanged") {
+            let id = focused.get("id").and_then(Value::as_i64);
             for w in &mut self.windows {
-                w.is_focused = Some(w.id) == id;
+                let next = Some(w.id) == id;
+                if w.is_focused != next {
+                    w.is_focused = next;
+                    changed = true;
+                }
             }
-            return;
+            return changed;
         }
         if event.get("WindowUrgencyChanged").is_some() {
-            return;
+            return changed;
         }
-        if let Some(changed) = event.get("KeyboardLayoutsChanged") {
-            if let Some(layouts) = changed.get("keyboard_layouts") {
-                self.layout_names = layouts
+        if let Some(layouts_changed) = event.get("KeyboardLayoutsChanged") {
+            if let Some(layouts) = layouts_changed.get("keyboard_layouts") {
+                let names: Vec<String> = layouts
                     .get("names")
                     .and_then(Value::as_array)
                     .map(|list| {
@@ -1513,26 +1539,40 @@ impl DaemonState {
                             .collect()
                     })
                     .unwrap_or_default();
-                self.layout_current = layouts
+                let current = layouts
                     .get("current_idx")
                     .and_then(Value::as_u64)
                     .unwrap_or(0) as usize;
+                if names != self.layout_names || current != self.layout_current {
+                    self.layout_names = names;
+                    self.layout_current = current;
+                    changed = true;
+                }
             }
-            return;
+            return changed;
         }
-        if let Some(changed) = event.get("KeyboardLayoutSwitched") {
-            self.layout_current = changed
+        if let Some(switched) = event.get("KeyboardLayoutSwitched") {
+            let next = switched
                 .get("idx")
                 .and_then(Value::as_u64)
                 .unwrap_or(self.layout_current as u64) as usize;
-            return;
+            if next != self.layout_current {
+                self.layout_current = next;
+                changed = true;
+            }
+            return changed;
         }
-        if let Some(changed) = event.get("OverviewOpenedOrClosed") {
-            self.overview_open = changed
+        if let Some(overview) = event.get("OverviewOpenedOrClosed") {
+            let next = overview
                 .get("is_open")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            if next != self.overview_open {
+                self.overview_open = next;
+                changed = true;
+            }
         }
+        changed
     }
 }
 

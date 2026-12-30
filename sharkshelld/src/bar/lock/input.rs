@@ -5,6 +5,8 @@ use crate::bar::model::{AudioState, BatteryState, DaemonState};
 pub const TOP_CONTROLS_HEIGHT: f32 = 30.0;
 pub const TOP_ROW_SPACING: f32 = 8.0;
 pub const TOP_ICON_SIZE: f32 = 18.0;
+pub const TOP_BATTERY_PX: f32 = 12.0;
+pub const TOP_BATTERY_GAP: f32 = 4.0;
 pub const QUICK_PADDING_X: f32 = 14.0;
 pub const QUICK_TOP_MARGIN: f32 = 4.0;
 pub const LANGUAGE_HEIGHT: f32 = 18.0;
@@ -138,8 +140,8 @@ impl LockLayout {
         }
     }
 
-    pub fn with_top_controls(mut self, language_w: f32, battery_present: bool) -> Self {
-        let quick_row_w = top_quick_row_width(battery_present);
+    pub fn with_top_controls(mut self, language_w: f32, battery_text_w: Option<f32>) -> Self {
+        let quick_row_w = top_quick_row_width(battery_text_w);
         let quick_w = quick_row_w + QUICK_PADDING_X;
         let total_w = language_w + TOP_ROW_SPACING + quick_w;
         let start = self.top_controls.right() - total_w;
@@ -188,12 +190,13 @@ impl LockLayout {
     }
 }
 
-pub fn top_quick_row_width(battery_present: bool) -> f32 {
+pub fn top_quick_row_width(battery_text_w: Option<f32>) -> f32 {
     let base = TOP_ICON_SIZE + TOP_ROW_SPACING + TOP_ICON_SIZE;
-    if battery_present {
-        base + TOP_ROW_SPACING + TOP_ICON_SIZE
-    } else {
-        base
+    match battery_text_w {
+        Some(width) => {
+            base + TOP_ROW_SPACING + TOP_ICON_SIZE + TOP_BATTERY_GAP + width.max(0.0)
+        }
+        None => base,
     }
 }
 
@@ -211,6 +214,12 @@ pub fn quick_network_icon(state: &DaemonState) -> &'static str {
 
 pub fn quick_battery_icon(battery: &BatteryState) -> Option<String> {
     battery.icon()
+}
+
+pub fn quick_battery_text(battery: &BatteryState) -> Option<String> {
+    battery
+        .present
+        .then(|| format!("{}%", battery.percent.clamp(0, 100)))
 }
 
 pub fn quick_wheel_volume(vol: i32, up: bool) -> i32 {
@@ -478,8 +487,8 @@ mod tests {
     #[test]
     fn top_controls_geometry_and_hits_include_battery() {
         let layout = LockLayout::compute(1920.0, 1080.0, &shown_metrics())
-            .with_top_controls(20.0, true);
-        let quick_w = 18.0 + 8.0 + 18.0 + 8.0 + 18.0 + 14.0;
+            .with_top_controls(20.0, Some(24.0));
+        let quick_w = 18.0 + 8.0 + 18.0 + 8.0 + 18.0 + 4.0 + 24.0 + 14.0;
         assert_eq!(layout.quick.w, quick_w);
         assert_eq!(layout.quick.right(), 1920.0);
         assert_eq!(layout.quick.h, 22.0);
@@ -495,7 +504,7 @@ mod tests {
             Some(LockHit::Quick)
         );
         let no_battery = LockLayout::compute(1920.0, 1080.0, &shown_metrics())
-            .with_top_controls(20.0, false);
+            .with_top_controls(20.0, None);
         assert_eq!(no_battery.quick.w, 18.0 + 8.0 + 18.0 + 14.0);
     }
 
@@ -520,6 +529,8 @@ mod tests {
             status: "Charging".to_string(),
         };
         assert_eq!(quick_battery_icon(&charging), Some("bat-40-chg".to_string()));
+        assert_eq!(quick_battery_text(&charging), Some("45%".to_string()));
+        assert_eq!(quick_battery_text(&battery), None);
         assert_eq!(quick_wheel_volume(-1, true), 55);
         assert_eq!(quick_wheel_volume(-1, false), 45);
         assert_eq!(quick_wheel_volume(98, true), 100);

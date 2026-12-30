@@ -750,6 +750,7 @@ fn serve_daemon(
         let ctx = ctx.clone();
         thread::spawn(move || perf::run(ctx));
     }
+    thread::spawn(charge::monitor);
     {
         let ctx = ctx.clone();
         thread::spawn(move || visualizer::run(ctx));

@@ -1,10 +1,15 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::settings;
 
 pub const MIN_LIMIT: i64 = 40;
 pub const MAX_LIMIT: i64 = 100;
 const DEFAULT_ROOT: &str = "/sys/class/power_supply";
+const CALIBRATION_BACKUP: &str = "/var/lib/sharkshell/battery-calibration-thresholds";
 
 struct Device {
     end: PathBuf,
@@ -56,6 +61,24 @@ pub fn read_limit() -> Option<i64> {
     read_limit_in(Path::new(DEFAULT_ROOT))
 }
 
+pub fn saved_limit() -> Option<i64> {
+    let doc = settings::load();
+    settings::get_i64(&doc, "power", "chargeLimit")
+        .filter(|value| (MIN_LIMIT..=MAX_LIMIT).contains(value))
+}
+
+pub fn save_limit(percent: i64) {
+    let target = percent.clamp(MIN_LIMIT, MAX_LIMIT);
+    let _ = settings::set_i64("power", "chargeLimit", target);
+}
+
+pub fn current_limit() -> Option<i64> {
+    read_limit().or_else(|| {
+        find_device_in(Path::new(DEFAULT_ROOT))?;
+        saved_limit()
+    })
+}
+
 pub fn write_limit_in(root: &Path, percent: i64) -> Option<i64> {
     let target = percent.clamp(MIN_LIMIT, MAX_LIMIT);
     let device = find_device_in(root)?;
@@ -70,11 +93,57 @@ pub fn write_limit_in(root: &Path, percent: i64) -> Option<i64> {
     if !write_value(&device.end, target) {
         return read_limit_in(root);
     }
-    read_limit_in(root)
+    Some(target)
 }
 
 pub fn write_limit(percent: i64) -> Option<i64> {
     write_limit_in(Path::new(DEFAULT_ROOT), percent)
+}
+
+pub fn monitor() {
+    let mut first = true;
+    let mut last_attempt: Option<Instant> = None;
+    let mut last_tick: Option<(SystemTime, Instant)> = None;
+    loop {
+        let now_wall = SystemTime::now();
+        let now_mono = Instant::now();
+        let resumed = last_tick
+            .map(|(wall, mono)| {
+                let wall_gap = now_wall
+                    .duration_since(wall)
+                    .map(|duration| duration.as_secs())
+                    .unwrap_or(0);
+                let mono_gap = now_mono.duration_since(mono).as_secs();
+                wall_gap > mono_gap + 2
+            })
+            .unwrap_or(false);
+        last_tick = Some((now_wall, now_mono));
+
+        if !Path::new(CALIBRATION_BACKUP).exists() {
+            match saved_limit() {
+                Some(target) => {
+                    let current = read_limit_in(Path::new(DEFAULT_ROOT));
+                    let drifted = match current {
+                        Some(value) => value != target,
+                        None => last_attempt
+                            .map(|at| at.elapsed().as_secs() >= 30)
+                            .unwrap_or(true),
+                    };
+                    if first || resumed || drifted {
+                        let _ = write_limit(target);
+                        last_attempt = Some(Instant::now());
+                    }
+                }
+                None => {
+                    if let Some(current) = read_limit_in(Path::new(DEFAULT_ROOT)) {
+                        save_limit(current);
+                    }
+                }
+            }
+        }
+        first = false;
+        thread::sleep(Duration::from_secs(1));
+    }
 }
 
 #[cfg(test)]

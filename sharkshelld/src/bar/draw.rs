@@ -1509,7 +1509,7 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
     let bat_present = bat_name.is_some();
     let bat_text = format!("{}%", data.battery.percent.clamp(0, 100));
     let bat_text_w = if bat_present {
-        painter.text_width(&bat_text, 10.0)
+        painter.text_width(&bat_text, 12.0)
     } else {
         0.0
     };
@@ -1648,7 +1648,7 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
                     &bat_text,
                     bat_x + 18.0 + 4.0,
                     tile_cy,
-                    10.0,
+                    12.0,
                     battery_color,
                 );
             }
