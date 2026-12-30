@@ -50,21 +50,24 @@ let
     paths = [ pkgs.quickshell sharkColorsBin sharkshelld ];
     buildInputs = [ pkgs.makeWrapper ];
     postBuild = ''
-      mkdir -p "$out/libexec"
+      mkdir -p "$out/libexec" "$out/share"
+      ln -sfn ${qsConfig}/quickshell "$out/share/quickshell"
+      ln -sfn ${matugenConfig}/matugen "$out/share/matugen"
       ln -sfn ${pkgs.quickshell}/bin/.quickshell-wrapped "$out/libexec/sharkshell-qs"
       rm -f "$out/bin/quickshell" "$out/bin/qs" "$out/bin/.quickshell-wrapped"
       makeWrapper "$out/libexec/sharkshell-qs" "$out/libexec/sharkshell-ui" \
         --argv0 sharkshell \
         --set SHARKSHELL_DAEMON 1 \
+        --set QS_CONFIG_PATH "$out/share/quickshell" \
         --set SHARKSHELL_TEXT_FONT "${departureFontFile}" \
-        --set SHARKSHELL_MATERIAL_ICON_FONT "${qsConfig}/quickshell/fonts/material-icons.ttf" \
+        --set SHARKSHELL_MATERIAL_ICON_FONT "$out/share/quickshell/fonts/material-icons.ttf" \
         --set LIBVA_MESSAGING_LEVEL 1 \
         --set MALLOC_ARENA_MAX 2 \
         --set MALLOC_CONF "narenas:2,tcache_max:4096,dirty_decay_ms:0,muzzy_decay_ms:0" \
         --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [ pkgs.vulkan-loader pkgs.libglvnd ]}:/run/opengl-driver/lib" \
         --set QSG_NO_DEPTH_BUFFER 1 \
         --set QSG_NO_STENCIL_BUFFER 1 \
-        --prefix PATH : "${lib.makeBinPath [ pkgs.imagemagick pkgs.ffmpeg-headless pkgs.networkmanager pkgs.cliphist pkgs.wl-clipboard pkgs.wtype pkgs.libnotify pkgs.coreutils pkgs.gnugrep pkgs.grim pkgs.xdg-utils pkgs.xclip pkgs.iproute2 pkgs.openrgb-with-all-plugins sharkshelld ]}:$out/bin" \
+        --prefix PATH : "$out/bin" \
         --prefix XDG_DATA_DIRS : "$out/share" \
         --prefix XDG_DATA_DIRS : "/run/opengl-driver/share" \
         --prefix QT_PLUGIN_PATH : "${pkgs.qt6.qtbase}/${pkgs.qt6.qtbase.qtPluginPrefix}" \
@@ -91,14 +94,15 @@ let
       rm -f "$out/bin/sharkshell"
       makeWrapper ${sharkshelld}/bin/sharkshelld "$out/bin/sharkshell" \
         --argv0 sharkshell \
+        --set QS_CONFIG_PATH "$out/share/quickshell" \
         --set SHARKSHELL_ADW_GTK3_THEME "${pkgs.adw-gtk3}/share/themes/adw-gtk3" \
         --set SHARKSHELL_ADW_GTK3_DARK_THEME "${pkgs.adw-gtk3}/share/themes/adw-gtk3-dark" \
         --set SHARKSHELL_ADWAITA_ICON_THEME "${pkgs.adwaita-icon-theme}/share/icons/Adwaita" \
-        --set SHARKSHELL_MATERIAL_ICON_FONT "${qsConfig}/quickshell/fonts/material-icons.ttf" \
+        --set SHARKSHELL_MATERIAL_ICON_FONT "$out/share/quickshell/fonts/material-icons.ttf" \
         --set MALLOC_ARENA_MAX 1 \
         --set MALLOC_TRIM_THRESHOLD_ 131072 \
         --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [ pkgs.vulkan-loader pkgs.libglvnd ]}:/run/opengl-driver/lib" \
-        --prefix PATH : "$out/libexec:$out/bin:${lib.makeBinPath [ pkgs.networkmanager pkgs.imagemagick pkgs.ffmpeg-headless pkgs.cliphist pkgs.wl-clipboard pkgs.xclip pkgs.iproute2 pkgs.openrgb-with-all-plugins pkgs.gtk3 pkgs.fontconfig ]}"
+        --prefix PATH : "$out/libexec:$out/bin"
       rm -f "$out/bin/sharkshellctl"
       cp ${sharkshelld}/bin/sharkshellctl "$out/bin/sharkshellctl"
       for n in ${pkgs.lib.concatStringsSep " " ipcNames}; do

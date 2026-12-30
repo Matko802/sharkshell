@@ -1,11 +1,8 @@
-{ qtengine }:
+{ qtengine, self }:
 { config, pkgs, lib, ... }:
 let
-  pkg = pkgs.callPackage ./packaging.nix { };
-  cfg = config.services.sharkshell;
+  cfg = config.programs.sharkshell;
   user = cfg.user;
-  home = config.users.users.${user}.home or "/home/${user}";
-  name = config.users.users.${user}.name or user;
   group = config.users.users.${user}.group or "users";
   themePackages = (with pkgs; [
     adw-gtk3
@@ -22,13 +19,20 @@ let
 in {
   imports = [ qtengine.nixosModules.default ];
 
-  options.services.sharkshell = {
+  options.programs.sharkshell = {
     enable = lib.mkEnableOption "sharkshell Quickshell desktop shell";
+
+    package = lib.mkOption {
+      type = lib.types.package;
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+      defaultText = lib.literalExpression "sharkshell.packages.\${system}.default";
+      description = "The sharkshell package.";
+    };
 
     user = lib.mkOption {
       type = lib.types.str;
       default = "matko";
-      description = "User owning the ~/.config/quickshell and ~/.config/matugen symlinks.";
+      description = "User granted access to battery charge threshold sysfs files.";
     };
 
     fontName = lib.mkOption {
@@ -39,19 +43,35 @@ in {
 
     extraPackages = lib.mkOption {
       type = lib.types.listOf lib.types.package;
-      default = [
-        pkgs.upower
-        pkgs.wtype
-        pkgs.matugen
-        pkgs.tlp
-        pkgs.wl-clipboard
-        pkgs.cliphist
-        pkgs.satty
-        pkgs.xwayland-satellite
-        pkgs.libnotify
-        pkgs.snixembed
+      default = with pkgs; [
+        brightnessctl
+        cliphist
+        coreutils
+        curl
+        dconf
+        ffmpeg-headless
+        fontconfig
+        gamemode
+        gnugrep
+        grim
+        gtk3
+        imagemagick
+        iproute2
+        libnotify
+        matugen
+        networkmanager
+        openrgb-with-all-plugins
+        satty
+        snixembed
+        tlp
+        upower
+        wl-clipboard
+        wtype
+        xclip
+        xdg-utils
+        xwayland-satellite
       ];
-      description = "Optional companion packages for sharkshell.";
+      description = "Runtime packages and companions for sharkshell.";
     };
 
     powerProfiles = lib.mkOption {
@@ -82,7 +102,7 @@ in {
   };
 
   config = lib.mkIf cfg.enable {
-    environment.systemPackages = [ pkg.sharkshell ] ++ cfg.extraPackages ++ themePackages;
+    environment.systemPackages = [ cfg.package ] ++ cfg.extraPackages ++ themePackages;
     environment.variables.QUICKSHELL_FONT = cfg.fontName;
     environment.sessionVariables = {
       XCURSOR_THEME = "Adwaita";
@@ -178,7 +198,7 @@ in {
           || cfg.chargeThreshold.start == null
           || cfg.chargeThreshold.end == null
           || cfg.chargeThreshold.start < cfg.chargeThreshold.end;
-        message = "services.sharkshell.chargeThreshold.start must be lower than chargeThreshold.end";
+        message = "programs.sharkshell.chargeThreshold.start must be lower than chargeThreshold.end";
       }
     ];
 
@@ -195,11 +215,5 @@ in {
       + lib.optionalString (cfg.chargeThreshold.enable && cfg.chargeThreshold.end != null) ''
         SUBSYSTEM=="power_supply", KERNEL=="BAT*", ACTION=="add", TEST=="$sys/charge_control_end_threshold", ATTR{charge_control_end_threshold}="${toString cfg.chargeThreshold.end}"
       '';
-
-    systemd.tmpfiles.rules = [
-      "d ${home}/.config 0755 ${name} ${group} -"
-      "L+ ${home}/.config/quickshell - - - - ${pkg.qsConfig}/quickshell"
-      "L+ ${home}/.config/matugen - - - - ${pkg.matugenConfig}/matugen"
-    ];
   };
 }

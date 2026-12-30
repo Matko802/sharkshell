@@ -35,7 +35,7 @@
           sharkshell-config = sharkshellPkgs.qsConfig;
         };
 
-      nixosModules.default = import ./sharkshell.nix { inherit qtengine; };
+      nixosModules.default = import ./sharkshell.nix { inherit qtengine self; };
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
