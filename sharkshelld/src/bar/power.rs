@@ -165,14 +165,15 @@ pub(crate) fn draw_power_card(
     let radius = theme.shape_extra_large();
     let card_bg = theme.surface_container_low.with_alpha(theme.surface_alpha());
     painter.fill_rrect(card.x, card.y, card.w, card.h, radius, cat(card_bg));
+    let hairline = 1.0 / painter.scale().max(0.01);
     painter.stroke_rrect(
         card.x,
         card.y,
         card.w,
         card.h,
         radius,
-        1.0,
-        cat(theme.outline_variant_role),
+        hairline,
+        cat(theme.primary),
     );
     for (index, entry) in entries.iter().enumerate() {
         let tile = tile_rect(card, index);

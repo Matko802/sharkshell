@@ -125,6 +125,10 @@ impl<'a> Painter<'a> {
         }
     }
 
+    pub(crate) fn scale(&self) -> f32 {
+        self.scale
+    }
+
     pub(crate) fn set_offset_px(&mut self, x: f32, y: f32) {
         self.offset_x = x;
         self.offset_y = y;

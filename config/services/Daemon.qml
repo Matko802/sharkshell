@@ -110,6 +110,10 @@ Singleton {
       return root.netSigIcon(root.netSig)
     return "wifi-off"
   }
+  property var launcherPinnedIds: []
+  property var launcherResults: []
+  property var clipboardEntries: []
+  property var clipboardThumbs: ({})
   property var appsEntries: []
   property var appsBrowsers: []
   property var appsFileManagers: []
@@ -1314,6 +1318,16 @@ Singleton {
           root.perfHasPerformance = !!msg.has_performance
         if (msg.degraded !== undefined)
           root.perfDegraded = !!msg.degraded
+        return
+      }
+      if (msg.type === "launcher") {
+        root.launcherPinnedIds = msg.pinnedIds ? Array.prototype.slice.call(msg.pinnedIds) : []
+        root.launcherResults = msg.results ? Array.prototype.slice.call(msg.results) : []
+        return
+      }
+      if (msg.type === "clipboard") {
+        root.clipboardEntries = msg.entries ? Array.prototype.slice.call(msg.entries) : []
+        root.clipboardThumbs = msg.thumbs || ({})
         return
       }
       if (msg.type === "apps") {

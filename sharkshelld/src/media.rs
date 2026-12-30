@@ -409,6 +409,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
             let op = message.get("op").and_then(Value::as_str).unwrap_or("");
             match op {
                 "clipboard.refresh" | "clipboard.list" => {
+                    state.published_clip.clear();
                     state.refresh_clipboard(ctx, &event_tx);
                 }
                 "clipboard.paste" => {

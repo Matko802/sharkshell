@@ -21,8 +21,8 @@ Scope {
   readonly property string fontFamily: Theme.fontFamily
   readonly property color matchColor: M3.primary
 
-  property var pinnedIds: []
-  property var results: []
+  property var pinnedIds: Daemon.launcherPinnedIds
+  property var results: Daemon.launcherResults
   property int holdIdx: -1
   property real holdProgress: 0
   property bool holdFired: false
@@ -53,13 +53,8 @@ Scope {
     const id = root.entryId(entry)
     if (id === "")
       return false
-    let arr = root.pinnedIds.slice()
+    const arr = root.pinnedIds.slice()
     const at = arr.indexOf(id)
-    if (at >= 0)
-      arr.splice(at, 1)
-    else
-      arr.push(id)
-    root.pinnedIds = arr
     Daemon.send({ op: "launcher.togglePin", id: id })
     return at < 0
   }
@@ -114,22 +109,6 @@ Scope {
     }
   }
 
-  function applySnapshot(msg) {
-    const pending = root.pendingHoldId
-    root.pinnedIds = Array.isArray(msg.pinnedIds) ? msg.pinnedIds : []
-    root.results = Array.isArray(msg.results) ? msg.results : []
-    if (pending !== "") {
-      root.pendingHoldId = ""
-      for (let i = 0; i < root.results.length; i++) {
-        if (root.entryId(root.results[i]) === pending) {
-          root.holdIdx = i
-          root.selIdx = i
-          break
-        }
-      }
-    }
-  }
-
   Timer {
     id: searchTimer
     interval: 130
@@ -137,15 +116,6 @@ Scope {
   }
 
   onFilterQueryChanged: Daemon.send({ op: "launcher.search", query: root.filterQuery })
-
-  Connections {
-    target: Daemon
-    function onMessage(msg) {
-      if (!msg || msg.type !== "launcher")
-        return
-      root.applySnapshot(msg)
-    }
-  }
 
   function requestClose() {
     if (!root.open || root.closePending)
@@ -261,6 +231,17 @@ Scope {
     searchTimer.restart()
   }
   onResultsChanged: {
+    if (root.pendingHoldId !== "") {
+      const pending = root.pendingHoldId
+      root.pendingHoldId = ""
+      for (let i = 0; i < root.results.length; i++) {
+        if (root.entryId(root.results[i]) === pending) {
+          root.holdIdx = i
+          root.selIdx = i
+          break
+        }
+      }
+    }
     if (root.selIdx >= root.results.length)
       root.selIdx = Math.max(0, root.results.length - 1)
     if (root.hoverIdx >= root.results.length)

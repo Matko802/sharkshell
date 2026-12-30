@@ -18,8 +18,8 @@ Scope {
   property bool mouseOverList: false
   property string tab: "text"
   property int swipeIdx: 0
-  property var allEntries: []
-  property var thumbs: ({})
+  property var allEntries: Daemon.clipboardEntries
+  property var thumbs: Daemon.clipboardThumbs
   readonly property string thumbDir: Quickshell.env("HOME") + "/.cache/quickshell/clipboard"
   readonly property string fontFamily: Theme.fontFamily
   readonly property color matchColor: M3.primary
@@ -174,16 +174,6 @@ Scope {
         return
       Daemon.send({ op: "clipboard.paste", line: root.pendingPaste })
       root.pendingPaste = ""
-    }
-  }
-
-  Connections {
-    target: Daemon
-    function onMessage(msg) {
-      if (!msg || msg.type !== "clipboard")
-        return
-      root.allEntries = Array.isArray(msg.entries) ? msg.entries : []
-      root.thumbs = msg.thumbs && typeof msg.thumbs === "object" ? msg.thumbs : ({})
     }
   }
 

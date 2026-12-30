@@ -1981,6 +1981,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             .to_string();
                         state.query = query;
                         recompute_results(&mut state);
+                        force_publish = true;
                         need_launcher = true;
                     }
                     "launcher.togglePin" => {
