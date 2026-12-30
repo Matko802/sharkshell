@@ -2560,6 +2560,7 @@ pub fn read_backlight() -> (bool, String, i64, i64) {
         Ok(entries) => entries,
         Err(_) => return (false, String::new(), -1, -1),
     };
+    let mut candidates = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         let base = entry.path();
@@ -2571,6 +2572,26 @@ pub fn read_backlight() -> (bool, String, i64, i64) {
             .ok()
             .and_then(|text| text.trim().parse::<i64>().ok())
             .unwrap_or(-1);
+        let kind = fs::read_to_string(base.join("type"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let rank = match kind.as_str() {
+            "raw" => 0,
+            "platform" => 1,
+            "firmware" => 2,
+            _ if !name.starts_with("acpi_video") => 1,
+            _ => 2,
+        };
+        candidates.push((rank, name, value, max));
+    }
+    candidates.sort_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| right.3.cmp(&left.3))
+            .then_with(|| left.1.cmp(&right.1))
+    });
+    if let Some((_, name, value, max)) = candidates.into_iter().next() {
         return (true, name, value, max);
     }
     (false, String::new(), -1, -1)

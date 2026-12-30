@@ -202,8 +202,11 @@ in {
       }
     ];
 
-    services.udev.extraRules =
-      lib.optionalString cfg.chargeThreshold.enable ''
+    services.udev.extraRules = ''
+      SUBSYSTEM=="backlight", ACTION=="add|change", RUN+="${pkgs.coreutils}/bin/chown ${user}:${group} $sys/brightness"
+      SUBSYSTEM=="backlight", ACTION=="add|change", RUN+="${pkgs.coreutils}/bin/chmod 0644 $sys/brightness"
+    ''
+      + lib.optionalString cfg.chargeThreshold.enable ''
         SUBSYSTEM=="power_supply", KERNEL=="BAT*", ACTION=="add|change", TEST=="$sys/charge_control_end_threshold", RUN+="${pkgs.coreutils}/bin/chown ${user}:${group} $sys/charge_control_end_threshold"
         SUBSYSTEM=="power_supply", KERNEL=="BAT*", ACTION=="add|change", TEST=="$sys/charge_control_end_threshold", RUN+="${pkgs.coreutils}/bin/chmod 0644 $sys/charge_control_end_threshold"
         SUBSYSTEM=="power_supply", KERNEL=="BAT*", ACTION=="add|change", TEST=="$sys/charge_control_start_threshold", RUN+="${pkgs.coreutils}/bin/chown ${user}:${group} $sys/charge_control_start_threshold"

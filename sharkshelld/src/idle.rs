@@ -37,41 +37,7 @@ fn brightness_ratio() -> f64 {
 }
 
 fn set_brightness(ratio: f64) {
-    let (available, device, _value, _max) = read_backlight();
-    if !available {
-        return;
-    }
-    let pct = (ratio.clamp(0.0, 1.0) * 100.0).round() as i64;
-    let ok = Command::new("brightnessctl")
-        .args(["--quiet", "set", &format!("{}%", pct)])
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false);
-    if ok {
-        return;
-    }
-    if !device.is_empty() {
-        let max = fs::read_to_string(format!("/sys/class/backlight/{}/max_brightness", device))
-            .ok()
-            .and_then(|text| text.trim().parse::<i64>().ok())
-            .unwrap_or(0);
-        if max > 0 {
-            let value = ((max * pct) / 100).max(1).to_string();
-            let _ = Command::new("busctl")
-                .args([
-                    "call",
-                    "org.freedesktop.login1",
-                    "/org/freedesktop/login1",
-                    "org.freedesktop.login1.Manager",
-                    "SetBrightness",
-                    "ssu",
-                    "backlight",
-                    &device,
-                    &value,
-                ])
-                .status();
-        }
-    }
+    crate::brightness::set(ratio);
 }
 
 fn set_monitors(off: bool) {

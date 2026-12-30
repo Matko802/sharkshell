@@ -46,6 +46,7 @@
             pkg-config
             pipewire
             libxkbcommon
+            linux-pam
             cmake
             nasm
           ];
