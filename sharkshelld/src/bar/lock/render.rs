@@ -2,6 +2,7 @@ use std::time::Instant;
 
 use tiny_skia::Pixmap;
 
+use super::background::{self, BlurCache, LockBackground};
 use super::input::{self, LayoutMetrics, LockLayout};
 use super::session::UiSession;
 use crate::bar::draw::{self, Painter};
@@ -81,6 +82,8 @@ pub(super) struct LockScene<'a> {
     pub avatar: Option<&'a Pixmap>,
     pub fonts: &'a Fonts,
     pub icons: &'a mut IconCache,
+    pub background: &'a LockBackground,
+    pub blur_cache: &'a mut Option<BlurCache>,
 }
 
 pub(super) fn draw_lock_scene(
@@ -106,10 +109,34 @@ pub(super) fn draw_lock_scene(
         avatar,
         fonts,
         icons,
+        background,
+        blur_cache,
     } = scene;
     let theme = &state.theme;
     let mut painter = Painter::new(pixmap, scale, fonts, icons);
     painter.fill_rect(0.0, 0.0, width, height, lock_background(theme));
+    let content_shown = ui.content_shown();
+    background.draw(
+        &mut painter,
+        state,
+        content_shown,
+        now,
+        width,
+        height,
+        px_w,
+        px_h,
+        blur_cache,
+    );
+    let scrim = background::scrim_alpha(state);
+    if scrim > 0 {
+        painter.fill_rect(
+            0.0,
+            0.0,
+            width,
+            height,
+            Color::rgba(0, 0, 0, scrim),
+        );
+    }
     let avatar_present = !state.avatar_path.is_empty();
     let layout = build_layout(fonts, scale, width, height, ui, avatar_present, username, now);
     let opacity = ui.opacity_progress(now);

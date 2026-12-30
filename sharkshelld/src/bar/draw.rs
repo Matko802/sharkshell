@@ -135,6 +135,108 @@ impl<'a> Painter<'a> {
         self.offset_y = 0.0;
     }
 
+    pub(crate) fn draw_cover_background(
+        &mut self,
+        source: &Rc<Pixmap>,
+        pos_x: f32,
+        pos_y: f32,
+    ) {
+        let pw = self.pixmap.width() as f32;
+        let ph = self.pixmap.height() as f32;
+        if pw <= 0.0 || ph <= 0.0 || source.width() == 0 || source.height() == 0 {
+            return;
+        }
+        let (dx, dy, dw, dh) = crate::wallpaper_media::cover_geometry(
+            pw,
+            ph,
+            source.width() as f32,
+            source.height() as f32,
+            pos_x,
+            pos_y,
+        );
+        if let Some(scene) = self.scene.as_mut() {
+            scene.commands.push(GpuCommand::Pixmap {
+                x: dx,
+                y: dy,
+                w: dw,
+                h: dh,
+                pixmap: Rc::clone(source),
+                opacity: 1.0,
+                filter: gpu::Filter::Bilinear,
+            });
+            return;
+        }
+        let (w, h) = (self.pixmap.width(), self.pixmap.height());
+        if let Some(mut canvas) = PixmapMut::from_bytes(self.pixmap.data_mut(), w, h) {
+            crate::wallpaper_media::draw_pixmap_cover(&mut canvas, source, pos_x, pos_y, 1.0);
+        }
+    }
+
+    pub(crate) fn draw_liquid_background(
+        &mut self,
+        frame: &crate::bar::lock::background::LiquidFrame,
+    ) {
+        let command = GpuCommand::Liquid {
+            active: Rc::clone(&frame.active),
+            previous: Rc::clone(&frame.previous),
+            viewport: frame.viewport,
+            ratios: frame.ratios,
+            cosines: frame.cosines,
+            sines: frame.sines,
+            crossfade: frame.crossfade,
+            background: frame.background,
+            light: frame.light,
+        };
+        if let Some(scene) = self.scene.as_mut() {
+            scene.commands.push(command);
+            return;
+        }
+        let scene = gpu::Scene {
+            commands: vec![command],
+        };
+        scene.render_cpu(&mut self.pixmap);
+    }
+
+    pub(crate) fn draw_background_image(&mut self, pixmap: &Rc<Pixmap>) {
+        if pixmap.width() == 0 || pixmap.height() == 0 {
+            return;
+        }
+        let pw = self.pixmap.width() as f32;
+        let ph = self.pixmap.height() as f32;
+        if let Some(scene) = self.scene.as_mut() {
+            scene.commands.push(GpuCommand::Pixmap {
+                x: 0.0,
+                y: 0.0,
+                w: pw,
+                h: ph,
+                pixmap: Rc::clone(pixmap),
+                opacity: 1.0,
+                filter: gpu::Filter::Bilinear,
+            });
+            return;
+        }
+        let (w, h) = (self.pixmap.width(), self.pixmap.height());
+        let Some(mut canvas) = PixmapMut::from_bytes(self.pixmap.data_mut(), w, h) else {
+            return;
+        };
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bilinear,
+            opacity: 1.0,
+            ..Default::default()
+        };
+        let sx = pw / pixmap.width() as f32;
+        let sy = ph / pixmap.height() as f32;
+        let source: &Pixmap = pixmap;
+        canvas.draw_pixmap(
+            0,
+            0,
+            source.as_ref(),
+            &paint,
+            Transform::from_row(sx, 0.0, 0.0, sy, 0.0, 0.0),
+            None,
+        );
+    }
+
     pub(crate) fn set_clip_rounded(
         &mut self,
         x: f32,

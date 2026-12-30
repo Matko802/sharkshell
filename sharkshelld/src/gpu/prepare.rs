@@ -16,6 +16,8 @@ pub struct Vertex {
     pub color: [f32; 4],
     pub uv: [f32; 4],
     pub clip_rr: [f32; 4],
+    pub extra: [f32; 4],
+    pub uv2: [f32; 4],
 }
 
 #[derive(Clone, Copy)]
@@ -41,6 +43,7 @@ pub struct PreparedScene {
     pub atlas_data: Vec<u8>,
     entries: Vec<Entry>,
     command_entries: Vec<Option<usize>>,
+    previous_entries: Vec<Option<usize>>,
     placements: Vec<Placement>,
     order: Vec<usize>,
 }
@@ -54,6 +57,7 @@ impl Default for PreparedScene {
             atlas_data: Vec::new(),
             entries: Vec::new(),
             command_entries: Vec::new(),
+            previous_entries: Vec::new(),
             placements: Vec::new(),
             order: Vec::new(),
         }
@@ -68,6 +72,7 @@ impl PreparedScene {
         self.atlas_data = Vec::new();
         self.entries = Vec::new();
         self.command_entries = Vec::new();
+        self.previous_entries = Vec::new();
         self.placements = Vec::new();
         self.order = Vec::new();
     }
@@ -86,33 +91,81 @@ impl PreparedScene {
         self.entries.clear();
         self.command_entries.clear();
         self.command_entries.resize(scene.commands.len(), None);
+        self.previous_entries.clear();
+        self.previous_entries.resize(scene.commands.len(), None);
         for (idx, command) in scene.commands.iter().enumerate() {
-            let (w, h, kind, data) = match command {
-                Command::Glyph { w, h, data, .. } => (*w, *h, EntryKind::Alpha, &data[..]),
-                Command::Pixmap { pixmap, .. } => {
-                    (pixmap.width(), pixmap.height(), EntryKind::Rgba, pixmap.data())
+            match command {
+                Command::Glyph { w, h, data, .. } => {
+                    let (w, h) = (*w, *h);
+                    if w == 0 || h == 0 || data.len() < (w as u64 * h as u64) as usize {
+                        continue;
+                    }
+                    let entry_idx = self.entries.len();
+                    self.entries.push(Entry {
+                        command: idx,
+                        which: 0,
+                        w,
+                        h,
+                        kind: EntryKind::Alpha,
+                    });
+                    self.command_entries[idx] = Some(entry_idx);
                 }
-                _ => continue,
-            };
-            if w == 0 || h == 0 {
-                continue;
+                Command::Pixmap { pixmap, .. } => {
+                    let (w, h) = (pixmap.width(), pixmap.height());
+                    if w == 0
+                        || h == 0
+                        || pixmap.data().len() < (w as u64 * h as u64 * 4) as usize
+                    {
+                        continue;
+                    }
+                    let entry_idx = self.entries.len();
+                    self.entries.push(Entry {
+                        command: idx,
+                        which: 0,
+                        w,
+                        h,
+                        kind: EntryKind::Rgba,
+                    });
+                    self.command_entries[idx] = Some(entry_idx);
+                }
+                Command::Liquid {
+                    active, previous, ..
+                } => {
+                    let aw = active.width();
+                    let ah = active.height();
+                    if aw > 0
+                        && ah > 0
+                        && active.data().len() >= (aw as u64 * ah as u64 * 4) as usize
+                    {
+                        let entry_idx = self.entries.len();
+                        self.entries.push(Entry {
+                            command: idx,
+                            which: 0,
+                            w: aw,
+                            h: ah,
+                            kind: EntryKind::Rgba,
+                        });
+                        self.command_entries[idx] = Some(entry_idx);
+                    }
+                    let pw = previous.width();
+                    let ph = previous.height();
+                    if pw > 0
+                        && ph > 0
+                        && previous.data().len() >= (pw as u64 * ph as u64 * 4) as usize
+                    {
+                        let entry_idx = self.entries.len();
+                        self.entries.push(Entry {
+                            command: idx,
+                            which: 1,
+                            w: pw,
+                            h: ph,
+                            kind: EntryKind::Rgba,
+                        });
+                        self.previous_entries[idx] = Some(entry_idx);
+                    }
+                }
+                _ => {}
             }
-            let required = if matches!(kind, EntryKind::Alpha) {
-                (w as u64) * (h as u64)
-            } else {
-                (w as u64) * (h as u64) * 4
-            };
-            if (data.len() as u64) < required {
-                continue;
-            }
-            let entry_idx = self.entries.len();
-            self.entries.push(Entry {
-                command: idx,
-                w,
-                h,
-                kind,
-            });
-            self.command_entries[idx] = Some(entry_idx);
         }
         self.rebuild_atlas(scene, max_tex)?;
         let aw = self.atlas_w as f32;
@@ -330,6 +383,54 @@ impl PreparedScene {
                         clip,
                     );
                 }
+                Command::Liquid {
+                    viewport,
+                    ratios,
+                    cosines,
+                    sines,
+                    crossfade,
+                    background,
+                    light,
+                    ..
+                } => {
+                    let (Some(active_entry), Some(previous_entry)) =
+                        (self.command_entries[idx], self.previous_entries[idx])
+                    else {
+                        continue;
+                    };
+                    let ap = self.placements[active_entry];
+                    let pp = self.placements[previous_entry];
+                    let active_uv = [
+                        ap.x as f32 / aw,
+                        ap.y as f32 / ah,
+                        (ap.x + ap.w) as f32 / aw,
+                        (ap.y + ap.h) as f32 / ah,
+                    ];
+                    let previous_uv = [
+                        pp.x as f32 / aw,
+                        pp.y as f32 / ah,
+                        (pp.x + pp.w) as f32 / aw,
+                        (pp.y + pp.h) as f32 / ah,
+                    ];
+                    push_quad_inner(
+                        &mut self.vertices,
+                        0.0,
+                        0.0,
+                        tw,
+                        th,
+                        tw,
+                        th,
+                        [viewport[0], viewport[1], tw, th],
+                        [8.0, *crossfade, if *light { 1.0 } else { 0.0 }, 0.0],
+                        [ratios[0], ratios[1], 0.0, 0.0],
+                        [cosines[0], cosines[1], cosines[2], 0.0],
+                        *background,
+                        active_uv,
+                        [sines[0], sines[1], sines[2], 0.0],
+                        previous_uv,
+                        clip,
+                    );
+                }
                 Command::Pixmap {
                     x,
                     y,
@@ -440,9 +541,11 @@ impl PreparedScene {
         for idx in 0..self.entries.len() {
             let entry = self.entries[idx];
             let p = self.placements[idx];
-            let data = match &scene.commands[entry.command] {
-                Command::Glyph { data, .. } => &data[..],
-                Command::Pixmap { pixmap, .. } => pixmap.data(),
+            let data = match (&scene.commands[entry.command], entry.which) {
+                (Command::Glyph { data, .. }, _) => &data[..],
+                (Command::Pixmap { pixmap, .. }, _) => pixmap.data(),
+                (Command::Liquid { active, .. }, 0) => active.data(),
+                (Command::Liquid { previous, .. }, _) => previous.data(),
                 _ => continue,
             };
             match entry.kind {
@@ -474,6 +577,7 @@ enum EntryKind {
 #[derive(Clone, Copy)]
 struct Entry {
     command: usize,
+    which: u8,
     w: u32,
     h: u32,
     kind: EntryKind,
@@ -569,6 +673,42 @@ fn blit_alpha(atlas: &mut [u8], aw: u32, p: Placement, data: &[u8]) {
 
 fn push_quad(
     vertices: &mut Vec<Vertex>,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    target_w: f32,
+    target_h: f32,
+    rect: [f32; 4],
+    params: [f32; 4],
+    clip: [f32; 4],
+    circle: [f32; 4],
+    color: [u8; 4],
+    uv: [f32; 4],
+    clip_state: Option<ClipState>,
+) {
+    push_quad_inner(
+        vertices,
+        x0,
+        y0,
+        x1,
+        y1,
+        target_w,
+        target_h,
+        rect,
+        params,
+        clip,
+        circle,
+        color,
+        uv,
+        [0.0; 4],
+        [0.0; 4],
+        clip_state,
+    );
+}
+
+fn push_quad_inner(
+    vertices: &mut Vec<Vertex>,
     mut x0: f32,
     mut y0: f32,
     mut x1: f32,
@@ -581,6 +721,8 @@ fn push_quad(
     circle: [f32; 4],
     color: [u8; 4],
     uv: [f32; 4],
+    extra: [f32; 4],
+    uv2: [f32; 4],
     clip_state: Option<ClipState>,
 ) {
     if let Some(state) = clip_state {
@@ -629,7 +771,161 @@ fn push_quad(
             color,
             uv,
             clip_rr,
+            extra,
+            uv2,
         });
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use tiny_skia::{IntSize, Pixmap};
+
+    use super::*;
+
+    fn solid(w: u32, h: u32, rgba: [u8; 4]) -> Rc<Pixmap> {
+        let mut data = vec![0u8; (w * h * 4) as usize];
+        for px in data.chunks_exact_mut(4) {
+            px.copy_from_slice(&rgba);
+        }
+        let size = IntSize::from_wh(w, h).unwrap();
+        Rc::new(Pixmap::from_vec(data, size).unwrap())
+    }
+
+    #[test]
+    fn vertex_layout_matches_shader_attributes() {
+        assert_eq!(std::mem::size_of::<Vertex>(), 160);
+        assert_eq!(std::mem::offset_of!(Vertex, pos), 0);
+        assert_eq!(std::mem::offset_of!(Vertex, pix), 8);
+        assert_eq!(std::mem::offset_of!(Vertex, rect), 16);
+        assert_eq!(std::mem::offset_of!(Vertex, params), 32);
+        assert_eq!(std::mem::offset_of!(Vertex, clip), 48);
+        assert_eq!(std::mem::offset_of!(Vertex, circle), 64);
+        assert_eq!(std::mem::offset_of!(Vertex, color), 80);
+        assert_eq!(std::mem::offset_of!(Vertex, uv), 96);
+        assert_eq!(std::mem::offset_of!(Vertex, clip_rr), 112);
+        assert_eq!(std::mem::offset_of!(Vertex, extra), 128);
+        assert_eq!(std::mem::offset_of!(Vertex, uv2), 144);
+    }
+
+    #[test]
+    fn liquid_prepare_emits_active_previous_and_uniforms() {
+        let active = solid(2, 2, [255, 0, 0, 255]);
+        let previous = solid(2, 2, [0, 0, 255, 255]);
+        let target = Pixmap::new(64, 32).unwrap();
+        let scene = Scene {
+            commands: vec![
+                Command::ClipPush {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 64.0,
+                    h: 32.0,
+                    round_x: 0.0,
+                    round_y: 0.0,
+                    round_w: 64.0,
+                    round_h: 32.0,
+                    round_radius: 8.0,
+                },
+                Command::Liquid {
+                    active: Rc::clone(&active),
+                    previous: Rc::clone(&previous),
+                    viewport: [64.0, 32.0],
+                    ratios: [1.5, 0.5],
+                    cosines: [0.1, 0.2, 0.3],
+                    sines: [0.4, 0.5, 0.6],
+                    crossfade: 0.25,
+                    background: [10, 20, 30, 255],
+                    light: true,
+                },
+                Command::ClipPop,
+            ],
+        };
+        let mut prepared = PreparedScene::default();
+        prepared.prepare(&scene, &target, 4096).unwrap();
+        assert_eq!(prepared.placements.len(), 2);
+        assert_eq!(prepared.vertices.len(), 6);
+        let active_placement = prepared.placements[0];
+        let previous_placement = prepared.placements[1];
+        assert_eq!(
+            get_rgba(
+                &prepared.atlas_data,
+                prepared.atlas_w,
+                active_placement.x,
+                active_placement.y,
+            ),
+            [255, 0, 0, 255]
+        );
+        assert_eq!(
+            get_rgba(
+                &prepared.atlas_data,
+                prepared.atlas_w,
+                previous_placement.x,
+                previous_placement.y,
+            ),
+            [0, 0, 255, 255]
+        );
+        let aw = prepared.atlas_w as f32;
+        let ah = prepared.atlas_h as f32;
+        let active_uv = [
+            active_placement.x as f32 / aw,
+            active_placement.y as f32 / ah,
+            (active_placement.x + active_placement.w) as f32 / aw,
+            (active_placement.y + active_placement.h) as f32 / ah,
+        ];
+        let previous_uv = [
+            previous_placement.x as f32 / aw,
+            previous_placement.y as f32 / ah,
+            (previous_placement.x + previous_placement.w) as f32 / aw,
+            (previous_placement.y + previous_placement.h) as f32 / ah,
+        ];
+        for vertex in &prepared.vertices {
+            assert_eq!(vertex.rect, [64.0, 32.0, 64.0, 32.0]);
+            assert_eq!(vertex.params, [8.0, 0.25, 1.0, 8.0]);
+            assert_eq!(vertex.clip, [1.5, 0.5, 0.0, 0.0]);
+            assert_eq!(vertex.circle, [0.1, 0.2, 0.3, 0.0]);
+            assert_eq!(vertex.extra, [0.4, 0.5, 0.6, 0.0]);
+            assert_eq!(vertex.color, [10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0, 1.0]);
+            assert_eq!(vertex.clip_rr, [0.0, 0.0, 64.0, 32.0]);
+            for (a, b) in vertex.uv.iter().zip(active_uv.iter()) {
+                assert!((a - b).abs() < 1e-6);
+            }
+            for (a, b) in vertex.uv2.iter().zip(previous_uv.iter()) {
+                assert!((a - b).abs() < 1e-6);
+            }
+        }
+        assert_eq!(prepared.vertices[0].pix, [0.0, 0.0]);
+        assert_eq!(prepared.vertices[1].pix, [64.0, 0.0]);
+        assert_eq!(prepared.vertices[2].pix, [64.0, 32.0]);
+        assert_eq!(prepared.vertices[5].pix, [0.0, 32.0]);
+        assert_eq!(prepared.vertices[0].pos, [-1.0, -1.0]);
+        assert_eq!(prepared.vertices[2].pos, [1.0, 1.0]);
+    }
+
+    #[test]
+    fn liquid_prepare_keeps_distinct_entries_for_shared_pixmap() {
+        let shared = solid(4, 4, [7, 8, 9, 255]);
+        let target = Pixmap::new(16, 16).unwrap();
+        let scene = Scene {
+            commands: vec![Command::Liquid {
+                active: Rc::clone(&shared),
+                previous: Rc::clone(&shared),
+                viewport: [16.0, 16.0],
+                ratios: [1.0, 1.0],
+                cosines: [1.0, 1.0, 1.0],
+                sines: [0.0, 0.0, 0.0],
+                crossfade: 1.0,
+                background: [0, 0, 0, 255],
+                light: false,
+            }],
+        };
+        let mut prepared = PreparedScene::default();
+        prepared.prepare(&scene, &target, 4096).unwrap();
+        assert_eq!(prepared.placements.len(), 2);
+        assert_eq!(prepared.vertices.len(), 6);
+        assert_ne!(prepared.vertices[0].uv, prepared.vertices[0].uv2);
+        assert_eq!(prepared.vertices[0].params[0], 8.0);
+        assert_eq!(prepared.vertices[0].params[2], 0.0);
+    }
+}

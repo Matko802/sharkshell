@@ -631,7 +631,7 @@ fn maybe_downscale(image: RgbaImage) -> RgbaImage {
     image::imageops::resize(&image, target_w, target_h, FilterType::Triangle)
 }
 
-fn rgba_into_pixmap(image: RgbaImage) -> Option<Pixmap> {
+pub(crate) fn rgba_into_pixmap(image: RgbaImage) -> Option<Pixmap> {
     let (width, height) = image.dimensions();
     let mut raw = image.into_raw();
     let has_alpha = raw.chunks_exact(4).any(|px| px[3] != 255);

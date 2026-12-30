@@ -1,4 +1,5 @@
 pub(crate) mod auth;
+pub(crate) mod background;
 mod input;
 mod render;
 mod session;
@@ -26,6 +27,7 @@ use smithay_client_toolkit::shm::slot::SlotPool;
 use super::model::DaemonState;
 use super::settings_menu::{decode_pixmap_file_cover, send_daemon};
 use super::{App, ScaleState, SurfaceBuffers};
+use crate::wallpaper_media::LoadedMedia;
 use auth::{AuthResult, AuthState};
 use input::{LockHit, WakeAction, WakeGuard};
 use session::{LockAction, LockPhase, SessionState, UiSession};
@@ -47,6 +49,7 @@ pub(crate) struct LockSurface {
     configured: bool,
     pending: bool,
     applied_scale: Option<(u32, u32, i32, bool)>,
+    blur_cache: Option<background::BlurCache>,
 }
 
 pub(crate) struct LockRuntime {
@@ -67,6 +70,7 @@ pub(crate) struct LockRuntime {
     menu_open: bool,
     last_clock: String,
     cursor_hidden: bool,
+    background: background::LockBackground,
 }
 
 impl LockRuntime {
@@ -89,6 +93,7 @@ impl LockRuntime {
             menu_open: false,
             last_clock: String::new(),
             cursor_hidden: false,
+            background: background::LockBackground::default(),
         }
     }
 }
@@ -174,6 +179,7 @@ impl App {
         self.lock.last_clock = self.clock_text.chars().take(5).collect();
         self.lock_flush_force_close_power();
         self.lock_refresh_avatar();
+        let _ = self.lock_sync_background(now);
     }
 
     fn lock_reset_ui_for_unlock(&mut self) {
@@ -184,7 +190,89 @@ impl App {
         self.lock.focused_output = None;
         self.lock.daemon_wake_guard = false;
         self.lock.cursor_hidden = false;
+        self.lock.background.reset();
         self.lock_flush_force_close_power();
+    }
+
+    pub(super) fn lock_locked(&self) -> bool {
+        self.lock.state.phase() == LockPhase::Locked
+    }
+
+    pub(super) fn lock_sync_background(&mut self, now: Instant) -> bool {
+        let locked = self.lock_locked();
+        let content_shown = self.lock.ui.content_shown();
+        let output_visible = !self.lock.surfaces.is_empty();
+        let tx = self.event_tx.clone();
+        self.lock
+            .background
+            .sync(&self.state, content_shown, locked, output_visible, now, &tx)
+    }
+
+    pub(super) fn lock_handle_media_loaded(
+        &mut self,
+        generation: u64,
+        result: Result<LoadedMedia, String>,
+    ) {
+        let now = Instant::now();
+        let locked = self.lock_locked();
+        let tx = self.event_tx.clone();
+        let changed = self.lock.background.on_media_loaded(
+            generation,
+            result,
+            locked,
+            &self.state,
+            &tx,
+        );
+        let _ = self.lock_sync_background(now);
+        if changed {
+            self.lock_redraw_all();
+        }
+    }
+
+    pub(super) fn lock_handle_video_frame(
+        &mut self,
+        generation: u64,
+        width: u32,
+        height: u32,
+        data: Vec<u8>,
+    ) {
+        if !self.lock_locked() {
+            return;
+        }
+        let paused = self
+            .lock
+            .background
+            .liquid_wallpaper_paused(&self.state);
+        if self
+            .lock
+            .background
+            .on_video_frame(generation, width, height, data, paused)
+        {
+            self.lock_redraw_all();
+        }
+    }
+
+    pub(super) fn lock_handle_video_exit(&mut self, generation: u64) {
+        if self.lock.background.on_video_exit(generation) {
+            self.lock_redraw_all();
+        }
+    }
+
+    pub(super) fn lock_handle_cover_loaded(
+        &mut self,
+        generation: u64,
+        path: String,
+        result: Result<Pixmap, String>,
+    ) {
+        let now = Instant::now();
+        let changed = self
+            .lock
+            .background
+            .on_cover_loaded(generation, path, result);
+        let _ = self.lock_sync_background(now);
+        if changed {
+            self.lock_redraw_all();
+        }
     }
 
     fn lock_flush_force_close_power(&mut self) {
@@ -228,6 +316,9 @@ impl App {
             self.lock.daemon_wake_guard = guard;
         }
         let mut redraw = false;
+        if self.lock_locked() && self.lock_sync_background(now) {
+            redraw = true;
+        }
         if self
             .lock
             .ui
@@ -286,6 +377,7 @@ impl App {
         }
         self.lock_destroy_surfaces();
         if retry {
+            self.lock.background.reset();
             eprintln!("sharkshelld: session lock finished before unlock; retrying");
             let wait = self.lock.backoff;
             self.lock.retry_deadline = Some(Instant::now() + wait);
@@ -349,7 +441,9 @@ impl App {
             configured: false,
             pending: false,
             applied_scale: None,
+            blur_cache: None,
         });
+        let _ = self.lock_sync_background(Instant::now());
     }
 
     fn lock_destroy_surfaces(&mut self) {
@@ -364,6 +458,7 @@ impl App {
             surface.surface.destroy();
         }
         self.lock.focused_output = None;
+        let _ = self.lock_sync_background(Instant::now());
     }
 
     pub(super) fn lock_output_added(&mut self, qh: &QueueHandle<App>, output: &wl_output::WlOutput) {
@@ -396,6 +491,7 @@ impl App {
             surface.lock_surface.destroy();
             surface.surface.destroy();
         }
+        let _ = self.lock_sync_background(Instant::now());
     }
 
     pub(super) fn lock_output_updated(&mut self, output: &wl_output::WlOutput) -> bool {
@@ -443,6 +539,8 @@ impl App {
         else {
             return false;
         };
+        let now = Instant::now();
+        let _ = self.lock_sync_background(now);
         let buffer_index = {
             let Some(surface) = self.lock.surfaces.get_mut(index) else {
                 return false;
@@ -455,12 +553,12 @@ impl App {
                 }
             }
         };
-        let scratch = self
+        let (scratch, mut blur_cache) = self
             .lock
             .surfaces
             .get_mut(index)
-            .and_then(|surface| surface.scratch.take());
-        let now = Instant::now();
+            .map(|surface| (surface.scratch.take(), surface.blur_cache.take()))
+            .unwrap_or((None, None));
         let scene = render::LockScene {
             width: logical_w as f32,
             height: logical_h as f32,
@@ -473,6 +571,8 @@ impl App {
             avatar: self.lock.avatar.as_deref(),
             fonts: &self.fonts,
             icons: &mut self.icons,
+            background: &self.lock.background,
+            blur_cache: &mut blur_cache,
         };
         let pixmap = render::draw_lock_scene(scene, scratch, px_w, px_h);
         let wrote = {
@@ -494,6 +594,7 @@ impl App {
         };
         if let Some(surface) = self.lock.surfaces.get_mut(index) {
             surface.scratch = Some(pixmap);
+            surface.blur_cache = blur_cache;
         }
         if !wrote {
             if let Some(surface) = self.lock.surfaces.get_mut(index) {
@@ -574,6 +675,20 @@ impl App {
         }
         if self.lock.state.phase() == LockPhase::Locked && !self.lock.surfaces.is_empty() {
             let mut redraw = false;
+            let content_shown = self.lock.ui.content_shown();
+            if self.lock_sync_background(now) {
+                redraw = true;
+            }
+            if self
+                .lock
+                .background
+                .tick(&self.state, content_shown, now)
+            {
+                redraw = true;
+            }
+            if self.lock.background.blur_animating(now) {
+                redraw = true;
+            }
             let minute: String = self.clock_text.chars().take(5).collect();
             if minute != self.lock.last_clock {
                 self.lock.last_clock = minute;
@@ -614,11 +729,18 @@ impl App {
             delay = Some(delay.map_or(FRAME_INTERVAL, |existing| existing.min(FRAME_INTERVAL)));
         }
         if self.lock.state.phase() == LockPhase::Locked && !self.lock.surfaces.is_empty() {
-            if self.lock.ui.animating(now) {
+            if self.lock.ui.animating(now) || self.lock.background.blur_animating(now) {
                 delay = Some(
                     delay.map_or(FRAME_INTERVAL, |existing| existing.min(FRAME_INTERVAL)),
                 );
             } else if let Some(deadline) = self.lock.ui.next_deadline(now) {
+                let wait = deadline
+                    .saturating_duration_since(now)
+                    .max(Duration::from_millis(1));
+                delay = Some(delay.map_or(wait, |existing: Duration| existing.min(wait)));
+            }
+            let content_shown = self.lock.ui.content_shown();
+            if let Some(deadline) = self.lock.background.next_deadline(&self.state, content_shown, now) {
                 let wait = deadline
                     .saturating_duration_since(now)
                     .max(Duration::from_millis(1));

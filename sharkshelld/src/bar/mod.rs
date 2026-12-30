@@ -222,6 +222,10 @@ enum AppEvent {
     SettingsPerf(settings_menu::PerfData, u64),
     ClockArt(u64, Option<Pixmap>),
     AuthResult(lock::auth::AuthResult),
+    LockMediaLoaded(u64, Result<crate::wallpaper_media::LoadedMedia, String>),
+    LockVideoFrame(u64, u32, u32, Vec<u8>),
+    LockVideoExit(u64),
+    LockCoverLoaded(u64, String, Result<Pixmap, String>),
 }
 
 struct ScaleState {
@@ -4306,6 +4310,18 @@ impl App {
             }
             AppEvent::AuthResult(result) => {
                 self.lock_on_auth_result(qh, result);
+            }
+            AppEvent::LockMediaLoaded(generation, result) => {
+                self.lock_handle_media_loaded(generation, result);
+            }
+            AppEvent::LockVideoFrame(generation, width, height, data) => {
+                self.lock_handle_video_frame(generation, width, height, data);
+            }
+            AppEvent::LockVideoExit(generation) => {
+                self.lock_handle_video_exit(generation);
+            }
+            AppEvent::LockCoverLoaded(generation, path, result) => {
+                self.lock_handle_cover_loaded(generation, path, result);
             }
         }
     }
