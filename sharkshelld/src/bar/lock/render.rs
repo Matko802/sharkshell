@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use tiny_skia::Pixmap;
 
-use super::background::{self, BlurCache, LockBackground};
+use super::background::{BackgroundCache, BlurCache, LockBackground};
 use super::input::{self, LayoutMetrics, LockHit, LockLayout};
 use crate::bar::power::{self, PowerMenu};
 use super::session::UiSession;
@@ -112,6 +112,7 @@ pub(super) struct LockScene<'a> {
     pub fonts: &'a Fonts,
     pub icons: &'a mut IconCache,
     pub background: &'a LockBackground,
+    pub background_cache: &'a mut BackgroundCache,
     pub blur_cache: &'a mut Option<BlurCache>,
     pub control: &'a mut ControlCenter,
     pub control_cache: &'a mut Option<Pixmap>,
@@ -151,6 +152,7 @@ pub(super) fn draw_lock_scene(
         fonts,
         icons,
         background,
+        background_cache,
         blur_cache,
         control,
         control_cache,
@@ -256,11 +258,11 @@ pub(super) fn draw_lock_scene(
         keyboard_cache.take();
         None
     };
-    let mut painter = Painter::new(pixmap, scale, fonts, icons);
-    painter.fill_rect(0.0, 0.0, width, height, lock_background(theme));
     let content_shown = ui.content_shown();
-    background.draw(
-        &mut painter,
+    background.draw_cached(
+        &mut pixmap,
+        background_cache,
+        blur_cache,
         state,
         content_shown,
         now,
@@ -268,18 +270,11 @@ pub(super) fn draw_lock_scene(
         height,
         px_w,
         px_h,
-        blur_cache,
+        scale,
+        fonts,
+        icons,
     );
-    let scrim = background::scrim_alpha(state);
-    if scrim > 0 {
-        painter.fill_rect(
-            0.0,
-            0.0,
-            width,
-            height,
-            Color::rgba(0, 0, 0, scrim),
-        );
-    }
+    let mut painter = Painter::new_on_existing(pixmap, scale, fonts, icons);
     let avatar_present = !state.avatar_path.is_empty();
     let language = state.language_label();
     let battery_present = battery.present;

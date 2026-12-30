@@ -46,9 +46,11 @@ fn set_monitors(off: bool) {
     } else {
         "power-on-monitors"
     };
-    let _ = Command::new("niri")
-        .args(["msg", "action", action])
-        .status();
+    thread::spawn(move || {
+        let _ = Command::new("niri")
+            .args(["msg", "action", action])
+            .status();
+    });
 }
 
 fn game_active() -> bool {
@@ -256,6 +258,21 @@ impl IdleState {
         self.restart_timers();
         self.set_screen(false);
         self.undim();
+    }
+
+    fn lid_closed(&mut self, ctx: &Ctx) {
+        if !self.locked {
+            self.locked = true;
+            self.lock_request += 1;
+            crate::ui_state::set_locked(ctx, true);
+        }
+        self.restart_timers();
+        self.undim();
+        self.set_screen(true);
+    }
+
+    fn lid_opened(&mut self) {
+        self.mark_active();
     }
 
     fn dim(&mut self) {
@@ -593,6 +610,18 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>, tx: mpsc::Sender<Value>) {
                             }
                             "idle.wakeRelease" => {
                                 state.wake_release();
+                                state.publish(&ctx);
+                            }
+                            "idle.lid" => {
+                                let closed = message
+                                    .get("closed")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false);
+                                if closed {
+                                    state.lid_closed(&ctx);
+                                } else {
+                                    state.lid_opened();
+                                }
                                 state.publish(&ctx);
                             }
                             "idle.setStayAwake" => {

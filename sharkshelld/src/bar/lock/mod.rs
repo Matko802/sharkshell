@@ -45,6 +45,7 @@ use session::{LockAction, LockPhase, SessionState, UiSession};
 const RETRY_MIN: Duration = Duration::from_millis(250);
 const RETRY_MAX: Duration = Duration::from_secs(5);
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+const ACTIVITY_INTERVAL: Duration = Duration::from_millis(200);
 
 pub(crate) struct LockSurface {
     output: wl_output::WlOutput,
@@ -59,6 +60,7 @@ pub(crate) struct LockSurface {
     configured: bool,
     pending: bool,
     applied_scale: Option<(u32, u32, i32, bool)>,
+    background_cache: background::BackgroundCache,
     blur_cache: Option<background::BlurCache>,
     control_cache: Option<Pixmap>,
     control_layout: Option<ControlLayout>,
@@ -81,6 +83,7 @@ pub(crate) struct LockRuntime {
     avatar_key: Option<(String, u32)>,
     wake_guard: WakeGuard,
     daemon_wake_guard: bool,
+    last_activity_sent: Option<Instant>,
     focused_output: Option<u32>,
     last_clock: String,
     cursor_hidden: bool,
@@ -117,6 +120,7 @@ impl LockRuntime {
             avatar_key: None,
             wake_guard: WakeGuard::default(),
             daemon_wake_guard: false,
+            last_activity_sent: None,
             focused_output: None,
             last_clock: String::new(),
             cursor_hidden: false,
@@ -355,12 +359,23 @@ impl App {
     }
 
     pub(super) fn lock_sync_daemon_ui(&mut self, now: Instant, animate: bool) -> bool {
-        let guard = self.state.idle_wake_guard;
-        if guard != self.lock.daemon_wake_guard {
+        let guard = self.state.idle_wake_guard
+            || self.state.idle_screen_is_off
+            || self.state.idle_wake_held;
+        let was_guard = self.lock.daemon_wake_guard;
+        let mut redraw = false;
+        if guard != was_guard {
             self.lock.wake_guard.reset();
             self.lock.daemon_wake_guard = guard;
+            if was_guard
+                && !guard
+                && self.lock_locked()
+                && !self.lock.ui.content_shown()
+                && self.lock.ui.wake(now)
+            {
+                redraw = true;
+            }
         }
-        let mut redraw = false;
         if self.lock_locked() && self.lock_sync_background(now) {
             redraw = true;
         }
@@ -487,6 +502,7 @@ impl App {
             configured: false,
             pending: false,
             applied_scale: None,
+            background_cache: background::BackgroundCache::default(),
             blur_cache: None,
             control_cache: None,
             control_layout: None,
@@ -606,6 +622,7 @@ impl App {
         };
         let (
             scratch,
+            mut background_cache,
             mut blur_cache,
             mut control_cache,
             mut control_layout,
@@ -619,6 +636,7 @@ impl App {
             .map(|surface| {
                 (
                     surface.scratch.take(),
+                    std::mem::take(&mut surface.background_cache),
                     surface.blur_cache.take(),
                     surface.control_cache.take(),
                     surface.control_layout.take(),
@@ -627,7 +645,16 @@ impl App {
                     surface.keyboard_cache.take(),
                 )
             })
-            .unwrap_or((None, None, None, None, None, None, None));
+            .unwrap_or((
+                None,
+                background::BackgroundCache::default(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ));
         let scene = render::LockScene {
             width: logical_w as f32,
             height: logical_h as f32,
@@ -643,6 +670,7 @@ impl App {
             fonts: &self.fonts,
             icons: &mut self.icons,
             background: &self.lock.background,
+            background_cache: &mut background_cache,
             blur_cache: &mut blur_cache,
             control: &mut self.lock.control,
             control_cache: &mut control_cache,
@@ -675,6 +703,7 @@ impl App {
         };
         if let Some(surface) = self.lock.surfaces.get_mut(index) {
             surface.scratch = Some(pixmap);
+            surface.background_cache = background_cache;
             surface.blur_cache = blur_cache;
             surface.control_cache = control_cache;
             surface.control_layout = control_layout;
@@ -1925,12 +1954,30 @@ impl App {
         ))
     }
 
+    fn lock_wake_guard_active(&self) -> bool {
+        self.lock.daemon_wake_guard
+            || self.state.idle_wake_guard
+            || self.state.idle_screen_is_off
+            || self.state.idle_wake_held
+    }
+
     fn lock_send_wake(&mut self, now: Instant) {
         send_daemon(json!({"op": "idle.wake"}));
+        self.lock.last_activity_sent = Some(now);
         let changed = self.lock.ui.wake(now);
         if changed {
             self.lock_redraw_all();
         }
+    }
+
+    fn lock_send_activity(&mut self, now: Instant) {
+        if let Some(last) = self.lock.last_activity_sent {
+            if now.saturating_duration_since(last) < ACTIVITY_INTERVAL {
+                return;
+            }
+        }
+        self.lock.last_activity_sent = Some(now);
+        send_daemon(json!({"op": "idle.activity"}));
     }
 
     fn lock_send_wake_release(&mut self) {
@@ -1969,6 +2016,11 @@ impl App {
         match event.kind {
             PointerEventKind::Enter { .. } => {
                 self.lock.focused_output = Some(output_id);
+                let changed = self.lock.ui.wake(now);
+                if changed {
+                    self.lock_redraw_all();
+                }
+                self.lock_send_activity(now);
                 self.lock_pointer_motion_ui(conn, index, x, y, now, true);
             }
             PointerEventKind::Motion { .. } => {
@@ -1977,14 +2029,13 @@ impl App {
                 if changed {
                     self.lock_redraw_all();
                 }
+                self.lock_send_activity(now);
                 self.lock_pointer_motion_ui(conn, index, x, y, now, false);
             }
             PointerEventKind::Press { button, .. } => {
                 self.lock.focused_output = Some(output_id);
-                let action = self
-                    .lock
-                    .wake_guard
-                    .pointer_press(self.lock.daemon_wake_guard);
+                let wake_active = self.lock_wake_guard_active();
+                let action = self.lock.wake_guard.pointer_press(wake_active);
                 match action {
                     WakeAction::Wake => {
                         self.lock_send_wake(now);
@@ -1996,6 +2047,7 @@ impl App {
                         if changed {
                             self.lock_redraw_all();
                         }
+                        self.lock_send_activity(now);
                         if button == 272 {
                             if let Some(layout) = self.lock_layout_for_surface(index, now) {
                                 if layout.hit_at(x, y) == Some(LockHit::Password) {
@@ -2034,10 +2086,8 @@ impl App {
                 self.lock_update_cursor(conn, false);
             }
             PointerEventKind::Release { button, .. } => {
-                let action = self
-                    .lock
-                    .wake_guard
-                    .pointer_release(self.lock.daemon_wake_guard);
+                let wake_active = self.lock_wake_guard_active();
+                let action = self.lock.wake_guard.pointer_release(wake_active);
                 if action == WakeAction::Release {
                     self.lock_send_wake_release();
                 } else if action == WakeAction::Pass && button == 272 {
@@ -2047,7 +2097,8 @@ impl App {
             }
             PointerEventKind::Axis { vertical, .. } => {
                 self.lock.focused_output = Some(output_id);
-                let action = self.lock.wake_guard.wheel(self.lock.daemon_wake_guard);
+                let wake_active = self.lock_wake_guard_active();
+                let action = self.lock.wake_guard.wheel(wake_active);
                 if action == WakeAction::Wake {
                     self.lock_send_wake(now);
                     self.lock_update_cursor(conn, false);
@@ -2056,6 +2107,7 @@ impl App {
                     if changed {
                         self.lock_redraw_all();
                     }
+                    self.lock_send_activity(now);
                     self.lock_pointer_axis(index, x, y, &vertical, now);
                     self.lock_update_cursor(conn, false);
                 }
@@ -2071,7 +2123,8 @@ impl App {
         event: &KeyEvent,
     ) {
         let now = Instant::now();
-        let action = self.lock.wake_guard.key_press(self.lock.daemon_wake_guard);
+        let wake_active = self.lock_wake_guard_active();
+        let action = self.lock.wake_guard.key_press(wake_active);
         match action {
             WakeAction::Wake => {
                 self.lock_send_wake(now);
@@ -2081,6 +2134,7 @@ impl App {
             WakeAction::Consume | WakeAction::Release => return,
             WakeAction::Pass => {}
         }
+        self.lock_send_activity(now);
         if self.lock_power_key(event, now) {
             self.lock_update_cursor(conn, false);
             return;
@@ -2136,13 +2190,14 @@ impl App {
     }
 
     pub(super) fn lock_key_repeat(&mut self, conn: &Connection, event: &KeyEvent) {
-        if self.lock.daemon_wake_guard && !self.lock.wake_guard.used() {
+        if self.lock_wake_guard_active() && !self.lock.wake_guard.used() {
             return;
         }
         if self.state.ui.power_open {
             return;
         }
         let now = Instant::now();
+        self.lock_send_activity(now);
         if self.lock_control_key(event, now, true) {
             self.lock_update_cursor(conn, false);
             return;
@@ -2172,7 +2227,8 @@ impl App {
     }
 
     pub(super) fn lock_key_release(&mut self, _event: &KeyEvent) {
-        let action = self.lock.wake_guard.key_release(self.lock.daemon_wake_guard);
+        let wake_active = self.lock_wake_guard_active();
+        let action = self.lock.wake_guard.key_release(wake_active);
         if action == WakeAction::Release {
             self.lock_send_wake_release();
         }

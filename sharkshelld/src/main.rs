@@ -705,7 +705,7 @@ fn main() {
     serve(None)
 }
 
-fn hold_power_key_inhibitor() -> Option<OwnedFd> {
+fn hold_inhibitor(what: &'static str, reason: &'static str) -> Option<OwnedFd> {
     zbus::block_on(async {
         let connection = zbus::Connection::system().await.ok()?;
         let reply = connection
@@ -714,18 +714,27 @@ fn hold_power_key_inhibitor() -> Option<OwnedFd> {
                 "/org/freedesktop/login1",
                 Some("org.freedesktop.login1.Manager"),
                 "Inhibit",
-                &(
-                    "handle-power-key",
-                    "sharkshell",
-                    "Power key handling is owned by sharkshell",
-                    "block",
-                ),
+                &(what, "sharkshell", reason, "block"),
             )
             .await
             .ok()?;
         let fd: zbus::OwnedFd = reply.body().deserialize().ok()?;
         Some(OwnedFd::from(fd))
     })
+}
+
+fn hold_power_key_inhibitor() -> Option<OwnedFd> {
+    hold_inhibitor(
+        "handle-power-key",
+        "Power key handling is owned by sharkshell",
+    )
+}
+
+fn hold_lid_switch_inhibitor() -> Option<OwnedFd> {
+    hold_inhibitor(
+        "handle-lid-switch",
+        "Lid switch handling is owned by sharkshell",
+    )
 }
 
 fn serve(child: Option<Child>) -> ! {
@@ -831,6 +840,10 @@ fn serve(child: Option<Child>) -> ! {
     {
         let idle_tx = idle_tx.clone();
         thread::spawn(move || input_loop(idle_tx));
+    }
+    {
+        let idle_tx = idle_tx.clone();
+        thread::spawn(move || lid_loop(idle_tx));
     }
     {
         let ctx = ctx.clone();
@@ -2517,13 +2530,134 @@ fn open_joystick(path: &Path) -> Option<InputDevice> {
     })
 }
 
+fn lid_loop(idle_tx: mpsc::Sender<Value>) {
+    loop {
+        let mut device = None;
+        if let Ok(entries) = fs::read_dir("/dev/input") {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().to_string();
+                if !name.starts_with("event") {
+                    continue;
+                }
+                if let Some((fd, closed)) = open_lid_switch(&path) {
+                    device = Some((fd, closed));
+                    break;
+                }
+            }
+        }
+        let Some((fd, mut last_closed)) = device else {
+            thread::sleep(Duration::from_secs(2));
+            continue;
+        };
+        let _inhibitor = hold_lid_switch_inhibitor();
+        if last_closed {
+            let _ = idle_tx.send(json!({"op": "idle.lid", "closed": true}));
+        }
+        loop {
+            let mut poll = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ready = unsafe { libc::poll(&mut poll, 1, 1000) };
+            if ready < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            if ready == 0 {
+                continue;
+            }
+            if poll.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                break;
+            }
+            if poll.revents & libc::POLLIN == 0 {
+                continue;
+            }
+            let mut buf = [0u8; 24 * 64];
+            let count = unsafe {
+                libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len())
+            };
+            if count < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock {
+                    continue;
+                }
+                break;
+            }
+            if count == 0 {
+                continue;
+            }
+            for chunk in buf[..count as usize].chunks_exact(24) {
+                let kind = u16::from_ne_bytes([chunk[16], chunk[17]]);
+                let code = u16::from_ne_bytes([chunk[18], chunk[19]]);
+                let value = i32::from_ne_bytes([chunk[20], chunk[21], chunk[22], chunk[23]]);
+                if kind == EV_SW && code == SW_LID {
+                    let closed = value != 0;
+                    if closed != last_closed {
+                        last_closed = closed;
+                        let _ = idle_tx.send(json!({"op": "idle.lid", "closed": closed}));
+                    }
+                }
+            }
+        }
+        unsafe {
+            libc::close(fd);
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn open_lid_switch(path: &Path) -> Option<(libc::c_int, bool)> {
+    let name = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let fd = unsafe {
+        libc::open(
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return None;
+    }
+    let mut switches = [0u8; 96];
+    let read_switches = unsafe {
+        libc::ioctl(
+            fd,
+            eviocgbit(EV_SW as u32, switches.len() as u32),
+            switches.as_mut_ptr(),
+        )
+    } >= 0;
+    if !read_switches || !bit_set(&switches, SW_LID as u32) {
+        unsafe {
+            libc::close(fd);
+        }
+        return None;
+    }
+    let mut state = [0u8; 8];
+    let closed = if unsafe { libc::ioctl(fd, eviocgsw(state.len() as u32), state.as_mut_ptr()) } >= 0
+    {
+        bit_set(&state, SW_LID as u32)
+    } else {
+        false
+    };
+    Some((fd, closed))
+}
+
 const EV_KEY: u16 = 0x01;
 const EV_ABS: u16 = 0x03;
 const EV_REL: u16 = 0x02;
+const EV_SW: u16 = 0x05;
+const SW_LID: u16 = 0;
 
 fn eviocgbit(event_type: u32, length: u32) -> libc::c_ulong {
     const READ: u32 = 2;
     ((READ << 30) | (length << 16) | ((b'E' as u32) << 8) | (0x20 + event_type)) as libc::c_ulong
+}
+
+fn eviocgsw(length: u32) -> libc::c_ulong {
+    const READ: u32 = 2;
+    ((READ << 30) | (length << 16) | ((b'E' as u32) << 8) | 0x1b) as libc::c_ulong
 }
 
 fn bit_set(bits: &[u8], index: u32) -> bool {
