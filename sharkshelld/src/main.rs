@@ -44,6 +44,7 @@ mod perf;
 mod settings;
 mod settings_state;
 mod ui_state;
+mod vis_audio;
 mod visualizer;
 mod wallpaper;
 mod wallpaper_media;

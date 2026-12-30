@@ -153,7 +153,6 @@ Singleton {
   readonly property bool visualizerAvailable: root.visualizerSharkvisAvailable || root.visualizerCavaAvailable
   readonly property string visualizerCacheHome: Quickshell.env("XDG_CACHE_HOME") || (Quickshell.env("HOME") + "/.cache")
   readonly property string visualizerCacheDir: root.visualizerCacheHome + "/sharkshell"
-  readonly property string visualizerLocalSharkvis: "/mnt/ssd/My-Files/Projects/linux stuff/sharkvis/target/release/sharkvis"
   property int audioVol: -1
   property bool audioMuted: false
   property int audioMicVol: -1
@@ -735,14 +734,6 @@ Singleton {
       out.push(base + (target - base) * (1 - k))
     }
     return out
-  }
-
-  function visualizerCommand(mode, bars) {
-    const cfg = root.visualizerCacheDir + "/cava.conf"
-    const fps = Math.max(1, root.visualizerRenderFps)
-    const sharkvis = "if [ -x \"" + root.visualizerLocalSharkvis + "\" ]; then exec \"" + root.visualizerLocalSharkvis + "\" --raw --raw-mode \"" + mode + "\" --bars " + bars + " --fps " + fps + "; elif command -v sharkvis >/dev/null 2>&1; then exec sharkvis --raw --raw-mode \"" + mode + "\" --bars " + bars + " --fps " + fps + "; fi"
-    const cava = "if command -v cava >/dev/null 2>&1; then exec cava -p \"" + cfg + "\"; fi"
-    return sharkvis + "; " + cava + "; exit 0"
   }
 
   function notifUpdateCenterRow(index, row) {

@@ -1,7 +1,3 @@
-use std::env;
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -9,8 +5,6 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::{settings, Ctx};
-
-const LOCAL_SHARKVIS: &str = "/mnt/ssd/My-Files/Projects/linux stuff/sharkvis/target/release/sharkvis";
 
 struct VisState {
     mode: String,
@@ -21,10 +15,7 @@ struct VisState {
     wave_smoothing: f64,
     topbar: bool,
     follow_music: bool,
-    sharkvis: bool,
-    cava: bool,
     published: String,
-    cava_sig: String,
 }
 
 static VIS: OnceLock<Mutex<VisState>> = OnceLock::new();
@@ -40,10 +31,7 @@ fn state() -> &'static Mutex<VisState> {
             wave_smoothing: 0.5,
             topbar: false,
             follow_music: false,
-            sharkvis: false,
-            cava: false,
             published: String::new(),
-            cava_sig: String::new(),
         })
     })
 }
@@ -52,52 +40,11 @@ fn lock_state() -> MutexGuard<'static, VisState> {
     state().lock().unwrap_or_else(|error| error.into_inner())
 }
 
-fn is_executable(path: &Path) -> bool {
-    fs::metadata(path)
-        .map(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
-        .unwrap_or(false)
-}
-
-fn has_in_path(name: &str) -> bool {
-    env::var_os("PATH")
-        .map(|paths| env::split_paths(&paths).any(|dir| is_executable(&dir.join(name))))
-        .unwrap_or(false)
-}
-
-fn backend_available() -> (bool, bool) {
-    let sharkvis = is_executable(Path::new(LOCAL_SHARKVIS)) || has_in_path("sharkvis");
-    let cava = has_in_path("cava");
-    (sharkvis, cava)
-}
-
 fn render_fps(fps: i64) -> i64 {
     fps.clamp(1, 60).min(30)
 }
 
-fn cava_conf(bars: i64, fps: i64) -> String {
-    format!(
-        "[general]\nbars = {}\nframerate = {}\n[input]\nmethod = pulse\nsource = auto\n[output]\nmethod = raw\nraw_target = /dev/stdout\ndata_format = ascii\nascii_max_range = 100\nbar_delimiter = 59\nframe_delimiter = 10\n",
-        bars,
-        render_fps(fps)
-    )
-}
-
-fn cava_conf_path() -> PathBuf {
-    crate::cache_dir().join("sharkshell/cava.conf")
-}
-
-fn write_cava(bars: i64, fps: i64) {
-    let path = cava_conf_path();
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let text = cava_conf(bars, fps);
-    if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
-        let _ = fs::write(&path, text);
-    }
-}
-
-fn load_settings(state: &mut VisState, force_cava: bool) -> bool {
+fn load_settings(state: &mut VisState) -> bool {
     let doc = settings::load();
     let mut changed = false;
     if let Some(mode) = settings::get_str(&doc, "visualizer", "mode") {
@@ -149,12 +96,6 @@ fn load_settings(state: &mut VisState, force_cava: bool) -> bool {
             changed = true;
         }
     }
-    let cava_sig = format!("{}:{}", state.bars, state.fps);
-    if force_cava || state.cava_sig != cava_sig {
-        write_cava(state.bars, state.fps);
-        state.cava_sig = cava_sig;
-        changed = true;
-    }
     changed
 }
 
@@ -172,8 +113,8 @@ fn snapshot(state: &VisState) -> Value {
         "wave_smoothing": state.wave_smoothing,
         "topbar": state.topbar,
         "follow_music": state.follow_music,
-        "sharkvis_available": state.sharkvis,
-        "cava_available": state.cava,
+        "sharkvis_available": true,
+        "cava_available": false,
     })
 }
 
@@ -232,7 +173,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
         }
         _ => {}
     }
-    load_settings(&mut state, false);
+    load_settings(&mut state);
     publish(ctx, &mut state);
     true
 }
@@ -241,13 +182,8 @@ pub fn run(ctx: Ctx) {
     loop {
         {
             let mut state = lock_state();
-            let (sharkvis, cava) = backend_available();
-            let backends_changed =
-                state.sharkvis != sharkvis || state.cava != cava;
-            state.sharkvis = sharkvis;
-            state.cava = cava;
-            let changed = load_settings(&mut state, false);
-            if changed || backends_changed {
+            let changed = load_settings(&mut state);
+            if changed {
                 publish(&ctx, &mut state);
             }
         }

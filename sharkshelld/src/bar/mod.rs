@@ -20,8 +20,8 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -83,9 +83,7 @@ use settings_menu::{
     draw_settings_menu, send_daemon, spawn_ipc, SettingsHit, SettingsHub,
     SettingsLayout, SettingsOutcome, CARD_HEIGHT, CARD_SURFACE_HEIGHT, CARD_WIDTH,
 };
-use model::{
-    clamp_pct, write_cava_conf, AudioState, BatteryState, DaemonState, VisMode, VisSettings,
-};
+use model::{AudioState, BatteryState, DaemonState, VisMode, VisSettings};
 use tray::{MenuEntry, TrayItem};
 use osd::{
     draw_brightness_surface, draw_keyboard_brightness_surface, draw_volume_surface,
@@ -918,6 +916,19 @@ struct TrayMenuBackdrop {
     configured: bool,
 }
 
+struct VisWorker {
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl VisWorker {
+    fn is_finished(&self) -> bool {
+        self.handle
+            .as_ref()
+            .map_or(true, |handle| handle.is_finished())
+    }
+}
+
 struct VisRuntime {
     settings: VisSettings,
     levels: Vec<f64>,
@@ -931,7 +942,7 @@ struct VisRuntime {
     last_display: Option<Instant>,
     hide_deadline: Option<Instant>,
     restart_deadline: Option<Instant>,
-    child: Option<Child>,
+    worker: Option<VisWorker>,
     generation: u64,
     wanted: bool,
     visualizer_available: bool,
@@ -941,7 +952,6 @@ impl VisRuntime {
     fn new() -> Self {
         let mut settings = VisSettings::default();
         settings.load_from_settings();
-        let _ = write_cava_conf(&settings);
         let visualizer_available = backend_available();
         VisRuntime {
             settings,
@@ -956,7 +966,7 @@ impl VisRuntime {
             last_display: None,
             hide_deadline: None,
             restart_deadline: None,
-            child: None,
+            worker: None,
             generation: 0,
             wanted: false,
             visualizer_available,
@@ -980,20 +990,7 @@ impl VisRuntime {
 }
 
 fn backend_available() -> bool {
-    let local = Path::new("/mnt/ssd/My-Files/Projects/linux stuff/sharkvis/target/release/sharkvis");
-    if local.is_file() {
-        return true;
-    }
-    let path_dirs = env::var("PATH").unwrap_or_default();
-    for dir in path_dirs.split(':') {
-        if dir.is_empty() {
-            continue;
-        }
-        if Path::new(dir).join("sharkvis").is_file() || Path::new(dir).join("cava").is_file() {
-            return true;
-        }
-    }
-    false
+    true
 }
 
 struct App {
@@ -4773,9 +4770,8 @@ impl App {
     fn stop_vis_process(&mut self) {
         self.vis.generation += 1;
         self.vis.restart_deadline = None;
-        if let Some(mut child) = self.vis.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(worker) = self.vis.worker.take() {
+            worker.stop.store(true, Ordering::SeqCst);
         }
     }
 
@@ -4794,68 +4790,38 @@ impl App {
     }
 
     fn spawn_vis_process(&mut self) {
-        let script = self.vis.settings.command();
-        let mut command = if env::var("SHARKSHELL_DAEMON").ok().as_deref() == Some("1") {
-            let mut c = Command::new("sharkshelld");
-            c.arg("spawn").arg("--").arg("sh").arg("-c").arg(&script);
-            c
-        } else {
-            let mut c = Command::new("sh");
-            c.arg("-c").arg(&script);
-            c
-        };
-        command.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let child = command.spawn();
-        let Ok(mut child) = child else {
-            return;
-        };
-        let stdout = child.stdout.take();
         self.vis.generation += 1;
         let generation = self.vis.generation;
-        self.vis.child = Some(child);
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let mode = crate::vis_audio::parse_mode(self.vis.settings.mode.as_str());
+        let bars = self.vis.settings.bars.max(1) as usize;
+        let fps = self.vis.settings.render_fps().clamp(1, 60) as u32;
+        let tx = self.event_tx.clone();
+        let handle = thread::spawn(move || {
+            crate::vis_audio::run(mode, bars, fps, &worker_stop, |arr| {
+                let _ = tx.send(AppEvent::VisFrame(generation, arr));
+            });
+            let _ = tx.send(AppEvent::VisExit(generation));
+        });
+        self.vis.worker = Some(VisWorker {
+            stop,
+            handle: Some(handle),
+        });
         self.vis.last_restart = Some(Instant::now());
         self.vis.last_frame = Some(Instant::now());
         self.vis.restart_deadline = None;
-        let tx = self.event_tx.clone();
-        thread::spawn(move || {
-            if let Some(stdout) = stdout {
-                let mut reader = BufReader::new(stdout);
-                let mut line = String::new();
-                loop {
-                    line.clear();
-                    match reader.read_line(&mut line) {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) => {
-                            let mut arr = Vec::new();
-                            for part in line.trim().split(';') {
-                                if let Ok(v) = part.trim().parse::<i64>() {
-                                    arr.push(clamp_pct(v) as f64);
-                                }
-                            }
-                            if arr.is_empty() {
-                                continue;
-                            }
-                            if tx.send(AppEvent::VisFrame(generation, arr)).is_err() {
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
-            let _ = tx.send(AppEvent::VisExit(generation));
-        });
     }
 
     fn handle_vis_exit(&mut self, generation: u64) {
         if generation != self.vis.generation {
             return;
         }
-        if let Some(child) = self.vis.child.as_mut() {
-            let _ = child.try_wait();
+        if let Some(worker) = self.vis.worker.take() {
+            if let Some(handle) = worker.handle {
+                let _ = handle.join();
+            }
         }
-        self.vis.child = None;
         self.vis.hide_deadline = None;
         self.vis.clear_visual();
         self.clock.reset_vis();
@@ -4866,7 +4832,7 @@ impl App {
     }
 
     fn handle_vis_frame(&mut self, generation: u64, arr: Vec<f64>) {
-        if generation != self.vis.generation || self.vis.child.is_none() {
+        if generation != self.vis.generation || self.vis.worker.is_none() {
             return;
         }
         let now = Instant::now();
@@ -5514,9 +5480,6 @@ impl App {
                 let mode_changed = old_mode != self.vis.settings.mode;
                 let bars_changed = old_bars != self.vis.settings.bars;
                 let fps_changed = old_fps != self.vis.settings.fps;
-                if bars_changed || fps_changed {
-                    let _ = write_cava_conf(&self.vis.settings);
-                }
                 if mode_changed || bars_changed || fps_changed {
                     self.restart_vis();
                 }
@@ -5534,7 +5497,7 @@ impl App {
         if let Some(deadline) = self.vis.restart_deadline {
             if now >= deadline {
                 self.vis.restart_deadline = None;
-                if self.vis.wanted && self.vis.child.is_none() {
+                if self.vis.wanted && self.vis.worker.is_none() {
                     self.spawn_vis_process();
                 }
             }
@@ -5570,7 +5533,7 @@ impl App {
             }
         }
         if self.vis.wanted {
-            if self.vis.child.is_none() {
+            if self.vis.worker.is_none() {
                 if now.duration_since(self.last_process_check) >= Duration::from_millis(100) {
                     self.last_process_check = now;
                     let throttled = self
@@ -5583,17 +5546,20 @@ impl App {
                     }
                 }
             } else {
-                if let Some(child) = self.vis.child.as_mut() {
-                    if let Ok(Some(_)) = child.try_wait() {
-                        self.vis.child = None;
-                        self.vis.hide_deadline = None;
-                        self.vis.clear_visual();
-                        self.clock.reset_vis();
-                        if self.clock_surface.is_some() {
-                            self.redraw_clock();
-                        }
-                        dirty = true;
+                if self
+                    .vis
+                    .worker
+                    .as_ref()
+                    .is_some_and(|worker| worker.is_finished())
+                {
+                    self.vis.worker = None;
+                    self.vis.hide_deadline = None;
+                    self.vis.clear_visual();
+                    self.clock.reset_vis();
+                    if self.clock_surface.is_some() {
+                        self.redraw_clock();
                     }
+                    dirty = true;
                 }
                 if let Some(last_frame) = self.vis.last_frame {
                     let since_frame = now.duration_since(last_frame);
@@ -5662,7 +5628,7 @@ impl App {
             );
         }
         if self.vis.wanted {
-            if self.vis.child.is_none() {
+            if self.vis.worker.is_none() {
                 delay = delay.min(Duration::from_millis(100));
             } else {
                 delay = delay.min(Duration::from_millis(500));

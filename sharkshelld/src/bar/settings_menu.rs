@@ -978,20 +978,7 @@ fn file_stamp(path: &Path) -> Option<(u128, u64)> {
 }
 
 fn visualizer_backend_available() -> bool {
-    let local = Path::new("/mnt/ssd/My-Files/Projects/linux stuff/sharkvis/target/release/sharkvis");
-    if local.is_file() {
-        return true;
-    }
-    let path_dirs = env::var("PATH").unwrap_or_default();
-    for dir in path_dirs.split(':') {
-        if dir.is_empty() {
-            continue;
-        }
-        if Path::new(dir).join("sharkvis").is_file() || Path::new(dir).join("cava").is_file() {
-            return true;
-        }
-    }
-    false
+    true
 }
 
 pub fn scan_icon_themes() -> Vec<(String, String)> {
@@ -3118,7 +3105,7 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
             if !data.visualizer_available {
                 items.push(PageItem::Message {
                     icon: "error",
-                    label: "Install sharkvis or cava to use this feature",
+                    label: "Visualizer is currently unavailable",
                 });
             } else {
                 let vis = &data.visualizer;

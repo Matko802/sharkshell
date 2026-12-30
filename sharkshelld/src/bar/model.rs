@@ -1855,25 +1855,6 @@ impl VisSettings {
         }
     }
 
-    pub fn cava_conf_text(&self) -> String {
-        format!(
-            "[general]\nbars = {}\nframerate = {}\n[input]\nmethod = pulse\nsource = auto\n[output]\nmethod = raw\nraw_target = /dev/stdout\ndata_format = ascii\nascii_max_range = 100\nbar_delimiter = 59\nframe_delimiter = 10\n",
-            self.bars,
-            self.render_fps()
-        )
-    }
-
-    pub fn command(&self) -> String {
-        let cfg = crate::cache_dir().join("sharkshell/cava.conf");
-        let cfg = cfg.to_string_lossy();
-        let mode = self.mode.as_str();
-        let fps = self.render_fps();
-        let bars = self.bars;
-        format!(
-            "if [ -x \"/mnt/ssd/My-Files/Projects/linux stuff/sharkvis/target/release/sharkvis\" ]; then exec \"/mnt/ssd/My-Files/Projects/linux stuff/sharkvis/target/release/sharkvis\" --raw --raw-mode \"{mode}\" --bars {bars} --fps {fps}; elif command -v sharkvis >/dev/null 2>&1; then exec sharkvis --raw --raw-mode \"{mode}\" --bars {bars} --fps {fps}; fi; if command -v cava >/dev/null 2>&1; then exec cava -p \"{cfg}\"; fi; exit 0"
-        )
-    }
-
     pub fn stabilize(&self, prev: &[f64], next: &[f64]) -> Vec<f64> {
         if next.is_empty() {
             return next.to_vec();
@@ -1897,16 +1878,6 @@ impl VisSettings {
         self.mode = self.mode.next();
         self.persist("mode");
     }
-}
-
-pub fn write_cava_conf(settings: &VisSettings) -> std::io::Result<()> {
-    let dir = crate::cache_dir().join("sharkshell");
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(dir.join("cava.conf"), settings.cava_conf_text())
-}
-
-pub fn clamp_pct(value: i64) -> i64 {
-    value.clamp(0, 100)
 }
 
 #[cfg(test)]
