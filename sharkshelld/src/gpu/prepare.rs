@@ -1,8 +1,16 @@
 use std::cmp::Reverse;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tiny_skia::Pixmap;
 
 use super::scene::{Command, Filter, Scene};
+
+static NEXT_ATLAS_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn next_atlas_generation() -> u64 {
+    NEXT_ATLAS_GENERATION.fetch_add(1, Ordering::Relaxed)
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -36,16 +44,55 @@ pub fn vertex_bytes(vertices: &[Vertex]) -> &[u8] {
     }
 }
 
+#[derive(Clone)]
+enum EntrySource {
+    Glyph(Rc<[u8]>),
+    Pixmap(Rc<Pixmap>),
+}
+
+impl PartialEq for EntrySource {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (EntrySource::Glyph(a), EntrySource::Glyph(b)) => Rc::ptr_eq(a, b),
+            (EntrySource::Pixmap(a), EntrySource::Pixmap(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for EntrySource {}
+
+#[derive(Clone)]
+struct AtlasKey {
+    source: EntrySource,
+    w: u32,
+    h: u32,
+    kind: EntryKind,
+}
+
+impl PartialEq for AtlasKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.w == other.w
+            && self.h == other.h
+            && self.kind == other.kind
+            && self.source == other.source
+    }
+}
+
+impl Eq for AtlasKey {}
+
 pub struct PreparedScene {
     pub vertices: Vec<Vertex>,
     pub atlas_w: u32,
     pub atlas_h: u32,
     pub atlas_data: Vec<u8>,
+    pub atlas_generation: u64,
     entries: Vec<Entry>,
     command_entries: Vec<Option<usize>>,
     previous_entries: Vec<Option<usize>>,
     placements: Vec<Placement>,
     order: Vec<usize>,
+    atlas_keys: Vec<AtlasKey>,
 }
 
 impl Default for PreparedScene {
@@ -55,28 +102,18 @@ impl Default for PreparedScene {
             atlas_w: 1,
             atlas_h: 1,
             atlas_data: Vec::new(),
+            atlas_generation: 0,
             entries: Vec::new(),
             command_entries: Vec::new(),
             previous_entries: Vec::new(),
             placements: Vec::new(),
             order: Vec::new(),
+            atlas_keys: Vec::new(),
         }
     }
 }
 
 impl PreparedScene {
-    pub fn trim(&mut self) {
-        self.vertices = Vec::new();
-        self.atlas_w = 1;
-        self.atlas_h = 1;
-        self.atlas_data = Vec::new();
-        self.entries = Vec::new();
-        self.command_entries = Vec::new();
-        self.previous_entries = Vec::new();
-        self.placements = Vec::new();
-        self.order = Vec::new();
-    }
-
     pub fn prepare(
         &mut self,
         scene: &Scene,
@@ -93,6 +130,7 @@ impl PreparedScene {
         self.command_entries.resize(scene.commands.len(), None);
         self.previous_entries.clear();
         self.previous_entries.resize(scene.commands.len(), None);
+        let mut keys = Vec::new();
         for (idx, command) in scene.commands.iter().enumerate() {
             match command {
                 Command::Glyph { w, h, data, .. } => {
@@ -104,6 +142,12 @@ impl PreparedScene {
                     self.entries.push(Entry {
                         command: idx,
                         which: 0,
+                        w,
+                        h,
+                        kind: EntryKind::Alpha,
+                    });
+                    keys.push(AtlasKey {
+                        source: EntrySource::Glyph(Rc::clone(data)),
                         w,
                         h,
                         kind: EntryKind::Alpha,
@@ -122,6 +166,12 @@ impl PreparedScene {
                     self.entries.push(Entry {
                         command: idx,
                         which: 0,
+                        w,
+                        h,
+                        kind: EntryKind::Rgba,
+                    });
+                    keys.push(AtlasKey {
+                        source: EntrySource::Pixmap(Rc::clone(pixmap)),
                         w,
                         h,
                         kind: EntryKind::Rgba,
@@ -145,6 +195,12 @@ impl PreparedScene {
                             h: ah,
                             kind: EntryKind::Rgba,
                         });
+                        keys.push(AtlasKey {
+                            source: EntrySource::Pixmap(Rc::clone(active)),
+                            w: aw,
+                            h: ah,
+                            kind: EntryKind::Rgba,
+                        });
                         self.command_entries[idx] = Some(entry_idx);
                     }
                     let pw = previous.width();
@@ -161,13 +217,19 @@ impl PreparedScene {
                             h: ph,
                             kind: EntryKind::Rgba,
                         });
+                        keys.push(AtlasKey {
+                            source: EntrySource::Pixmap(Rc::clone(previous)),
+                            w: pw,
+                            h: ph,
+                            kind: EntryKind::Rgba,
+                        });
                         self.previous_entries[idx] = Some(entry_idx);
                     }
                 }
                 _ => {}
             }
         }
-        self.rebuild_atlas(scene, max_tex)?;
+        self.rebuild_atlas(scene, max_tex, keys)?;
         let aw = self.atlas_w as f32;
         let ah = self.atlas_h as f32;
         let tw = target_w as f32;
@@ -401,16 +463,16 @@ impl PreparedScene {
                     let ap = self.placements[active_entry];
                     let pp = self.placements[previous_entry];
                     let active_uv = [
-                        ap.x as f32 / aw,
-                        ap.y as f32 / ah,
-                        (ap.x + ap.w) as f32 / aw,
-                        (ap.y + ap.h) as f32 / ah,
+                        (ap.x as f32 + 0.5) / aw,
+                        (ap.y as f32 + 0.5) / ah,
+                        ((ap.x + ap.w) as f32 - 0.5) / aw,
+                        ((ap.y + ap.h) as f32 - 0.5) / ah,
                     ];
                     let previous_uv = [
-                        pp.x as f32 / aw,
-                        pp.y as f32 / ah,
-                        (pp.x + pp.w) as f32 / aw,
-                        (pp.y + pp.h) as f32 / ah,
+                        (pp.x as f32 + 0.5) / aw,
+                        (pp.y as f32 + 0.5) / ah,
+                        ((pp.x + pp.w) as f32 - 0.5) / aw,
+                        ((pp.y + pp.h) as f32 - 0.5) / ah,
                     ];
                     push_quad_inner(
                         &mut self.vertices,
@@ -477,13 +539,23 @@ impl PreparedScene {
         Ok(())
     }
 
-    fn rebuild_atlas(&mut self, scene: &Scene, max_tex: u32) -> Result<(), String> {
+    fn rebuild_atlas(
+        &mut self,
+        scene: &Scene,
+        max_tex: u32,
+        keys: Vec<AtlasKey>,
+    ) -> Result<(), String> {
+        if keys == self.atlas_keys && !self.atlas_data.is_empty() {
+            return Ok(());
+        }
         if self.entries.is_empty() {
             self.atlas_w = 1;
             self.atlas_h = 1;
             self.atlas_data.clear();
             self.atlas_data.resize(4, 0);
             self.placements.clear();
+            self.atlas_keys = keys;
+            self.atlas_generation = next_atlas_generation();
             return Ok(());
         }
         let mut width = 256u32;
@@ -555,6 +627,8 @@ impl PreparedScene {
         }
         self.atlas_w = width;
         self.atlas_h = height;
+        self.atlas_keys = keys;
+        self.atlas_generation = next_atlas_generation();
         Ok(())
     }
 
@@ -568,7 +642,7 @@ struct Placement {
     h: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum EntryKind {
     Rgba,
     Alpha,
@@ -869,16 +943,16 @@ mod tests {
         let aw = prepared.atlas_w as f32;
         let ah = prepared.atlas_h as f32;
         let active_uv = [
-            active_placement.x as f32 / aw,
-            active_placement.y as f32 / ah,
-            (active_placement.x + active_placement.w) as f32 / aw,
-            (active_placement.y + active_placement.h) as f32 / ah,
+            (active_placement.x as f32 + 0.5) / aw,
+            (active_placement.y as f32 + 0.5) / ah,
+            ((active_placement.x + active_placement.w) as f32 - 0.5) / aw,
+            ((active_placement.y + active_placement.h) as f32 - 0.5) / ah,
         ];
         let previous_uv = [
-            previous_placement.x as f32 / aw,
-            previous_placement.y as f32 / ah,
-            (previous_placement.x + previous_placement.w) as f32 / aw,
-            (previous_placement.y + previous_placement.h) as f32 / ah,
+            (previous_placement.x as f32 + 0.5) / aw,
+            (previous_placement.y as f32 + 0.5) / ah,
+            ((previous_placement.x + previous_placement.w) as f32 - 0.5) / aw,
+            ((previous_placement.y + previous_placement.h) as f32 - 0.5) / ah,
         ];
         for vertex in &prepared.vertices {
             assert_eq!(vertex.rect, [64.0, 32.0, 64.0, 32.0]);
@@ -927,5 +1001,48 @@ mod tests {
         assert_ne!(prepared.vertices[0].uv, prepared.vertices[0].uv2);
         assert_eq!(prepared.vertices[0].params[0], 8.0);
         assert_eq!(prepared.vertices[0].params[2], 0.0);
+    }
+
+    #[test]
+    fn atlas_generation_reuses_unchanged_sources() {
+        let active = solid(4, 4, [10, 20, 30, 255]);
+        let previous = solid(4, 4, [40, 50, 60, 255]);
+        let target = Pixmap::new(32, 32).unwrap();
+        let scene = Scene {
+            commands: vec![Command::Liquid {
+                active: Rc::clone(&active),
+                previous: Rc::clone(&previous),
+                viewport: [32.0, 32.0],
+                ratios: [1.0, 1.0],
+                cosines: [1.0, 1.0, 1.0],
+                sines: [0.0, 0.0, 0.0],
+                crossfade: 1.0,
+                background: [0, 0, 0, 255],
+                light: false,
+            }],
+        };
+        let mut prepared = PreparedScene::default();
+        prepared.prepare(&scene, &target, 4096).unwrap();
+        let generation = prepared.atlas_generation;
+        let atlas = prepared.atlas_data.clone();
+        prepared.prepare(&scene, &target, 4096).unwrap();
+        assert_eq!(prepared.atlas_generation, generation);
+        assert_eq!(prepared.atlas_data, atlas);
+        let next = solid(4, 4, [70, 80, 90, 255]);
+        let changed = Scene {
+            commands: vec![Command::Liquid {
+                active: Rc::clone(&next),
+                previous: Rc::clone(&previous),
+                viewport: [32.0, 32.0],
+                ratios: [1.0, 1.0],
+                cosines: [1.0, 1.0, 1.0],
+                sines: [0.0, 0.0, 0.0],
+                crossfade: 1.0,
+                background: [0, 0, 0, 255],
+                light: false,
+            }],
+        };
+        prepared.prepare(&changed, &target, 4096).unwrap();
+        assert_ne!(prepared.atlas_generation, generation);
     }
 }

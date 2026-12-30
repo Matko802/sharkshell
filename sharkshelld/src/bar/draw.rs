@@ -793,38 +793,6 @@ impl<'a> Painter<'a> {
         }
     }
 
-    pub(crate) fn draw_text_baseline(
-        &mut self,
-        text: &str,
-        x: f32,
-        baseline_y: f32,
-        size: f32,
-        color: Color,
-    ) -> f32 {
-        let Some(font) = self.text_font() else {
-            return 0.0;
-        };
-        if text.is_empty() || color.a == 0 {
-            return 0.0;
-        }
-        let _ = font;
-        let px = size * self.scale;
-        let baseline = (baseline_y * self.scale + self.offset_y).round();
-        let start_x = x * self.scale + self.offset_x;
-        let mut cursor = start_x;
-        for ch in text.chars() {
-            let Some(glyph) = self.fonts.glyph(false, ch, px) else {
-                continue;
-            };
-            let metrics = glyph.metrics;
-            let gx = (cursor + metrics.xmin as f32).round() as i32;
-            let gy = (baseline - (metrics.ymin as f32 + metrics.height as f32)).round() as i32;
-            self.blend_glyph(metrics, &glyph.bitmap, gx, gy, color);
-            cursor += glyph.advance;
-        }
-        (cursor - start_x) / self.scale
-    }
-
     pub(crate) fn draw_text_left(&mut self, text: &str, x: f32, mid_y: f32, size: f32, color: Color) -> f32 {
         let Some(font) = self.text_font() else {
             return 0.0;

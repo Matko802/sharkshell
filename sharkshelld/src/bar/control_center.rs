@@ -2305,6 +2305,7 @@ impl ControlCenter {
         !daemon.net_connecting.is_empty()
     }
 
+    #[cfg(test)]
     pub fn prepare_layout(
         &mut self,
         daemon: &DaemonState,
@@ -2385,6 +2386,7 @@ impl ControlCenter {
         layout
     }
 
+    #[cfg(test)]
     pub fn layout_params(&self, screen_height: f32, dpr: f32) -> LayoutParams {
         self.layout_params_with_max_height(screen_height, dpr, None)
     }

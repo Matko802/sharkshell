@@ -196,6 +196,7 @@ struct WallpaperSurface {
     buffers: SurfaceBuffers,
     overview_pool: SlotPool,
     overview_buffers: SurfaceBuffers,
+    scratch: Option<Pixmap>,
     pending: bool,
     width: u32,
     height: u32,
@@ -765,6 +766,7 @@ impl App {
             buffers: SurfaceBuffers::new(),
             overview_pool,
             overview_buffers: SurfaceBuffers::new(),
+            scratch: None,
             pending: false,
             width: 0,
             height: 0,
@@ -850,36 +852,35 @@ impl App {
         let full_w = ((surface.width.max(1) as f32) * scale).round().max(1.0) as u32;
         let full_h = ((surface.height.max(1) as f32) * scale).round().max(1.0) as u32;
         let small_overview = overview && surface.viewport.is_some() && liquid_frame.is_none();
-        let (px_w, px_h, index_buf) = if small_overview {
-            let max_dim = full_w.max(full_h);
-            let (overview_w, overview_h) = if max_dim > 360 {
-                let ratio = 360.0 / max_dim as f32;
-                (
-                    ((full_w as f32 * ratio).round() as u32).max(1),
-                    ((full_h as f32 * ratio).round() as u32).max(1),
-                )
-            } else {
-                (full_w, full_h)
-            };
+        let (px_w, px_h, use_overview_buffers) = if small_overview {
+            let (overview_w, overview_h) = overview_buffer_size(full_w, full_h);
+            (overview_w, overview_h, true)
+        } else if liquid_frame.is_some() && surface.viewport.is_some() {
+            let (liquid_w, liquid_h) = liquid_buffer_size(full_w, full_h);
+            (liquid_w, liquid_h, false)
+        } else {
+            (full_w, full_h, false)
+        };
+        let index_buf = if use_overview_buffers {
             let Some(index_buf) = surface.overview_buffers.acquire_with(
                 &mut surface.overview_pool,
-                overview_w,
-                overview_h,
+                px_w,
+                px_h,
                 format,
             ) else {
                 surface.pending = true;
                 return false;
             };
-            (overview_w, overview_h, index_buf)
+            index_buf
         } else {
             let Some(index_buf) = surface
                 .buffers
-                .acquire_with(&mut surface.pool, full_w, full_h, format)
+                .acquire_with(&mut surface.pool, px_w, px_h, format)
             else {
                 surface.pending = true;
                 return false;
             };
-            (full_w, full_h, index_buf)
+            index_buf
         };
         let (media, fade) = if overview {
             (overview_media.as_ref(), None)
@@ -912,6 +913,7 @@ impl App {
                 None => false,
             }
         } else if gpu::active() || liquid_frame.is_some() {
+            let scratch = surface.scratch.take();
             let pixmap = render_pixmap(
                 media,
                 fade,
@@ -919,28 +921,40 @@ impl App {
                 self.bg,
                 self.settings.pos_x,
                 self.settings.pos_y,
-                surface,
+                px_w,
+                px_h,
+                scratch,
             );
-            let src = pixmap.data();
-            let WallpaperSurface { buffers, pool, .. } = surface;
-            match buffers.canvas(index_buf, pool) {
-                Some(canvas) => {
-                    if swap {
-                        for (dst, px) in canvas.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                            dst[0] = px[2];
-                            dst[1] = px[1];
-                            dst[2] = px[0];
-                            dst[3] = px[3];
+            let wrote = {
+                let src = pixmap.data();
+                let canvas = if use_overview_buffers {
+                    surface
+                        .overview_buffers
+                        .canvas(index_buf, &mut surface.overview_pool)
+                } else {
+                    surface.buffers.canvas(index_buf, &mut surface.pool)
+                };
+                match canvas {
+                    Some(canvas) => {
+                        if swap {
+                            for (dst, px) in canvas.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                                dst[0] = px[2];
+                                dst[1] = px[1];
+                                dst[2] = px[0];
+                                dst[3] = px[3];
+                            }
+                        } else {
+                            let len = src.len().min(canvas.len());
+                            canvas[..len].copy_from_slice(&src[..len]);
                         }
-                    } else {
-                        let len = src.len().min(canvas.len());
-                        canvas[..len].copy_from_slice(&src[..len]);
+                        release_canvas(canvas);
+                        true
                     }
-                    release_canvas(canvas);
-                    true
+                    None => false,
                 }
-                None => false,
-            }
+            };
+            surface.scratch = Some(pixmap);
+            wrote
         } else {
             let bg = self.bg;
             let pos_x = self.settings.pos_x;
@@ -975,7 +989,7 @@ impl App {
             wl.set_buffer_scale(surface.scale.max(1));
         }
         wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
-        let attached = if small_overview {
+        let attached = if use_overview_buffers {
             surface.overview_buffers.attach(index_buf, &wl)
         } else {
             surface.buffers.attach(index_buf, &wl)
@@ -1327,6 +1341,26 @@ fn liquid_command(frame: &LiquidFrame) -> GpuCommand {
     }
 }
 
+fn overview_buffer_size(full_w: u32, full_h: u32) -> (u32, u32) {
+    let max_dim = full_w.max(full_h);
+    if max_dim > 360 {
+        let ratio = 360.0 / max_dim as f32;
+        (
+            ((full_w as f32 * ratio).round() as u32).max(1),
+            ((full_h as f32 * ratio).round() as u32).max(1),
+        )
+    } else {
+        (full_w, full_h)
+    }
+}
+
+fn liquid_buffer_size(full_w: u32, full_h: u32) -> (u32, u32) {
+    (
+        ((full_w as f32 * 0.5).round() as u32).max(1),
+        ((full_h as f32 * 0.5).round() as u32).max(1),
+    )
+}
+
 fn render_pixmap(
     media: Option<&Media>,
     fade: Option<&Fade>,
@@ -1334,12 +1368,16 @@ fn render_pixmap(
     bg: BgColor,
     pos_x: f32,
     pos_y: f32,
-    surface: &WallpaperSurface,
+    target_w: u32,
+    target_h: u32,
+    reuse: Option<Pixmap>,
 ) -> Pixmap {
-    let scale = surface.render_scale();
-    let pw = ((surface.width.max(1) as f32) * scale).round().max(1.0) as u32;
-    let ph = ((surface.height.max(1) as f32) * scale).round().max(1.0) as u32;
-    let mut pixmap = Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+    let pw = target_w.max(1);
+    let ph = target_h.max(1);
+    let mut pixmap = match reuse {
+        Some(pixmap) if pixmap.width() == pw && pixmap.height() == ph => pixmap,
+        _ => Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
+    };
     if let Some(frame) = liquid {
         let scene = gpu::Scene {
             commands: vec![liquid_command(frame)],
@@ -1703,7 +1741,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{liquid_active, BgColor};
+    use super::{liquid_active, liquid_buffer_size, overview_buffer_size, BgColor};
 
     #[test]
     fn liquid_requires_follow_music_and_cover() {
@@ -1715,5 +1753,14 @@ mod tests {
     #[test]
     fn background_color_maps_to_liquid_rgba() {
         assert_eq!(BgColor::from_hex("#1a2b3c").rgba(), [0x1a, 0x2b, 0x3c, 255]);
+    }
+
+    #[test]
+    fn liquid_and_overview_buffers_scale_down() {
+        assert_eq!(liquid_buffer_size(3840, 2160), (1920, 1080));
+        assert_eq!(liquid_buffer_size(1366, 768), (683, 384));
+        assert_eq!(liquid_buffer_size(1, 1), (1, 1));
+        assert_eq!(overview_buffer_size(3840, 2160), (360, 203));
+        assert_eq!(overview_buffer_size(320, 200), (320, 200));
     }
 }

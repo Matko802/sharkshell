@@ -58,14 +58,12 @@ impl SessionState {
         matches!(self.phase, LockPhase::Requesting | LockPhase::Locked)
     }
 
+    #[cfg(test)]
     pub fn needs_retry(&self) -> bool {
         self.needs_retry
     }
 
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
-
+    #[cfg(test)]
     pub fn outputs(&self) -> impl Iterator<Item = u32> + '_ {
         self.outputs.iter().copied()
     }
@@ -343,6 +341,7 @@ impl UiSession {
         self.auth_in_progress
     }
 
+    #[cfg(test)]
     pub fn password_len(&self) -> usize {
         self.password.len()
     }
@@ -353,6 +352,7 @@ impl UiSession {
             .unwrap_or(self.password.len())
     }
 
+    #[cfg(test)]
     pub fn password_is_empty(&self) -> bool {
         self.password.is_empty()
     }
@@ -686,7 +686,7 @@ mod tests {
         assert_eq!(state.phase(), LockPhase::Requesting);
         assert!(!state.on_finished(first));
         assert_eq!(state.phase(), LockPhase::Requesting);
-        assert_eq!(state.generation(), second);
+        assert_eq!(state.generation, second);
         assert_eq!(state.on_locked(second), Some(Vec::new()));
     }
 

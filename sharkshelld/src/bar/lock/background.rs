@@ -1328,10 +1328,48 @@ impl LockBackground {
             return;
         }
         let liquid_ready = liquid_active(state) && self.liquid.is_ready();
-        let source = self.source_key(state, liquid_ready, width, height);
         let background = lock_background(&state.theme);
         let background = [background.r, background.g, background.b, background.a];
         let scrim = scrim_alpha(state);
+        let blur_enabled = state.lock_blur_enabled && content_shown;
+        if liquid_ready && !blur_enabled {
+            if let Some(frame) = self.liquid.frame(state, [width, height]) {
+                let full_w = (width * scale).round().max(1.0);
+                let full_h = (height * scale).round().max(1.0);
+                let mut commands = Vec::with_capacity(3);
+                commands.push(GpuCommand::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: full_w,
+                    h: full_h,
+                    color: background,
+                });
+                commands.push(GpuCommand::Liquid {
+                    active: frame.active,
+                    previous: frame.previous,
+                    viewport: frame.viewport,
+                    ratios: frame.ratios,
+                    cosines: frame.cosines,
+                    sines: frame.sines,
+                    crossfade: frame.crossfade,
+                    background: frame.background,
+                    light: frame.light,
+                });
+                if scrim > 0 {
+                    commands.push(GpuCommand::Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: full_w,
+                        h: full_h,
+                        color: [0, 0, 0, scrim],
+                    });
+                }
+                let scene = gpu::Scene { commands };
+                gpu::draw_scene(&scene, dest);
+                return;
+            }
+        }
+        let source = self.source_key(state, liquid_ready, width, height);
         let sharp_key = SharpKey {
             source: source.clone(),
             width: width.to_bits(),
@@ -1341,7 +1379,6 @@ impl LockBackground {
             background,
             scrim,
         };
-        let blur_enabled = state.lock_blur_enabled && content_shown;
         let blur_source = blur_enabled
             .then(|| self.blur_source_key(state, liquid_ready, width, height))
             .flatten();

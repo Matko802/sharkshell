@@ -1141,17 +1141,6 @@ impl App {
         }
     }
 
-    fn lock_flush_control_sliders(&mut self, now: Instant) -> Option<Duration> {
-        for message in self.lock.control_sliders.flush_due(now) {
-            send_daemon(message);
-        }
-        self.lock.control_sliders.next_due().map(|deadline| {
-            deadline
-                .saturating_duration_since(now)
-                .max(Duration::from_millis(1))
-        })
-    }
-
     fn lock_apply_control_outcome(
         &mut self,
         outcome: ActionOutcome,

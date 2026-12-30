@@ -100,18 +100,6 @@ struct Job {
     kind: String,
 }
 
-#[derive(PartialEq, Eq)]
-enum ConfigKey {
-    Path(PathBuf),
-    Name(String),
-}
-
-#[derive(PartialEq, Eq)]
-struct ShellKey {
-    session: Option<String>,
-    config: ConfigKey,
-}
-
 const CLIENT_COMMANDS: [&str; 3] = ["ipc", "kill", "list"];
 
 fn is_client_command(args: &[String]) -> bool {
@@ -124,80 +112,12 @@ fn is_client_command(args: &[String]) -> bool {
     })
 }
 
-fn default_config(envs: &HashMap<String, String>) -> PathBuf {
-    let base = envs
-        .get("XDG_CONFIG_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(envs.get("HOME").map(String::as_str).unwrap_or(""))
-                .join(".config")
-        });
-    base.join("quickshell")
-}
-
-fn session_key(envs: &HashMap<String, String>) -> Option<String> {
-    envs.get("XDG_SESSION_ID")
-        .filter(|value| !value.is_empty())
-        .or_else(|| envs.get("WAYLAND_DISPLAY").filter(|value| !value.is_empty()))
-        .cloned()
-}
-
-fn parse_key(args: &[String], cwd: &Path, envs: &HashMap<String, String>) -> ShellKey {
-    let mut path: Option<String> = None;
-    let mut name: Option<String> = None;
-    let mut index = 0;
-    while index < args.len() {
-        let arg = &args[index];
-        if arg == "-p" || arg == "--path" {
-            if let Some(value) = args.get(index + 1) {
-                path = Some(value.clone());
-                index += 2;
-                continue;
-            }
-        } else if let Some(value) = arg.strip_prefix("--path=") {
-            path = Some(value.to_string());
-        } else if arg == "-c" || arg == "--config" {
-            if let Some(value) = args.get(index + 1) {
-                name = Some(value.clone());
-                index += 2;
-                continue;
-            }
-        } else if let Some(value) = arg.strip_prefix("--config=") {
-            name = Some(value.to_string());
-        }
-        index += 1;
+fn socket_path_for(runtime_dir: Option<&str>) -> PathBuf {
+    if let Some(dir) = runtime_dir.filter(|dir| !dir.is_empty()) {
+        return PathBuf::from(dir).join("sharkshell.sock");
     }
-    if path.is_none() {
-        path = envs
-            .get("QS_CONFIG_PATH")
-            .filter(|value| !value.is_empty())
-            .cloned();
-    }
-    if name.is_none() {
-        name = envs
-            .get("QS_CONFIG_NAME")
-            .filter(|value| !value.is_empty())
-            .cloned();
-    }
-    let config = if let Some(path) = path {
-        let path = Path::new(&path);
-        let absolute = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            cwd.join(path)
-        };
-        ConfigKey::Path(fs::canonicalize(&absolute).unwrap_or(absolute))
-    } else if let Some(name) = name {
-        ConfigKey::Name(name)
-    } else {
-        let fallback = default_config(envs);
-        ConfigKey::Path(fs::canonicalize(&fallback).unwrap_or(fallback))
-    };
-    ShellKey {
-        session: session_key(envs),
-        config,
-    }
+    let uid = unsafe { libc::getuid() };
+    PathBuf::from(format!("/tmp/sharkshell-{}.sock", uid))
 }
 
 fn proc_envs(pid: u32) -> HashMap<String, String> {
@@ -215,7 +135,7 @@ fn proc_envs(pid: u32) -> HashMap<String, String> {
     envs
 }
 
-fn process_key(pid: u32) -> Option<ShellKey> {
+fn process_key(pid: u32) -> Option<PathBuf> {
     let meta = fs::metadata(format!("/proc/{pid}")).ok()?;
     if meta.uid() != unsafe { libc::getuid() } {
         return None;
@@ -234,12 +154,49 @@ fn process_key(pid: u32) -> Option<ShellKey> {
     if is_client_command(&args) {
         return None;
     }
-    let cwd = fs::read_link(format!("/proc/{pid}/cwd")).unwrap_or_else(|_| PathBuf::from("/"));
-    Some(parse_key(&args, &cwd, &proc_envs(pid)))
+    let envs = proc_envs(pid);
+    Some(socket_path_for(envs.get("XDG_RUNTIME_DIR").map(String::as_str)))
 }
 
 fn process_alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+
+fn acquire_launch_lock() -> fs::File {
+    let socket = socket_path();
+    if let Some(parent) = socket.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let path = socket.with_extension("lock");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap_or_else(|error| {
+            eprintln!(
+                "sharkshell: failed to open lock {}: {}",
+                path.display(),
+                error
+            );
+            std::process::exit(1);
+        });
+    use std::os::unix::io::AsRawFd;
+    loop {
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            return file;
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        eprintln!(
+            "sharkshell: failed to lock {}: {}",
+            path.display(),
+            error
+        );
+        std::process::exit(1);
+    }
 }
 
 fn shell_executable(argv0: &str) -> PathBuf {
@@ -367,9 +324,8 @@ fn launch_shell() -> ! {
         })
         .collect();
     disable_hugepages();
-    let envs: HashMap<String, String> = env::vars().collect();
-    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    let key = parse_key(&args, &cwd, &envs);
+    let lock = acquire_launch_lock();
+    let key = socket_path();
     let self_pid = std::process::id();
     let mut victims = Vec::new();
     if let Ok(entries) = fs::read_dir("/proc") {
@@ -381,7 +337,7 @@ fn launch_shell() -> ! {
             if pid == self_pid {
                 continue;
             }
-            if process_key(pid).as_ref() == Some(&key) {
+            if process_key(pid).as_deref() == Some(key.as_path()) {
                 victims.push(pid);
             }
         }
@@ -402,17 +358,20 @@ fn launch_shell() -> ! {
             }
         }
     }
+    prepare_runtime();
+    let (listener, clients, state) = match start_daemon() {
+        Some(parts) => parts,
+        None => std::process::exit(1),
+    };
     if detached {
         detach();
-    }
-    prepare_runtime();
-    if detached {
         if let Some(root) = reload_source_root() {
             reload_start(root, reload_args);
         }
     }
     let child = spawn_shell(&argv0, &args);
-    serve(Some(child))
+    drop(lock);
+    serve_daemon(listener, clients, state, Some(child))
 }
 
 fn daemon_request(message: Value) -> Result<Value, String> {
@@ -702,7 +661,7 @@ fn main() {
         spawn_guard(&args);
     }
 
-    serve(None)
+    serve()
 }
 
 fn hold_inhibitor(what: &'static str, reason: &'static str) -> Option<OwnedFd> {
@@ -737,19 +696,21 @@ fn hold_lid_switch_inhibitor() -> Option<OwnedFd> {
     )
 }
 
-fn serve(child: Option<Child>) -> ! {
-    if child.is_none() {
-        prepare_runtime();
-    }
+fn serve() -> ! {
+    prepare_runtime();
     let (listener, clients, state) = match start_daemon() {
         Some(parts) => parts,
-        None => {
-            if let Some(mut child) = child {
-                let _ = child.wait();
-            }
-            std::process::exit(1);
-        }
+        None => std::process::exit(1),
     };
+    serve_daemon(listener, clients, state, None)
+}
+
+fn serve_daemon(
+    listener: UnixListener,
+    clients: Clients,
+    state: Arc<Mutex<SharedState>>,
+    child: Option<Child>,
+) -> ! {
     let ctx = Ctx {
         clients: clients.clone(),
         state: state.clone(),
@@ -1268,13 +1229,8 @@ fn spawn_detached_guard(args: &[String]) -> ! {
 }
 
 fn socket_path() -> PathBuf {
-    if let Ok(dir) = env::var("XDG_RUNTIME_DIR") {
-        if !dir.is_empty() {
-            return PathBuf::from(dir).join("sharkshell.sock");
-        }
-    }
-    let uid = unsafe { libc::getuid() };
-    PathBuf::from(format!("/tmp/sharkshell-{}.sock", uid))
+    let dir = env::var("XDG_RUNTIME_DIR").ok();
+    socket_path_for(dir.as_deref())
 }
 
 fn broadcast(clients: &Clients, msg: &Value) {
@@ -2794,6 +2750,20 @@ mod tests {
             state: Arc::new(Mutex::new(SharedState::default())),
             ui: Arc::new(Mutex::new(ui_state::UiState::default())),
         }
+    }
+
+    #[test]
+    fn socket_path_tracks_runtime_dir() {
+        assert_eq!(
+            socket_path_for(Some("/run/user/1000")),
+            PathBuf::from("/run/user/1000/sharkshell.sock")
+        );
+        let fallback = socket_path_for(Some(""));
+        assert_eq!(fallback.parent(), Some(Path::new("/tmp")));
+        assert!(fallback
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("sharkshell-")));
     }
 
     #[test]

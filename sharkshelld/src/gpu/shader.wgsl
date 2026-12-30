@@ -91,11 +91,8 @@ fn liquid_over(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
 
 fn liquid_sample_art(uv: vec2<f32>, old: bool, active_uv: vec4<f32>, prev_uv: vec4<f32>) -> vec4<f32> {
     let p = clamp((uv * 128.0 + vec2<f32>(48.0, 48.0)) / 224.0, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
-    let dims = vec2<f32>(f32(textureDimensions(atlas_tex).x), f32(textureDimensions(atlas_tex).y));
-    let half_texel = 0.5 / dims;
     let rect = select(active_uv, prev_uv, old);
-    let coord = mix(rect.xy + half_texel, rect.zw - half_texel, p);
-    return textureSampleLevel(atlas_tex, atlas_samp, coord, 0.0);
+    return textureSampleLevel(atlas_tex, atlas_samp, mix(rect.xy, rect.zw, p), 0.0);
 }
 
 fn liquid_layers(

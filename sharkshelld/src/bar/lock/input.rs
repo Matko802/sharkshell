@@ -158,14 +158,12 @@ impl LockLayout {
         self
     }
 
-    pub fn hit_top_controls(&self, x: f32, y: f32) -> bool {
-        self.top_controls.contains(x, y)
-    }
-
+    #[cfg(test)]
     pub fn hit_password(&self, x: f32, y: f32) -> bool {
         self.password.contains(x, y)
     }
 
+    #[cfg(test)]
     pub fn hit_card(&self, x: f32, y: f32) -> bool {
         self.card.contains(x, y)
     }

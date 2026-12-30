@@ -62,9 +62,6 @@ impl SecretBytes {
         &self.0
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
 }
 
 impl fmt::Debug for SecretBytes {
@@ -105,10 +102,12 @@ impl Default for AuthState {
 }
 
 impl AuthState {
+    #[cfg(test)]
     pub fn in_progress(&self) -> bool {
         self.active_generation.is_some()
     }
 
+    #[cfg(test)]
     pub fn active_generation(&self) -> Option<u64> {
         self.active_generation
     }
@@ -304,7 +303,7 @@ mod tests {
         assert!(SecretBytes::new(b"pass\0word".to_vec()).is_none());
         let secret = SecretBytes::new(b"secret".to_vec()).unwrap();
         assert_eq!(secret.as_bytes(), b"secret");
-        assert!(!secret.is_empty());
+        assert!(!secret.as_bytes().is_empty());
         assert_eq!(format!("{:?}", secret), "SecretBytes([redacted])");
     }
 

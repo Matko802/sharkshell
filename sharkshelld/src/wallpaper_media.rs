@@ -83,10 +83,6 @@ impl Media {
         }
     }
 
-    pub(crate) fn current_source(&self) -> Option<&Rc<Pixmap>> {
-        current_source(self)
-    }
-
     pub(crate) fn advance_animation(&mut self, now: Instant) -> bool {
         let MediaKind::Animated {
             frames,

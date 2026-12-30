@@ -50,6 +50,7 @@ pub enum OsdHit {
     Slider,
 }
 
+#[cfg(test)]
 pub type VolumeHit = OsdHit;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1145,10 +1146,12 @@ impl VolumeOsd {
         self.inner.wheel(up, clamped_from_audio(audio), now)
     }
 
+    #[cfg(test)]
     pub fn slider_shown(&self, audio: &AudioState, now: Instant) -> f32 {
         self.inner.slider_shown(clamped_from_audio(audio), now)
     }
 
+    #[cfg(test)]
     pub fn slider_geometry(
         &self,
         width: f32,
