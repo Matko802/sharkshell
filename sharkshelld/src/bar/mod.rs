@@ -1538,8 +1538,8 @@ impl App {
         {
             self.hide_toasts(true);
         }
-        self.finish_close_clock_menu();
-        self.finish_close_control_center();
+        self.close_clock_menu(false);
+        self.close_control_center(false);
         let now = Instant::now();
         if let Some(surface) = self.settings_surface.as_ref() {
             if surface.output == output {
@@ -2447,8 +2447,8 @@ impl App {
             }
         }
         self.finish_close_clock_menu();
-        self.finish_close_settings_menu();
-        self.finish_close_control_center();
+        self.close_settings_menu(false);
+        self.close_control_center(false);
         self.close_tray_menu();
         let info = self.output_state.info(&output);
         let scale_factor = info.as_ref().map(|i| i.scale_factor).unwrap_or(1).max(1);
@@ -3172,8 +3172,8 @@ impl App {
         {
             self.hide_toasts(true);
         }
-        self.finish_close_clock_menu();
-        self.finish_close_settings_menu();
+        self.close_clock_menu(false);
+        self.close_settings_menu(false);
         self.close_tray_menu();
         let info = self.output_state.info(&output);
         let scale_factor = info.as_ref().map(|i| i.scale_factor).unwrap_or(1).max(1);
@@ -5530,7 +5530,7 @@ impl App {
         anchor_x: f32,
     ) {
         self.close_tray_menu();
-        self.finish_close_control_center();
+        self.close_control_center(false);
         if item.menu_path.is_empty() {
             return;
         }

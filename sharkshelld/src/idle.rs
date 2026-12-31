@@ -242,6 +242,7 @@ impl IdleState {
             return;
         }
         self.screen_is_off = off;
+        crate::keyboard_backlight::set_screen_off(off);
         set_monitors(off);
     }
 

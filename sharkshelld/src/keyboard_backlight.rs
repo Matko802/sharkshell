@@ -10,9 +10,47 @@ const ROOT: &str = "/sys/class/leds";
 const RESTORE_RETRY: Duration = Duration::from_secs(5);
 
 static SENDER: OnceLock<Mutex<Sender<f64>>> = OnceLock::new();
-static STATE: Mutex<()> = Mutex::new(());
+static STATE: Mutex<ControlState> = Mutex::new(ControlState {
+    screen_off: false,
+    parked: None,
+});
 
-fn state_lock() -> MutexGuard<'static, ()> {
+struct ControlState {
+    screen_off: bool,
+    parked: Option<f64>,
+}
+
+impl ControlState {
+    fn enter_screen_off(&mut self, saved: Option<f64>, current: i64, max: i64) {
+        self.screen_off = true;
+        self.parked = if saved.is_none() && max > 0 && current >= 0 {
+            Some(normalized_level(current, max))
+        } else {
+            None
+        };
+    }
+
+    fn leave_screen_off(&mut self, saved: Option<f64>) -> Option<f64> {
+        self.screen_off = false;
+        let target = saved.or(self.parked);
+        self.parked = None;
+        target
+    }
+
+    fn effective_saved(&self, saved: Option<f64>) -> Option<f64> {
+        saved.or_else(|| if self.screen_off { self.parked } else { None })
+    }
+
+    fn output(&self, normalized: f64) -> f64 {
+        if self.screen_off {
+            0.0
+        } else {
+            normalized
+        }
+    }
+}
+
+fn state_lock() -> MutexGuard<'static, ControlState> {
     STATE.lock().unwrap_or_else(|error| error.into_inner())
 }
 
@@ -134,7 +172,7 @@ fn send(value: f64) {
 }
 
 pub fn set(value: f64) -> Option<f64> {
-    let _guard = state_lock();
+    let mut state = state_lock();
     let value = clamp_unit(value);
     let (available, _device, _current, max) = read();
     if !available || max <= 0 {
@@ -142,42 +180,65 @@ pub fn set(value: f64) -> Option<f64> {
     }
     let normalized = normalized_level(target_level(value, max), max);
     persist(normalized);
-    send(normalized);
+    state.parked = None;
+    send(state.output(normalized));
     Some(normalized)
 }
 
 pub fn step(delta: i64) -> Option<f64> {
-    let _guard = state_lock();
+    let mut state = state_lock();
     let (available, _device, current, max) = read();
     if !available || max <= 0 || current < 0 {
         return None;
     }
-    let next = stepped_level(saved_value(), current, max, delta);
+    let saved = state.effective_saved(saved_value());
+    let next = stepped_level(saved, current, max, delta);
     let normalized = normalized_level(next, max);
     persist(normalized);
-    send(normalized);
+    state.parked = None;
+    send(state.output(normalized));
     Some(normalized)
 }
 
 pub fn restore_saved() -> Option<f64> {
-    let _guard = state_lock();
+    let state = state_lock();
     let saved = saved_value()?;
     let (available, _device, _current, max) = read();
     if !available || max <= 0 {
         return None;
     }
     let normalized = normalized_level(target_level(saved, max), max);
-    send(normalized);
+    send(state.output(normalized));
     Some(normalized)
 }
 
+pub fn set_screen_off(off: bool) {
+    let mut state = state_lock();
+    if off == state.screen_off {
+        return;
+    }
+    let (available, _device, current, max) = read();
+    if off {
+        state.enter_screen_off(saved_value(), current, max);
+        send(0.0);
+    } else if let Some(target) = state.leave_screen_off(saved_value()) {
+        let normalized = if available && max > 0 {
+            normalized_level(target_level(target, max), max)
+        } else {
+            target
+        };
+        send(normalized);
+    }
+}
+
 pub fn status() -> (bool, f64) {
-    let _guard = state_lock();
+    let state = state_lock();
     let (available, _device, current, max) = read();
     if !available || max <= 0 || current < 0 {
         return (false, -1.0);
     }
-    let level = desired_level(saved_value(), current, max);
+    let saved = state.effective_saved(saved_value());
+    let level = desired_level(saved, current, max);
     (true, normalized_level(level, max))
 }
 
@@ -200,9 +261,13 @@ pub fn monitor() {
     loop {
         let now = Instant::now();
         {
-            let _guard = state_lock();
+            let state = state_lock();
             let (available, _device, current, max) = read();
-            let saved = saved_value();
+            let saved = if state.screen_off {
+                Some(0.0)
+            } else {
+                saved_value()
+            };
             if available && max > 0 && current >= 0 {
                 if let Some(saved) = saved {
                     if needs_restore(saved, current, max) {
@@ -401,6 +466,36 @@ mod tests {
         assert_eq!(value, 1);
         assert_eq!(max, 2);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn screen_off_turns_output_off_and_restores_parked_brightness() {
+        let mut state = ControlState {
+            screen_off: false,
+            parked: None,
+        };
+        state.enter_screen_off(None, 2, 4);
+        assert!(state.screen_off);
+        assert_eq!(state.parked, Some(0.5));
+        assert_eq!(state.output(0.5), 0.0);
+        assert_eq!(state.effective_saved(None), Some(0.5));
+        assert_eq!(state.leave_screen_off(None), Some(0.5));
+        assert!(!state.screen_off);
+        assert_eq!(state.parked, None);
+        assert_eq!(state.output(0.5), 0.5);
+    }
+
+    #[test]
+    fn screen_off_prefers_saved_setting_when_available() {
+        let mut state = ControlState {
+            screen_off: false,
+            parked: None,
+        };
+        state.enter_screen_off(Some(0.25), 4, 4);
+        assert_eq!(state.parked, None);
+        assert_eq!(state.output(0.75), 0.0);
+        assert_eq!(state.effective_saved(Some(0.25)), Some(0.25));
+        assert_eq!(state.leave_screen_off(Some(0.25)), Some(0.25));
     }
 
     #[test]

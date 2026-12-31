@@ -10,7 +10,8 @@ use crate::bar::launcher::state::{
 };
 use crate::bar::model::{Color, LauncherResult, Theme};
 
-pub const FONT_SIZE: f32 = 12.0;
+pub const SEARCH_FONT_SIZE: f32 = 12.0;
+pub const ITEM_FONT_SIZE: f32 = 16.0;
 pub const CARD_MARGIN: f32 = 8.0;
 pub const CARD_SPACING: f32 = 8.0;
 pub const SEARCH_HEIGHT: f32 = 28.0;
@@ -190,7 +191,7 @@ pub fn text_char_advance(fonts: &Fonts, scale: f32, ch: char) -> f32 {
         1.0
     };
     fonts
-        .glyph(false, ch, FONT_SIZE * scale)
+        .glyph(false, ch, SEARCH_FONT_SIZE * scale)
         .map(|glyph| glyph.advance / scale)
         .unwrap_or(0.0)
 }
@@ -449,6 +450,23 @@ fn draw_centered_pixmap(
     painter.draw_pixmap_at_opacity(pix, x_px / s, y_px / s, opacity);
 }
 
+fn draw_bold_text_left(
+    painter: &mut Painter<'_>,
+    text: &str,
+    x: f32,
+    mid_y: f32,
+    size: f32,
+    color: Color,
+) -> f32 {
+    let width = painter.draw_text_left(text, x, mid_y, size, color);
+    if width <= 0.0 {
+        return 0.0;
+    }
+    let s = painter.scale().max(0.01);
+    painter.draw_text_left(text, x + 1.0 / s, mid_y, size, color);
+    width
+}
+
 fn draw_highlighted_text(
     painter: &mut Painter<'_>,
     text: &str,
@@ -470,18 +488,19 @@ fn draw_highlighted_text(
         }
         if *start > cursor {
             let chunk: String = chars[cursor..*start].iter().collect();
-            out_x += painter.draw_text_left(&chunk, out_x, mid_y, FONT_SIZE, base_color);
+            out_x += painter.draw_text_left(&chunk, out_x, mid_y, ITEM_FONT_SIZE, base_color);
         }
         if *end + 1 > cursor {
             let from = (*start).max(cursor);
             let chunk: String = chars[from..=*end].iter().collect();
-            out_x += painter.draw_text_left(&chunk, out_x, mid_y, FONT_SIZE, match_color);
+            out_x +=
+                draw_bold_text_left(painter, &chunk, out_x, mid_y, ITEM_FONT_SIZE, match_color);
             cursor = *end + 1;
         }
     }
     if cursor < chars.len() {
         let chunk: String = chars[cursor..].iter().collect();
-        out_x += painter.draw_text_left(&chunk, out_x, mid_y, FONT_SIZE, base_color);
+        out_x += painter.draw_text_left(&chunk, out_x, mid_y, ITEM_FONT_SIZE, base_color);
     }
     out_x - x
 }
@@ -536,7 +555,7 @@ fn draw_search(
             "Search",
             text_rect.x,
             mid_y,
-            FONT_SIZE,
+            SEARCH_FONT_SIZE,
             fade(theme.on_surface_variant, opacity),
         );
         if focused {
@@ -554,7 +573,7 @@ fn draw_search(
     let query = editor.text.as_str();
     let cursor = editor.cursor().min(query.len());
     let selection = editor.selection();
-    let caret_x = painter.text_width(&query[..cursor], FONT_SIZE);
+    let caret_x = painter.text_width(&query[..cursor], SEARCH_FONT_SIZE);
     let caret_w = 1.0 / scale.max(0.01);
     let mut scroll = 0.0;
     if caret_x > text_rect.w - caret_w {
@@ -563,11 +582,22 @@ fn draw_search(
     if caret_x < scroll {
         scroll = caret_x;
     }
+    painter.set_clip_rounded(
+        (text_rect.x * scale).round(),
+        (text_rect.y * scale).round(),
+        (text_rect.w * scale).round().max(1.0),
+        (text_rect.h * scale).round().max(1.0),
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    );
     if let Some((start, end)) = selection {
         let start = start.min(query.len());
         let end = end.min(query.len());
-        let sx = painter.text_width(&query[..start], FONT_SIZE);
-        let ex = painter.text_width(&query[..end], FONT_SIZE);
+        let sx = painter.text_width(&query[..start], SEARCH_FONT_SIZE);
+        let ex = painter.text_width(&query[..end], SEARCH_FONT_SIZE);
         if ex > sx {
             painter.fill_rect(
                 text_rect.x + sx - scroll,
@@ -578,17 +608,6 @@ fn draw_search(
             );
         }
     }
-    painter.set_clip_rounded(
-        text_rect.x,
-        text_rect.y,
-        text_rect.w,
-        text_rect.h,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-    );
     let base_color = fade(theme.on_surface, opacity);
     let selected_color = fade(theme.on_primary, opacity);
     if let Some((start, end)) = selection {
@@ -596,20 +615,26 @@ fn draw_search(
         let end = end.min(query.len());
         let mut x = text_rect.x - scroll;
         if start > 0 {
-            x += painter.draw_text_left(&query[..start], x, mid_y, FONT_SIZE, base_color);
+            x += painter.draw_text_left(&query[..start], x, mid_y, SEARCH_FONT_SIZE, base_color);
         }
         if end > start {
-            x += painter.draw_text_left(&query[start..end], x, mid_y, FONT_SIZE, selected_color);
+            x += painter.draw_text_left(
+                &query[start..end],
+                x,
+                mid_y,
+                SEARCH_FONT_SIZE,
+                selected_color,
+            );
         }
         if end < query.len() {
-            painter.draw_text_left(&query[end..], x, mid_y, FONT_SIZE, base_color);
+            painter.draw_text_left(&query[end..], x, mid_y, SEARCH_FONT_SIZE, base_color);
         }
     } else {
         painter.draw_text_left(
             query,
             text_rect.x - scroll,
             mid_y,
-            FONT_SIZE,
+            SEARCH_FONT_SIZE,
             base_color,
         );
     }
@@ -638,11 +663,12 @@ fn draw_list(
     if state.results.is_empty() || list.h <= 0.0 || list.w <= 0.0 {
         return;
     }
+    let s = painter.scale().max(0.01);
     painter.set_clip_rounded(
-        list.x,
-        list.y,
-        list.w,
-        list.h,
+        (list.x * s).round(),
+        (list.y * s).round(),
+        (list.w * s).round().max(1.0),
+        (list.h * s).round().max(1.0),
         0.0,
         0.0,
         0.0,
@@ -765,7 +791,7 @@ fn draw_command(
         label,
         label_x,
         mid_y,
-        FONT_SIZE,
+        ITEM_FONT_SIZE,
         fade(theme.primary, opacity),
     );
     let query_x = label_x + label_w + COMMAND_GAP;
@@ -776,7 +802,7 @@ fn draw_command(
             &fitted,
             query_x,
             mid_y,
-            FONT_SIZE,
+            ITEM_FONT_SIZE,
             fade(theme.on_surface, opacity),
             query_w,
         );
@@ -812,7 +838,7 @@ pub fn draw_launcher(
     pixmap.fill(tiny_skia::Color::TRANSPARENT);
     let metrics = {
         let painter = Painter::new_on_existing(pixmap, s, fonts, icons);
-        let advance = painter.text_width("M", FONT_SIZE);
+        let advance = painter.text_width("M", ITEM_FONT_SIZE);
         let metrics = launcher_metrics(advance, s);
         pixmap = painter.into_pixmap();
         metrics
@@ -1140,6 +1166,41 @@ mod tests {
             }
         }
         assert!(diff > 0, "pinned row should draw a pin indicator");
+    }
+
+    #[test]
+    fn scaled_list_clip_covers_full_row() {
+        let now = base();
+        let fonts = Fonts::load();
+        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let theme = test_theme();
+        let state = state_with(vec![result("a", "Alpha")], now);
+        let (pixmap, layout) = draw_launcher(
+            &state,
+            &theme,
+            &fonts,
+            &mut icons,
+            800.0,
+            600.0,
+            2.0,
+            now,
+            0.0,
+            true,
+            None,
+        );
+        let row = layout.rows[0].rect;
+        let x = ((row.x + row.w - 4.0) * 2.0).round() as u32;
+        let y = ((row.y + row.h / 2.0) * 2.0).round() as u32;
+        let pixel = pixmap.pixel(x, y).unwrap();
+        assert_eq!(
+            (pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()),
+            (
+                theme.secondary_container.r,
+                theme.secondary_container.g,
+                theme.secondary_container.b,
+                255
+            )
+        );
     }
 
     #[test]
