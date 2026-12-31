@@ -1352,7 +1352,7 @@ impl App {
         let backdrop_layer = self.layer_shell.create_layer_surface(
             qh,
             backdrop_surface,
-            Layer::Overlay,
+            Layer::Top,
             Some("sharkshell-settings-backdrop"),
             Some(&output),
         );
@@ -2237,7 +2237,7 @@ impl App {
         let backdrop_layer = self.layer_shell.create_layer_surface(
             qh,
             backdrop_surface,
-            Layer::Overlay,
+            Layer::Top,
             Some("sharkshell-clock-backdrop"),
             Some(&output),
         );
@@ -2657,7 +2657,7 @@ impl App {
         let backdrop_layer = self.layer_shell.create_layer_surface(
             qh,
             backdrop_surface,
-            Layer::Overlay,
+            Layer::Top,
             Some("sharkshell-control-backdrop"),
             Some(&output),
         );
@@ -2918,7 +2918,7 @@ impl App {
         let backdrop_layer = self.layer_shell.create_layer_surface(
             qh,
             backdrop_surface,
-            Layer::Overlay,
+            Layer::Top,
             Some("sharkshell-power-backdrop"),
             Some(&output),
         );
@@ -4350,7 +4350,7 @@ impl App {
         let backdrop_layer = self.layer_shell.create_layer_surface(
             qh,
             backdrop_surface,
-            Layer::Overlay,
+            Layer::Top,
             Some("sharkshell-tray-menu-backdrop"),
             Some(&output),
         );
