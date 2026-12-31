@@ -11,7 +11,7 @@ use crate::bar::icons::{
     material_codepoint, material_icon_outlined, material_symbol_path, Fonts, IconCache,
 };
 use crate::bar::model::{
-    AudioState, BatteryState, Color, DaemonState, Theme, VisMode, VisSettings,
+    wave_window, AudioState, BatteryState, Color, DaemonState, Theme, VisMode, VisSettings,
 };
 use crate::bar::tray::MenuEntry;
 use crate::gpu::{self, rrect_path, Command as GpuCommand};
@@ -1701,7 +1701,7 @@ pub fn draw_visualizer_region(
         _ => Pixmap::new(px_w, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
     };
     pixmap.fill(tiny_skia::Color::TRANSPARENT);
-    let mut painter = Painter::new(pixmap, scale, fonts, icons);
+    let mut painter = Painter::new_on_existing(pixmap, scale, fonts, icons);
     let local_w = px_w as f32 / scale;
     painter.fill_rect(0.0, 0.0, local_w, height, data.state.theme.bar_bg());
     let local_x = (x * scale - px_x0 as f32) / scale;
@@ -1746,24 +1746,25 @@ fn draw_visualizer(
             }
         }
         VisMode::Wave => {
-            let n = wave_history.len();
-            let count = 2usize.max(n.min(48));
-            let start = n as isize - count as isize;
+            let window = wave_window(wave_history, width);
+            if window.len() < 2 {
+                return;
+            }
+            let scale = painter.scale();
+            let width_px = (settings.thickness.max(1) as f32 * scale).round().max(1.0);
+            let half = width_px / scale * 0.5;
+            let span_x = (width - 2.0 * half).max(0.0);
+            let span_y = (height - 2.0 * half).max(0.0);
+            let count = window.len();
             let mut pts = Vec::with_capacity(count);
-            for j in 0..count {
-                let px = x + (j as f32 / (count - 1) as f32) * width;
-                let idx = start + j as isize;
-                let raw = if idx >= 0 && (idx as usize) < n {
-                    wave_history[idx as usize]
-                } else {
-                    0.0
-                };
+            for (j, &raw) in window.iter().enumerate() {
+                let px = x + half + (j as f32 / (count - 1) as f32) * span_x;
                 let value = if raw.is_finite() {
                     raw.clamp(0.0, 100.0) as f32
                 } else {
                     0.0
                 };
-                let py = y + height - value / 100.0 * height;
+                let py = y + half + (1.0 - value / 100.0) * span_y;
                 pts.push((px, py));
             }
             painter.stroke_polyline(&pts, settings.thickness.max(1) as f32, color);

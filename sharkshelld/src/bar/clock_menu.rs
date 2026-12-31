@@ -9,7 +9,9 @@ use tiny_skia::Pixmap;
 
 use crate::bar::draw::Painter;
 use crate::bar::icons::{Fonts, IconCache};
-use crate::bar::model::{Color, DaemonState, NotificationItem, Theme, VisMode};
+use crate::bar::model::{
+    trim_wave_history, wave_window, Color, DaemonState, NotificationItem, Theme, VisMode,
+};
 use crate::bar::settings_menu::{decode_pixmap_file, decode_pixmap_file_cover, send_daemon};
 use crate::cover;
 
@@ -36,7 +38,6 @@ const DURATION_EXPAND: Duration = Duration::from_millis(500);
 const DURATION_DISMISS: Duration = Duration::from_millis(240);
 const DURATION_CLEAR: Duration = Duration::from_millis(230);
 const DURATION_CLEAR_ANIM: Duration = Duration::from_millis(220);
-const MAX_VIS_HISTORY: usize = 2048;
 const MAX_STATS_HISTORY: usize = 30;
 
 const TAB_LABELS: [(&str, &str); 3] = [
@@ -89,6 +90,16 @@ pub enum ClockHit {
     MediaPlayer(usize),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct MediaVisLayout {
+    pub rect: (f32, f32, f32, f32),
+    pub mode: VisMode,
+    left_x: f32,
+    left_w: f32,
+    vis_y: f32,
+    vis_h: f32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ClockLayout {
     hits: Vec<(f32, f32, f32, f32, ClockHit)>,
@@ -98,6 +109,7 @@ pub struct ClockLayout {
     pub notif_row_width: f32,
     pub progress_rect: Option<(f32, f32, f32, f32)>,
     pub dots_rect: Option<(f32, f32, f32, f32)>,
+    pub vis_layout: Option<MediaVisLayout>,
 }
 
 impl ClockLayout {
@@ -953,10 +965,7 @@ impl ClockHub {
             };
             self.vis_wave_history
                 .extend(stabilized.iter().copied());
-            if self.vis_wave_history.len() > MAX_VIS_HISTORY {
-                let len = self.vis_wave_history.len();
-                self.vis_wave_history.drain(0..len - MAX_VIS_HISTORY);
-            }
+            trim_wave_history(&mut self.vis_wave_history);
             self.vis_wave_levels = stabilized;
         } else {
             self.vis_levels = next;
@@ -2319,6 +2328,139 @@ fn clamp_pct_f64(v: f64) -> f32 {
     }
 }
 
+fn draw_media_visualizer(
+    painter: &mut Painter<'_>,
+    daemon: &DaemonState,
+    theme: &Theme,
+    left_x: f32,
+    left_w: f32,
+    vis_y: f32,
+    vis_h: f32,
+    levels: &[f64],
+    wave_history: &[f64],
+) -> Option<MediaVisLayout> {
+    if vis_h <= 0.0 || left_w <= 0.0 {
+        return None;
+    }
+    let mode = VisMode::parse(&daemon.vis_mode).unwrap_or(VisMode::Bars);
+    let rect = if mode == VisMode::Bars {
+        let row_x = left_x + 8.0;
+        let row_y = vis_y + 8.0;
+        let row_w = (left_w - 16.0).max(0.0);
+        let row_h = (vis_h - 16.0).max(0.0);
+        let n = daemon.vis_bars.max(0) as usize;
+        if n == 0 || row_w <= 0.0 || row_h <= 0.0 {
+            return None;
+        }
+        let spacing = 2.0;
+        let bar_w = ((row_w - (n as f32 - 1.0) * spacing) / n as f32).max(1.0);
+        let draw_n = n.min(512);
+        for i in 0..draw_n {
+            let level = levels.get(i).copied().map(clamp_pct_f64).unwrap_or(0.0);
+            let bar_h = (row_h * level / 100.0).max(2.0).min(row_h.max(2.0));
+            let x = row_x + i as f32 * (bar_w + spacing);
+            let y = row_y + row_h - bar_h;
+            painter.fill_rect(x, y, bar_w, bar_h, theme.on_surface);
+        }
+        (row_x, row_y, row_w, row_h)
+    } else {
+        let square = mode == VisMode::Oscilloscope;
+        let base_w = if square { left_w.min(vis_h) } else { left_w };
+        let canvas_w = (base_w - 16.0).max(0.0);
+        let canvas_h = if square {
+            canvas_w
+        } else {
+            (vis_h - 16.0).max(0.0)
+        };
+        if canvas_w <= 0.0 || canvas_h <= 0.0 {
+            return None;
+        }
+        let canvas_x = left_x + (left_w - canvas_w) / 2.0;
+        let canvas_y = vis_y + (vis_h - canvas_h) / 2.0;
+        let scale = painter.scale();
+        let width_px = (2.0 * scale).round().max(1.0);
+        let half = width_px / scale * 0.5;
+        let span_x = (canvas_w - 2.0 * half).max(0.0);
+        let span_y = (canvas_h - 2.0 * half).max(0.0);
+        if square {
+            if levels.len() >= 4 {
+                let pairs = levels.len() / 2;
+                let mut points = Vec::with_capacity(pairs);
+                for i in 0..pairs {
+                    let x = canvas_x + half + clamp_pct_f64(levels[2 * i]) / 100.0 * span_x;
+                    let y = canvas_y + half
+                        + (1.0 - clamp_pct_f64(levels[2 * i + 1]) / 100.0) * span_y;
+                    points.push((x, y));
+                }
+                painter.stroke_polyline(&points, 2.0, theme.on_surface);
+            }
+        } else {
+            let window = wave_window(wave_history, canvas_w);
+            if window.len() >= 2 {
+                let count = window.len();
+                let mut points = Vec::with_capacity(count);
+                for (i, &raw) in window.iter().enumerate() {
+                    let v = clamp_pct_f64(raw);
+                    let x = canvas_x + half + i as f32 / (count - 1) as f32 * span_x;
+                    let y = canvas_y + half + (1.0 - v / 100.0) * span_y;
+                    points.push((x, y));
+                }
+                painter.stroke_polyline(&points, 2.0, theme.on_surface);
+            }
+        }
+        (canvas_x, canvas_y, canvas_w, canvas_h)
+    };
+    Some(MediaVisLayout {
+        rect,
+        mode,
+        left_x,
+        left_w,
+        vis_y,
+        vis_h,
+    })
+}
+
+pub fn draw_clock_vis_patch(
+    daemon: &DaemonState,
+    hub: &ClockHub,
+    fonts: &Fonts,
+    icons: &mut IconCache,
+    scale: f32,
+    layout: MediaVisLayout,
+    x0: f32,
+    y0: f32,
+    px_w: u32,
+    px_h: u32,
+    reuse: Option<Pixmap>,
+) -> Option<Pixmap> {
+    let theme = &daemon.theme;
+    let surface = Color {
+        a: (theme.surface_container_low.a as f32 * theme.surface_alpha()).round() as u8,
+        ..theme.surface_container_low
+    };
+    let mut pixmap = match reuse {
+        Some(pixmap) if pixmap.width() == px_w && pixmap.height() == px_h => pixmap,
+        _ => Pixmap::new(px_w, px_h)?,
+    };
+    pixmap.fill(tiny_skia::Color::from_rgba8(
+        surface.r, surface.g, surface.b, surface.a,
+    ));
+    let mut painter = Painter::new_on_existing(pixmap, scale, fonts, icons);
+    painter.set_offset_px(-x0, -y0);
+    let _ = draw_media_visualizer(
+        &mut painter,
+        daemon,
+        theme,
+        layout.left_x,
+        layout.left_w,
+        layout.vis_y,
+        layout.vis_h,
+        &hub.vis_levels,
+        &hub.vis_wave_history,
+    );
+    Some(painter.into_pixmap())
+}
+
 fn draw_media_page(
     painter: &mut Painter<'_>,
     daemon: &DaemonState,
@@ -2400,71 +2542,17 @@ fn draw_media_page(
     let vis_h = (left_h - text_h - 6.0 - 6.0 - transport_h - extra).max(0.0);
     let transport_y = vis_y + vis_h + 6.0;
     let progress_y = transport_y + transport_h + 6.0;
-    let mode = VisMode::parse(&daemon.vis_mode).unwrap_or(VisMode::Bars);
-    if vis_h > 0.0 && left_w > 0.0 {
-        if mode == VisMode::Bars {
-            let row_x = left_x + 8.0;
-            let row_y = vis_y + 8.0;
-            let row_w = (left_w - 16.0).max(0.0);
-            let row_h = (vis_h - 16.0).max(0.0);
-            let n = daemon.vis_bars.max(0) as usize;
-            if n > 0 && row_w > 0.0 && row_h > 0.0 {
-                let spacing = 2.0;
-                let bar_w = ((row_w - (n as f32 - 1.0) * spacing) / n as f32).max(1.0);
-                let draw_n = n.min(512);
-                for i in 0..draw_n {
-                    let level = levels.get(i).copied().map(clamp_pct_f64).unwrap_or(0.0);
-                    let bar_h = (row_h * level / 100.0).max(2.0).min(row_h.max(2.0));
-                    let x = row_x + i as f32 * (bar_w + spacing);
-                    let y = row_y + row_h - bar_h;
-                    painter.fill_rect(x, y, bar_w, bar_h, theme.on_surface);
-                }
-            }
-        } else {
-            let square = mode == VisMode::Oscilloscope;
-            let base_w = if square { left_w.min(vis_h) } else { left_w };
-            let canvas_w = (base_w - 16.0).max(0.0);
-            let canvas_h = if square {
-                canvas_w
-            } else {
-                (vis_h - 16.0).max(0.0)
-            };
-            if canvas_w > 0.0 && canvas_h > 0.0 {
-                let canvas_x = left_x + (left_w - canvas_w) / 2.0;
-                let canvas_y = vis_y + (vis_h - canvas_h) / 2.0;
-                if square {
-                    let pts = levels;
-                    if pts.len() >= 4 {
-                        let pairs = pts.len() / 2;
-                        let mut points = Vec::with_capacity(pairs);
-                        for i in 0..pairs {
-                            let x = clamp_pct_f64(pts[2 * i]) / 100.0 * canvas_w;
-                            let y = canvas_h - clamp_pct_f64(pts[2 * i + 1]) / 100.0 * canvas_h;
-                            points.push((canvas_x + x, canvas_y + y));
-                        }
-                        painter.stroke_polyline(&points, 2.0, theme.on_surface);
-                    }
-                } else {
-                    let pts = wave_history;
-                    if pts.len() >= 2 {
-                        let count = pts.len().min(canvas_w.floor().max(2.0) as usize).max(2);
-                        let start = pts.len().saturating_sub(count);
-                        let actual = pts.len().saturating_sub(start);
-                        if actual >= 2 {
-                            let mut points = Vec::with_capacity(actual);
-                            for i in 0..actual {
-                                let v = clamp_pct_f64(pts[start + i]);
-                                let x = i as f32 / (actual - 1) as f32 * canvas_w;
-                                let y = canvas_h - v / 100.0 * canvas_h;
-                                points.push((canvas_x + x, canvas_y + y));
-                            }
-                            painter.stroke_polyline(&points, 2.0, theme.on_surface);
-                        }
-                    }
-                }
-            }
-        }
-    }
+    layout.vis_layout = draw_media_visualizer(
+        painter,
+        daemon,
+        theme,
+        left_x,
+        left_w,
+        vis_y,
+        vis_h,
+        levels,
+        wave_history,
+    );
     let transport_w = 148.0;
     let transport_x = left_x + (left_w - transport_w) / 2.0;
     let hairline = 1.0 / s;

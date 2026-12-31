@@ -1685,6 +1685,28 @@ pub fn wifi_icon(sig: i32) -> &'static str {
     NAMES[idx]
 }
 
+pub const MAX_VIS_WAVE_HISTORY: usize = 2048;
+
+pub fn wave_sample_count(width: f32) -> usize {
+    width.floor().max(2.0) as usize
+}
+
+pub fn wave_window(history: &[f64], width: f32) -> &[f64] {
+    let count = wave_sample_count(width);
+    if history.len() > count {
+        &history[history.len() - count..]
+    } else {
+        history
+    }
+}
+
+pub fn trim_wave_history(history: &mut Vec<f64>) {
+    if history.len() > MAX_VIS_WAVE_HISTORY {
+        let len = history.len();
+        history.drain(0..len - MAX_VIS_WAVE_HISTORY);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VisMode {
     Bars,
@@ -2602,5 +2624,20 @@ mod tests {
             "action": "setBlur",
             "args": []
         })));
+    }
+
+    #[test]
+    fn wave_window_keeps_newest_samples_and_history_is_bounded() {
+        let history = vec![1.0, 2.0, 3.0, 4.0, 5.0];
+        assert_eq!(wave_window(&history, 3.0), &[3.0, 4.0, 5.0]);
+        assert_eq!(wave_window(&history, 1.0), &[4.0, 5.0]);
+        assert_eq!(wave_window(&history, 10.0), &history[..]);
+        let mut bounded: Vec<f64> = (0..MAX_VIS_WAVE_HISTORY + 7)
+            .map(|i| i as f64)
+            .collect();
+        trim_wave_history(&mut bounded);
+        assert_eq!(bounded.len(), MAX_VIS_WAVE_HISTORY);
+        assert_eq!(bounded[0], 7.0);
+        assert_eq!(bounded[MAX_VIS_WAVE_HISTORY - 1], (MAX_VIS_WAVE_HISTORY + 6) as f64);
     }
 }

@@ -127,7 +127,10 @@ where
         dsp[1].sens_init = false;
     }
 
-    let mut audio = Audio::new(dsp[0].render_frame_size());
+    let max_frames = dsp[0].render_frame_size().max(
+        (SAMPLE_RATE as usize / fps as usize).saturating_mul(2),
+    );
+    let mut audio = Audio::new(max_frames);
     audio.start(SOURCE, SAMPLE_RATE, CHANNELS);
 
     let frame_dur = Duration::from_nanos(1_000_000_000u64 / fps as u64);

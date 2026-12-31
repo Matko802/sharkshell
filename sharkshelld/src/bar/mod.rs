@@ -22,7 +22,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -68,7 +68,9 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1:
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
-use clock_menu::{draw_clock_menu, ClockHit, ClockHub, ClockLayout, ClockOutcome};
+use clock_menu::{
+    draw_clock_menu, draw_clock_vis_patch, ClockHit, ClockHub, ClockLayout, ClockOutcome,
+};
 use control_center::{
     apply_slider_drag_delta, drag_passed_threshold, draw_control_center, hit_has_ripple, hit_key,
     map_action, scan_message, slider_target, wheel_slider_target, ActionOutcome, CardAction,
@@ -83,7 +85,7 @@ use settings_menu::{
     draw_settings_menu, send_daemon, spawn_ipc, SettingsHit, SettingsHub,
     SettingsLayout, SettingsOutcome, CARD_HEIGHT, CARD_SURFACE_HEIGHT, CARD_WIDTH,
 };
-use model::{AudioState, BatteryState, DaemonState, VisMode, VisSettings};
+use model::{trim_wave_history, AudioState, BatteryState, DaemonState, VisMode, VisSettings};
 use tray::{MenuEntry, TrayItem};
 use osd::{
     draw_brightness_surface, draw_keyboard_brightness_surface, draw_volume_surface,
@@ -218,7 +220,7 @@ pub(crate) enum AppEvent {
     Daemon(Value),
     Audio(AudioState),
     Battery(BatteryState),
-    VisFrame(u64, Vec<f64>),
+    VisFrame(u64),
     VisExit(u64),
     Tray(Vec<TrayItem>),
     SettingsInfo(settings_menu::InfoData, u64),
@@ -664,6 +666,7 @@ struct ClockSurface {
     configured: bool,
     layout: ClockLayout,
     card_cache: Option<Pixmap>,
+    vis_patch: Option<Pixmap>,
     cache_clean: bool,
     pointer: (f32, f32),
     hover: Option<ClockHit>,
@@ -916,9 +919,41 @@ struct TrayMenuBackdrop {
     configured: bool,
 }
 
+struct VisLatest {
+    frame: Mutex<Option<Vec<f64>>>,
+    pending: AtomicBool,
+}
+
+impl VisLatest {
+    fn new() -> Self {
+        VisLatest {
+            frame: Mutex::new(None),
+            pending: AtomicBool::new(false),
+        }
+    }
+
+    fn store(&self, frame: Vec<f64>, tx: &channel::Sender<AppEvent>, generation: u64) {
+        let mut slot = self.frame.lock().unwrap_or_else(|error| error.into_inner());
+        *slot = Some(frame);
+        if !self.pending.swap(true, Ordering::AcqRel) {
+            let _ = tx.send(AppEvent::VisFrame(generation));
+        }
+    }
+
+    fn take(&self) -> Option<Vec<f64>> {
+        let mut slot = self.frame.lock().unwrap_or_else(|error| error.into_inner());
+        let frame = slot.take();
+        if frame.is_some() {
+            self.pending.store(false, Ordering::Release);
+        }
+        frame
+    }
+}
+
 struct VisWorker {
     stop: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
+    latest: Arc<VisLatest>,
 }
 
 impl VisWorker {
@@ -939,7 +974,6 @@ struct VisRuntime {
     last_sound: Option<Instant>,
     last_frame: Option<Instant>,
     last_restart: Option<Instant>,
-    last_display: Option<Instant>,
     hide_deadline: Option<Instant>,
     restart_deadline: Option<Instant>,
     worker: Option<VisWorker>,
@@ -963,7 +997,6 @@ impl VisRuntime {
             last_sound: None,
             last_frame: None,
             last_restart: None,
-            last_display: None,
             hide_deadline: None,
             restart_deadline: None,
             worker: None,
@@ -971,11 +1004,6 @@ impl VisRuntime {
             wanted: false,
             visualizer_available,
         }
-    }
-
-    fn display_interval(&self) -> Duration {
-        let fps = self.settings.render_fps().max(1);
-        Duration::from_millis(((1000.0 / fps as f64).round() as u64).max(1))
     }
 
     fn clear_visual(&mut self) {
@@ -2298,6 +2326,7 @@ impl App {
             configured: false,
             layout: ClockLayout::default(),
             card_cache: None,
+            vis_patch: None,
             cache_clean: false,
             pointer: (-1.0, -1.0),
             hover: None,
@@ -2429,6 +2458,146 @@ impl App {
 
     fn redraw_clock_animation(&mut self) -> bool {
         self.redraw_clock_inner(true)
+    }
+
+    fn redraw_clock_vis(&mut self) -> bool {
+        let now = Instant::now();
+        let mode = VisMode::parse(&self.state.vis_mode).unwrap_or(VisMode::Bars);
+        let (layout, surface_w, scale, full_w, full_h) = match self.clock_surface.as_ref() {
+            Some(surface) => {
+                if !surface.configured
+                    || surface.width == 0
+                    || surface.height == 0
+                    || surface.closing
+                    || surface.card_animating(now)
+                    || surface.card_offset(now).abs() > 0.001
+                    || !surface.cache_clean
+                    || surface.card_cache.is_none()
+                    || self.clock.state.tab != 2
+                    || self.clock.animating(now)
+                {
+                    return self.redraw_clock_inner(false);
+                }
+                let Some(layout) = surface.layout.vis_layout else {
+                    return self.redraw_clock_inner(false);
+                };
+                if layout.mode != mode {
+                    return self.redraw_clock_inner(false);
+                }
+                let scale = surface.scale.render_scale();
+                let full_w = (surface.width as f32 * scale).round().max(1.0) as u32;
+                let full_h = (surface.height as f32 * scale).round().max(1.0) as u32;
+                (layout, surface.width as f32, scale, full_w, full_h)
+            }
+            None => return false,
+        };
+        let (rx, ry, rw, rh) = layout.rect;
+        let x0 = (rx * scale).floor().max(0.0) as u32;
+        let y0 = (ry * scale).floor().max(0.0) as u32;
+        let x1 = ((rx + rw) * scale).ceil().max(0.0) as u32;
+        let y1 = ((ry + rh) * scale).ceil().max(0.0) as u32;
+        if x1 <= x0 || y1 <= y0 || x1 > full_w || y1 > full_h {
+            return self.redraw_clock_inner(false);
+        }
+        if self.clock_surface.as_ref().and_then(|s| s.card_cache.as_ref()).map_or(true, |cache| {
+            cache.width() != full_w || cache.height() != full_h
+        }) {
+            return self.redraw_clock_inner(false);
+        }
+        let index = {
+            let Some(surface) = self.clock_surface.as_mut() else {
+                return false;
+            };
+            match surface.buffers.acquire(&mut surface.pool, full_w, full_h) {
+                Some(index) if surface.buffer_dirty[index].is_some() => index,
+                Some(_) => return self.redraw_clock_inner(false),
+                None => return false,
+            }
+        };
+        let patch_w = x1 - x0;
+        let patch_h = y1 - y0;
+        let reuse = self
+            .clock_surface
+            .as_mut()
+            .and_then(|surface| surface.vis_patch.take());
+        let Some(patch) = draw_clock_vis_patch(
+            &self.state,
+            &self.clock,
+            &self.fonts,
+            &mut self.icons,
+            scale,
+            layout,
+            x0 as f32,
+            y0 as f32,
+            patch_w,
+            patch_h,
+            reuse,
+        ) else {
+            return self.redraw_clock_inner(false);
+        };
+        let src = patch.data();
+        let patch_stride = patch_w as usize * 4;
+        let full_stride = full_w as usize * 4;
+        {
+            let Some(surface) = self.clock_surface.as_mut() else {
+                return false;
+            };
+            let Some(cache) = surface.card_cache.as_mut() else {
+                surface.vis_patch = Some(patch);
+                return false;
+            };
+            let dst = cache.data_mut();
+            for row in 0..patch_h as usize {
+                let so = row * patch_stride;
+                let doff = (y0 as usize + row) * full_stride + x0 as usize * 4;
+                dst[doff..doff + patch_stride].copy_from_slice(&src[so..so + patch_stride]);
+            }
+        }
+        let wrote = {
+            let Some(surface) = self.clock_surface.as_mut() else {
+                return false;
+            };
+            let wl = surface.layer.wl_surface();
+            let ClockSurface {
+                buffers, pool, ..
+            } = surface;
+            match buffers.canvas(index, pool) {
+                Some(canvas) => {
+                    let start_x = x0 as usize * 4;
+                    for row in 0..patch_h as usize {
+                        let so = row * patch_stride;
+                        let off = (y0 as usize + row) * full_stride + start_x;
+                        let row_slice = &mut canvas[off..off + patch_stride];
+                        for (dst, px) in row_slice
+                            .chunks_exact_mut(4)
+                            .zip(src[so..so + patch_stride].chunks_exact(4))
+                        {
+                            dst[0] = px[2];
+                            dst[1] = px[1];
+                            dst[2] = px[0];
+                            dst[3] = px[3];
+                        }
+                    }
+                    wl.damage_buffer(x0 as i32, y0 as i32, patch_w as i32, patch_h as i32);
+                    true
+                }
+                None => false,
+            }
+        };
+        let Some(surface) = self.clock_surface.as_mut() else {
+            return false;
+        };
+        surface.vis_patch = Some(patch);
+        if !wrote {
+            return false;
+        }
+        let wl = surface.layer.wl_surface();
+        if !surface.buffers.attach(index, &wl) {
+            return false;
+        }
+        surface.layer.commit();
+        let _ = surface_w;
+        true
     }
 
     fn redraw_clock_inner(&mut self, allow_cache: bool) -> bool {
@@ -4796,16 +4965,19 @@ impl App {
         let mode = crate::vis_audio::parse_mode(self.vis.settings.mode.as_str());
         let bars = self.vis.settings.bars.max(1) as usize;
         let fps = self.vis.settings.render_fps().clamp(1, 60) as u32;
+        let latest = Arc::new(VisLatest::new());
+        let worker_latest = latest.clone();
         let tx = self.event_tx.clone();
         let handle = thread::spawn(move || {
             crate::vis_audio::run(mode, bars, fps, &worker_stop, |arr| {
-                let _ = tx.send(AppEvent::VisFrame(generation, arr));
+                worker_latest.store(arr, &tx, generation);
             });
             let _ = tx.send(AppEvent::VisExit(generation));
         });
         self.vis.worker = Some(VisWorker {
             stop,
             handle: Some(handle),
+            latest,
         });
         self.vis.last_restart = Some(Instant::now());
         self.vis.last_frame = Some(Instant::now());
@@ -4830,10 +5002,18 @@ impl App {
         self.redraw_all();
     }
 
-    fn handle_vis_frame(&mut self, generation: u64, arr: Vec<f64>) {
-        if generation != self.vis.generation || self.vis.worker.is_none() {
+    fn handle_vis_frame(&mut self, generation: u64) {
+        if generation != self.vis.generation {
             return;
         }
+        let Some(arr) = self
+            .vis
+            .worker
+            .as_ref()
+            .and_then(|worker| worker.latest.take())
+        else {
+            return;
+        };
         let now = Instant::now();
         self.vis.last_frame = Some(now);
         let silent = frame_silent(&arr, self.vis.settings.mode);
@@ -4855,13 +5035,6 @@ impl App {
         self.vis.last_active = Some(now);
         let had_audio = self.vis.has_audio;
         self.vis.has_audio = true;
-        let interval = self.vis.display_interval();
-        if let Some(last_display) = self.vis.last_display {
-            if now.duration_since(last_display) < interval {
-                return;
-            }
-        }
-        self.vis.last_display = Some(now);
         let mut clock_changed = false;
         if self.clock_media_visible() && self.clock.push_vis_frame(&self.state, &arr) {
             clock_changed = true;
@@ -4873,10 +5046,7 @@ impl App {
                 .stabilize(&self.vis.wave_levels, &arr);
             self.vis.wave_history.extend(stabilized.iter().copied());
             self.vis.wave_levels = stabilized;
-            let len = self.vis.wave_history.len();
-            if len > 48 {
-                self.vis.wave_history.drain(0..len - 48);
-            }
+            trim_wave_history(&mut self.vis.wave_history);
         } else {
             self.vis.levels = arr;
         }
@@ -4886,7 +5056,7 @@ impl App {
             self.redraw_all();
         }
         if clock_changed {
-            self.redraw_clock();
+            self.redraw_clock_vis();
         }
     }
 
@@ -5162,7 +5332,7 @@ impl App {
                     self.lock_redraw_all();
                 }
             }
-            AppEvent::VisFrame(generation, arr) => self.handle_vis_frame(generation, arr),
+            AppEvent::VisFrame(generation) => self.handle_vis_frame(generation),
             AppEvent::VisExit(generation) => self.handle_vis_exit(generation),
             AppEvent::Tray(items) => {
                 self.tray_items = items;
@@ -5815,35 +5985,6 @@ impl App {
             vis_reuse,
         );
         let surface = &mut self.surfaces[index];
-        let copied = {
-            let Some(scratch) = surface.scratch.as_mut() else {
-                surface.vis_scratch = Some(vis_pix);
-                return;
-            };
-            let src = vis_pix.data();
-            let dst = scratch.data_mut();
-            let src_stride = region_w as usize * 4;
-            let dst_stride = px_w as usize * 4;
-            let x0_bytes = x0 as usize * 4;
-            if dst.len() < dst_stride * px_h as usize {
-                false
-            } else {
-                for row in 0..px_h as usize {
-                    let so = row * src_stride;
-                    let doff = row * dst_stride + x0_bytes;
-                    if so + src_stride > src.len() || doff + src_stride > dst.len() {
-                        break;
-                    }
-                    dst[doff..doff + src_stride].copy_from_slice(&src[so..so + src_stride]);
-                }
-                true
-            }
-        };
-        if !copied {
-            surface.vis_scratch = Some(vis_pix);
-            self.redraw_surface(index);
-            return;
-        }
         let Some(index_buf) = surface.buffers.acquire(&mut surface.pool, px_w, px_h) else {
             surface.vis_scratch = Some(vis_pix);
             surface.pending = true;
@@ -5865,22 +6006,22 @@ impl App {
                             dst[2] = px[0];
                             dst[3] = px[3];
                         }
-                    } else {
-                        let stride = px_w as usize * 4;
-                        let start_x = x0 as usize * 4;
-                        let row_bytes = region_w as usize * 4;
-                        for row in 0..px_h as usize {
-                            let off = row * stride + start_x;
-                            let row_slice = &mut canvas[off..off + row_bytes];
-                            for (dst, px) in row_slice
-                                .chunks_exact_mut(4)
-                                .zip(vis_pix.data()[row * row_bytes..(row + 1) * row_bytes].chunks_exact(4))
-                            {
-                                dst[0] = px[2];
-                                dst[1] = px[1];
-                                dst[2] = px[0];
-                                dst[3] = px[3];
-                            }
+                    }
+                    let stride = px_w as usize * 4;
+                    let start_x = x0 as usize * 4;
+                    let row_bytes = region_w as usize * 4;
+                    let src = vis_pix.data();
+                    for row in 0..px_h as usize {
+                        let off = row * stride + start_x;
+                        let row_slice = &mut canvas[off..off + row_bytes];
+                        for (dst, px) in row_slice
+                            .chunks_exact_mut(4)
+                            .zip(src[row * row_bytes..(row + 1) * row_bytes].chunks_exact(4))
+                        {
+                            dst[0] = px[2];
+                            dst[1] = px[1];
+                            dst[2] = px[0];
+                            dst[3] = px[3];
                         }
                     }
                     true
@@ -5895,7 +6036,11 @@ impl App {
         }
         surface.synced[index_buf] = true;
         let wl = surface.layer.wl_surface();
-        wl.damage_buffer(x0 as i32, 0, region_w as i32, px_h as i32);
+        if need_full {
+            wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
+        } else {
+            wl.damage_buffer(x0 as i32, 0, region_w as i32, px_h as i32);
+        }
         if !surface.buffers.attach(index_buf, &wl) {
             surface.pending = true;
             return;
@@ -5904,7 +6049,6 @@ impl App {
         surface.pending = false;
         let _ = width;
     }
-
     fn update_surface_blur(&mut self, index: usize, visible: bool) {
         let supported = self
             .background_effect
