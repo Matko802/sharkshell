@@ -728,6 +728,26 @@ impl SettingsData {
                     }
                 }
             }
+            "perf" => {
+                if let Some(value) = msg.get("mode").and_then(Value::as_str) {
+                    if value != self.perf.mode {
+                        self.perf.mode = value.to_string();
+                        changed = true;
+                    }
+                }
+                if let Some(value) = msg.get("has_performance").and_then(Value::as_bool) {
+                    if value != self.perf.has_performance {
+                        self.perf.has_performance = value;
+                        changed = true;
+                    }
+                }
+                if let Some(value) = msg.get("degraded").and_then(Value::as_bool) {
+                    if value != self.perf.degraded {
+                        self.perf.degraded = value;
+                        changed = true;
+                    }
+                }
+            }
             "idle" => {
                 if let Some(value) = msg.get("lock_timeout").and_then(Value::as_i64) {
                     if value != self.lock_timeout {
@@ -1476,7 +1496,7 @@ pub struct SettingsOutcome {
     pub refresh_info: bool,
     pub renderer_changed: bool,
     pub audio_default: Option<i64>,
-    pub perf_set: Option<String>,
+    pub perf_invalidate: bool,
 }
 
 pub struct SettingsMenuState {
@@ -2276,8 +2296,8 @@ impl SettingsHub {
                     return SettingsOutcome::default();
                 }
                 self.data.perf.mode = mode.clone();
-                settings::set_str("power", "profile", mode);
-                outcome.perf_set = Some(mode.clone());
+                send_daemon(json!({"op": "perf.set", "mode": mode}));
+                outcome.perf_invalidate = true;
             }
             Action::ToggleApp(idx) => {
                 let idx = *idx;

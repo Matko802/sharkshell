@@ -191,17 +191,19 @@ Item {
     root.rebuildLayout()
   }
 
-  function loadSettings() {
-    const hidden = !!Daemon.settingsValue("desktop", "iconsHidden", false)
+  function loadState() {
+    if (!Daemon.desktopReady)
+      return
+    const hidden = !!Daemon.desktopIconsHidden
     if (root.iconsHidden !== hidden)
       root.iconsHidden = hidden
-    root.loadPositions(Daemon.settingsValue("desktop", "iconPositions", {}))
+    root.loadPositions(Daemon.desktopIconPositions || ({}))
   }
 
   function savePositions() {
     if (!root.positionsLoaded)
       return
-    Daemon.settingsSet("desktop", "iconPositions", root.iconPositions)
+    Daemon.desktopSetIconPositions(root.iconPositions)
   }
 
   function positionFor(path) {
@@ -359,7 +361,7 @@ Item {
   function setIconsHidden(hidden) {
     root.iconsHidden = hidden
     root.clearSelection()
-    Daemon.settingsSet("desktop", "iconsHidden", !!hidden)
+    Daemon.desktopSetIconsHidden(!!hidden)
   }
 
   function scan() {
@@ -658,12 +660,13 @@ Item {
 
   Connections {
     target: Daemon
-    function onSettingsReloaded() { root.loadSettings() }
+    function onDesktopStateChanged() { root.loadState() }
   }
 
   Component.onCompleted: {
-    if (Daemon.settingsReady)
-      root.loadSettings()
+    if (Daemon.desktopReady)
+      root.loadState()
+    Daemon.desktopReload()
   }
 
   Timer {

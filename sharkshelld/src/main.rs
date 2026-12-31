@@ -30,6 +30,7 @@ mod bus;
 mod charge;
 mod colors;
 mod cover;
+mod desktop_state;
 mod dmabuf;
 mod file_watch;
 mod focus;
@@ -745,6 +746,10 @@ fn serve_daemon(
     }
     {
         let ctx = ctx.clone();
+        thread::spawn(move || desktop_state::run(ctx));
+    }
+    {
+        let ctx = ctx.clone();
         thread::spawn(move || avatar::run(ctx));
     }
     {
@@ -1117,6 +1122,9 @@ pub(crate) fn handle_command(ctx: &Ctx, routes: &Routes, message: Value) {
                 let _ = routes.look.send(json!({"op": "look.wallpaper", "path": path}));
             }
         }
+        return;
+    }
+    if desktop_state::handle(ctx, &message) {
         return;
     }
     if let Some(sender) = route(routes, &op) {

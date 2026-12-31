@@ -1855,7 +1855,9 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
         last_launcher_publish: String::new(),
     };
     reload_config(&mut state, true);
+    recompute_results(&mut state);
     publish_apps(&mut state, &ctx);
+    publish_launcher(&mut state, &ctx);
 
     let mut next_scan = Instant::now() + Duration::from_secs(2);
     let mut next_config = Instant::now() + Duration::from_millis(500);

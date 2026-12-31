@@ -121,10 +121,6 @@ pub fn defaults() -> Value {
                 { "id": "bluetooth", "span": 1, "slot": 2 },
             ],
         },
-        "desktop": {
-            "iconsHidden": false,
-            "iconPositions": {},
-        },
         "apps": {
             "defaultTerminal": "",
             "launcherPinned": [],
@@ -261,11 +257,15 @@ fn merge_over(base: &Value, loaded: &Value) -> Value {
 
 pub fn with_defaults(raw: Value) -> Value {
     let base = defaults();
-    if raw.is_object() {
+    let mut merged = if raw.is_object() {
         merge_over(&base, &raw)
     } else {
         base
+    };
+    if let Some(map) = merged.as_object_mut() {
+        map.remove("desktop");
     }
+    merged
 }
 
 pub fn try_load() -> Option<Arc<Value>> {
@@ -894,20 +894,14 @@ pub fn migrate_legacy() -> bool {
         }
     }
 
-    if let Some(value) = legacy_bool(&quickshell.join("quickshell-desktop-icons-hidden")) {
-        insert_legacy(
-            &mut doc,
-            &raw,
-            "desktop",
-            "iconsHidden",
-            json!(value),
-        );
-    }
-    if let Some(value) = legacy_json(&quickshell.join("quickshell-desktop-grid-cells.json")) {
-        if value.is_object() {
-            insert_legacy(&mut doc, &raw, "desktop", "iconPositions", value);
-        }
-    }
+    let legacy_desktop_hidden = legacy_bool(&quickshell.join("quickshell-desktop-icons-hidden"));
+    let legacy_desktop_positions =
+        legacy_json(&quickshell.join("quickshell-desktop-grid-cells.json"));
+    crate::desktop_state::migrate_legacy(
+        raw.as_ref(),
+        legacy_desktop_hidden,
+        legacy_desktop_positions,
+    );
 
     if let Some(value) = read_legacy(&home().join(".config/sharkshell/default-terminal")) {
         insert_legacy(&mut doc, &raw, "apps", "defaultTerminal", json!(value));
@@ -976,9 +970,6 @@ mod tests {
             "appearance": {
                 "wallpaperPosition": { "y": 0.5, "x": 0.5 },
                 "darkMode": true
-            },
-            "desktop": {
-                "iconPositions": { "/b": { "row": 1, "col": 2 } }
             }
         });
         let expected = concat!(
@@ -986,11 +977,6 @@ mod tests {
             "  \"appearance\": {\n",
             "    \"darkMode\": true,\n",
             "    \"wallpaperPosition\": { \"x\": 0.5, \"y\": 0.5 }\n",
-            "  },\n",
-            "  \"desktop\": {\n",
-            "    \"iconPositions\": {\n",
-            "      \"/b\": { \"col\": 2, \"row\": 1 }\n",
-            "    }\n",
             "  },\n",
             "  \"quickSettings\": {\n",
             "    \"tiles\": [\n",
@@ -1005,5 +991,16 @@ mod tests {
             "}\n"
         );
         assert_eq!(serialize(&doc).as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn strips_desktop_section_from_settings() {
+        let doc = with_defaults(json!({
+            "desktop": {
+                "iconsHidden": true,
+                "iconPositions": { "/a": { "col": 1, "row": 2 } }
+            }
+        }));
+        assert!(doc.get("desktop").is_none());
     }
 }

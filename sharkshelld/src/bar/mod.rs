@@ -1686,8 +1686,8 @@ impl App {
         } else if outcome.refresh_audio {
             self.spawn_settings_audio();
         }
-        if let Some(mode) = outcome.perf_set {
-            self.spawn_settings_perf_set(mode);
+        if outcome.perf_invalidate {
+            self.next_perf_gen();
         } else if outcome.refresh_perf {
             self.spawn_settings_perf();
         }
@@ -3023,11 +3023,7 @@ impl App {
             .unwrap_or(0.0);
         let card_x = ((surface_w - CARD_WIDTH) / 2.0).round().max(0.0);
         let card_y = 10.0 - (CARD_HEIGHT + 22.0) * offset;
-        let opacity = if self.state.theme.transparent {
-            1.0
-        } else {
-            (1.0 - offset).clamp(0.0, 1.0)
-        };
+        let opacity = 1.0;
         let blur_shape = if self.state.theme.transparent && !self.state.locked {
             BlurShape::rounded(
                 card_x + 1.0,
@@ -3681,11 +3677,7 @@ impl App {
             .unwrap_or(1.0);
         let card_x = ((surface_w - card_w) / 2.0).round().max(0.0);
         let card_y = POWER_CARD_SURFACE_TOP - (card_h + POWER_CARD_SURFACE_PAD) * offset;
-        let opacity = if self.state.theme.transparent {
-            1.0
-        } else {
-            (1.0 - offset).clamp(0.0, 1.0)
-        };
+        let opacity = 1.0;
         let blur_shape = if self.state.theme.transparent && !self.state.locked {
             BlurShape::rounded(
                 card_x + 1.0,
@@ -4099,11 +4091,7 @@ impl App {
         let card_h = layout.card_height;
         let card_x = (surface_w - snap_px(8.0, scale) - card_w).max(0.0);
         let card_y = 10.0 - (card_h + 18.0) * offset;
-        let opacity = if self.state.theme.transparent {
-            1.0
-        } else {
-            (1.0 - offset).clamp(0.0, 1.0)
-        };
+        let opacity = 1.0;
         let blur_shape = if self.state.theme.transparent && !self.state.locked && offset < 1.0 {
             BlurShape::rounded(
                 card_x + 1.0,
@@ -5316,17 +5304,6 @@ impl App {
         });
     }
 
-    fn spawn_settings_perf_set(&mut self, mode: String) {
-        let generation = self.next_perf_gen();
-        let tx = self.event_tx.clone();
-        thread::spawn(move || {
-            let (_, has_performance, _) = crate::perf::collect_profile();
-            crate::perf::apply_mode(&mode, has_performance);
-            let data = settings_menu::collect_perf();
-            let _ = tx.send(AppEvent::SettingsPerf(data, generation));
-        });
-    }
-
     fn spawn_settings_info(&mut self) {
         let generation = self.next_info_gen();
         let tx = self.event_tx.clone();
@@ -5427,11 +5404,7 @@ impl App {
         let offset = self.settings.state.card_offset(now);
         let card_x = ((surface_w - CARD_WIDTH) / 2.0).round().max(0.0);
         let card_y = 10.0 - (CARD_HEIGHT + 22.0) * offset;
-        let opacity = if self.state.theme.transparent {
-            1.0
-        } else {
-            (1.0 - offset).clamp(0.0, 1.0)
-        };
+        let opacity = 1.0;
         let blur_shape = if self.state.theme.transparent && !self.state.locked {
             BlurShape::rounded(
                 card_x + 1.0,

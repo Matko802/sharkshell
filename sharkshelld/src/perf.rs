@@ -67,10 +67,11 @@ pub(crate) fn collect_profile() -> (String, bool, bool) {
             .unwrap_or_default();
         let profiles: zbus::OwnedVariant =
             proxy.get_property("Profiles").await.ok()?;
-        let profiles: Vec<HashMap<String, String>> = profiles.try_into().ok()?;
+        let profiles: Vec<HashMap<String, zbus::OwnedVariant>> = profiles.try_into().ok()?;
         let has_performance = profiles.iter().any(|profile| {
             profile
                 .get("Profile")
+                .and_then(|value| <&str>::try_from(value).ok())
                 .map(|name| name == "performance")
                 .unwrap_or(false)
         });

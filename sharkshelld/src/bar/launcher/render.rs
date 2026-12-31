@@ -852,11 +852,7 @@ pub fn draw_launcher(
         now,
         card_offset,
     );
-    let opacity = if theme.transparent {
-        1.0
-    } else {
-        (1.0 - card_offset).clamp(0.0, 1.0)
-    };
+    let opacity = 1.0;
     if opacity <= 0.0 || logical_w <= 0.0 || logical_h <= 0.0 {
         return (pixmap, layout);
     }

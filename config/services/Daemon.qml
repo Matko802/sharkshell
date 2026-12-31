@@ -68,6 +68,9 @@ Singleton {
   property bool settingsInvalid: false
   property int settingsRevision: 0
   property var settingsData: ({})
+  property bool desktopReady: false
+  property bool desktopIconsHidden: false
+  property var desktopIconPositions: ({})
   property bool idleEnabled: true
   property int idleLockTimeout: 300
   property int idleScreenOffDelay: 300
@@ -212,6 +215,7 @@ Singleton {
   signal statsUpdated()
   signal settingsReloaded()
   signal settingsChanged(string section, string key)
+  signal desktopStateChanged()
   signal niriEvent(var event)
 
   function validColor(value) {
@@ -925,6 +929,24 @@ Singleton {
     root.send({ op: "settings.store.reload" })
   }
 
+  function desktopReload() {
+    root.send({ op: "desktop.reload" })
+  }
+
+  function desktopSetIconsHidden(hidden) {
+    root.send({
+      op: "desktop.setIconsHidden",
+      iconsHidden: !!hidden
+    })
+  }
+
+  function desktopSetIconPositions(positions) {
+    root.send({
+      op: "desktop.setIconPositions",
+      iconPositions: positions
+    })
+  }
+
   function setAvatar(p) {
     root.send({ op: "avatar.set", path: String(p) })
   }
@@ -1440,6 +1462,13 @@ Singleton {
           root.settingsEnterFromRight = !!msg.settings_enter_from_right
         if (msg.overview_open !== undefined)
           root.overviewOpen = !!msg.overview_open
+        return
+      }
+      if (msg.type === "desktop_state") {
+        root.desktopIconsHidden = !!msg.iconsHidden
+        root.desktopIconPositions = msg.iconPositions && typeof msg.iconPositions === "object" && !Array.isArray(msg.iconPositions) ? msg.iconPositions : ({})
+        root.desktopReady = true
+        root.desktopStateChanged()
         return
       }
       if (msg.type === "wallpaper_state") {
