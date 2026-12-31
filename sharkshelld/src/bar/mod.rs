@@ -2624,8 +2624,8 @@ impl App {
         let full_w = (surface.width as f32 * scale).round().max(1.0) as u32;
         let full_h = (surface.height as f32 * scale).round().max(1.0) as u32;
         let index = match surface.buffers.acquire(&mut surface.pool, full_w, full_h) {
-            Some(index) if surface.buffer_dirty[index].is_some() => index,
-            _ => {
+            Some(index) => index,
+            None => {
                 surface.vis_patch = Some(patch);
                 return false;
             }
@@ -2659,29 +2659,56 @@ impl App {
             surface.vis_patch = Some(patch);
             return false;
         }
+        let card_px_x = (surface.card_x * scale).round() as i32;
+        let card_px_y = (surface.card_y * scale).round() as i32;
+        let stale = surface.buffer_dirty[index].is_none();
+        let mut full_dirty = None;
         let wrote = {
             let wl = surface.layer.wl_surface();
             let ClockSurface {
-                buffers, pool, ..
+                buffers,
+                pool,
+                card_cache,
+                ..
             } = surface;
             match buffers.canvas(index, pool) {
                 Some(canvas) => {
-                    let full_stride = full_w as usize * 4;
-                    for row in 0..patch_h as usize {
-                        let so = row * patch_stride;
-                        let off = (abs_y as usize + row) * full_stride + abs_x as usize * 4;
-                        let row_slice = &mut canvas[off..off + patch_stride];
-                        for (dst, px) in row_slice
-                            .chunks_exact_mut(4)
-                            .zip(src[so..so + patch_stride].chunks_exact(4))
-                        {
-                            dst[0] = px[2];
-                            dst[1] = px[1];
-                            dst[2] = px[0];
-                            dst[3] = px[3];
+                    if stale {
+                        let Some(cache) = card_cache.as_ref() else {
+                            return false;
+                        };
+                        canvas.fill(0);
+                        let Some(rect) = blit_card_to_shm(
+                            canvas,
+                            full_w,
+                            full_h,
+                            cache,
+                            card_px_x,
+                            card_px_y,
+                            1.0,
+                        ) else {
+                            return false;
+                        };
+                        full_dirty = Some(rect);
+                        wl.damage_buffer(0, 0, full_w as i32, full_h as i32);
+                    } else {
+                        let full_stride = full_w as usize * 4;
+                        for row in 0..patch_h as usize {
+                            let so = row * patch_stride;
+                            let off = (abs_y as usize + row) * full_stride + abs_x as usize * 4;
+                            let row_slice = &mut canvas[off..off + patch_stride];
+                            for (dst, px) in row_slice
+                                .chunks_exact_mut(4)
+                                .zip(src[so..so + patch_stride].chunks_exact(4))
+                            {
+                                dst[0] = px[2];
+                                dst[1] = px[1];
+                                dst[2] = px[0];
+                                dst[3] = px[3];
+                            }
                         }
+                        wl.damage_buffer(abs_x, abs_y, patch_w as i32, patch_h as i32);
                     }
-                    wl.damage_buffer(abs_x, abs_y, patch_w as i32, patch_h as i32);
                     true
                 }
                 None => false,
@@ -2696,6 +2723,10 @@ impl App {
             return false;
         }
         surface.layer.commit();
+        if let Some(rect) = full_dirty {
+            surface.buffer_dirty[index] = Some(rect);
+        }
+        surface.buffer_dirty[1 - index] = None;
         true
     }
 
@@ -2961,6 +2992,9 @@ impl App {
             let Some(card_pix) = card_cache.as_ref() else {
                 return false;
             };
+            if old_rect.is_none() {
+                canvas.fill(0);
+            }
             clear_before_card_blit(
                 canvas,
                 full_w,
@@ -3010,6 +3044,7 @@ impl App {
         }
         surface.layer.commit();
         surface.buffer_dirty[index] = patch;
+        surface.buffer_dirty[1 - index] = None;
         surface.card_x = card_x;
         surface.card_y = card_y;
         true
@@ -6513,6 +6548,7 @@ impl App {
                 return false;
             }
             surface.synced[index_buf] = true;
+            surface.synced[1 - index_buf] = false;
             surface.layout.clock_rect = Some(rect);
             if let Some(existing) = surface
                 .layout
@@ -6612,6 +6648,26 @@ impl App {
             return;
         };
         let need_full = !surface.synced[index_buf];
+        {
+            let Some(scratch) = surface.scratch.as_mut() else {
+                surface.vis_scratch = Some(vis_pix);
+                return;
+            };
+            if scratch.width() != px_w || scratch.height() != px_h {
+                surface.vis_scratch = Some(vis_pix);
+                return;
+            }
+            let stride = px_w as usize * 4;
+            let start_x = x0 as usize * 4;
+            let row_bytes = region_w as usize * 4;
+            let src = vis_pix.data();
+            let dst = scratch.data_mut();
+            for row in 0..px_h as usize {
+                let off = row * stride + start_x;
+                dst[off..off + row_bytes]
+                    .copy_from_slice(&src[row * row_bytes..(row + 1) * row_bytes]);
+            }
+        }
         let wrote = {
             let Some(scratch) = surface.scratch.as_ref() else {
                 surface.vis_scratch = Some(vis_pix);
@@ -6656,6 +6712,7 @@ impl App {
             return;
         }
         surface.synced[index_buf] = true;
+        surface.synced[1 - index_buf] = false;
         let wl = surface.layer.wl_surface();
         if need_full {
             wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
