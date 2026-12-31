@@ -791,6 +791,15 @@ fn clear_shm_rect(canvas: &mut [u8], width: u32, height: u32, rect: (i32, i32, i
     }
 }
 
+fn sync_launcher_results(
+    launcher: &mut launcher::LauncherRuntime,
+    results: &[model::LauncherResult],
+    pinned_ids: &[String],
+    now: Instant,
+) -> bool {
+    launcher.state.results_changed(results, pinned_ids, now)
+}
+
 fn launcher_card_pixel_rect(
     layout: &launcher::render::LauncherLayout,
     scale: f32,
@@ -4681,6 +4690,15 @@ impl App {
         }
     }
 
+    fn sync_launcher_results(&mut self, now: Instant) -> bool {
+        sync_launcher_results(
+            &mut self.launcher,
+            &self.state.launcher_results,
+            &self.state.launcher_pinned_ids,
+            now,
+        )
+    }
+
     fn redraw_launcher(&mut self) -> bool {
         self.redraw_launcher_inner()
     }
@@ -4864,6 +4882,7 @@ impl App {
             }
             if open {
                 self.launcher.open_fresh(now);
+                self.sync_launcher_results(now);
                 send_daemon(serde_json::json!({"op": "launcher.search", "query": ""}));
             } else {
                 self.launcher.reset_for_close(now);
@@ -4885,6 +4904,7 @@ impl App {
                     .as_ref()
                     .is_some_and(|s| s.configured);
                 self.launcher.reopen(now, ready);
+                self.sync_launcher_results(now);
                 send_daemon(serde_json::json!({"op": "launcher.search", "query": ""}));
                 self.redraw_launcher();
             }
@@ -6349,18 +6369,13 @@ impl App {
                     self.sync_toasts(qh);
                 }
                 let media_position_only = kind == "media" && !media_content_changed;
-                if state_changed && !media_position_only {
-                    if kind == "launcher" {
-                        let now = Instant::now();
-                        self.launcher.state.results_changed(
-                            &self.state.launcher_results,
-                            &self.state.launcher_pinned_ids,
-                            now,
-                        );
-                        if self.launcher_surface.is_some() {
-                            self.pending.launcher = true;
-                        }
+                if kind == "launcher" {
+                    let now = Instant::now();
+                    if self.sync_launcher_results(now) && self.launcher_surface.is_some() {
+                        self.pending.launcher = true;
                     }
+                }
+                if state_changed && !media_position_only {
                     if theme_icon_changed {
                         self.icons.clear();
                         self.resolve_tray_views();
@@ -10617,6 +10632,37 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launcher_reopen_seeds_results_from_unchanged_snapshot() {
+        let now = Instant::now();
+        let message = serde_json::json!({
+            "type": "launcher",
+            "pinnedIds": [],
+            "query": "",
+            "results": [{
+                "id": "kitty",
+                "name": "Kitty",
+                "icon": "",
+                "execString": "",
+                "positions": [],
+            }],
+        });
+        let mut daemon = DaemonState::default();
+        assert!(daemon.apply_message(&message));
+        assert!(!daemon.apply_message(&message));
+        let mut launcher = launcher::LauncherRuntime::new();
+        launcher.open_fresh(now);
+        assert!(launcher.state.results.is_empty());
+        assert!(sync_launcher_results(
+            &mut launcher,
+            &daemon.launcher_results,
+            &daemon.launcher_pinned_ids,
+            now,
+        ));
+        assert_eq!(launcher.state.results.len(), 1);
+        assert_eq!(launcher.state.results[0].name, "Kitty");
+    }
 
     #[test]
     fn rounded_blur_spans_follow_corners() {
