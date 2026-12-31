@@ -1463,7 +1463,7 @@ fn draw_osd_surface(
     let ch = (CARD_HEIGHT * s).round().max(1.0) as u32;
     let card_pixmap = Pixmap::new(cw, ch).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
     let radius = theme.shape_extra_large();
-    let mut painter = Painter::new(card_pixmap, s, fonts, icons);
+    let mut painter = Painter::new_on_existing(card_pixmap, s, fonts, icons);
     painter.fill_rrect(
         0.0,
         0.0,

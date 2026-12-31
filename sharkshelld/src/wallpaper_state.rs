@@ -100,13 +100,19 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
 }
 
 pub fn run(ctx: Ctx) {
-    let mut last = String::new();
+    let mut last: Option<Value> = None;
+    let mut stamp = settings::file_stamp();
+    let mut initialized = false;
     loop {
-        let state = current_state();
-        let text = serde_json::to_string(&state).unwrap_or_default();
-        if text != last {
-            last = text;
-            ctx.publish(state);
+        let current = settings::file_stamp();
+        if !initialized || current != stamp {
+            initialized = true;
+            stamp = current;
+            let state = current_state();
+            if last.as_ref() != Some(&state) {
+                last = Some(state.clone());
+                ctx.publish(state);
+            }
         }
         thread::sleep(Duration::from_millis(1000));
     }

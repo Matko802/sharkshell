@@ -23,7 +23,7 @@ struct BluetoothState {
     adapter: String,
     address: String,
     pending: Option<(bool, Instant)>,
-    published: String,
+    published: Option<Value>,
 }
 
 static BLUETOOTH: OnceLock<Mutex<BluetoothState>> = OnceLock::new();
@@ -36,7 +36,7 @@ fn state() -> &'static Mutex<BluetoothState> {
             adapter: String::new(),
             address: String::new(),
             pending: None,
-            published: String::new(),
+            published: None,
         })
     })
 }
@@ -106,9 +106,8 @@ fn publish(ctx: &Ctx, state: &mut BluetoothState) {
         "adapter": state.adapter,
         "address": state.address,
     });
-    let key = message.to_string();
-    if key != state.published {
-        state.published = key;
+    if state.published.as_ref() != Some(&message) {
+        state.published = Some(message.clone());
         ctx.publish(message);
     }
 }
@@ -200,7 +199,7 @@ mod tests {
             adapter: "/org/bluez/hci0".to_string(),
             address: "AA:BB:CC:DD:EE:FF".to_string(),
             pending: None,
-            published: String::new(),
+            published: None,
         };
         let message = json!({
             "type": "bluetooth",

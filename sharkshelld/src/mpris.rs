@@ -13,7 +13,7 @@ struct MediaRuntime {
     selected_key: String,
     index: usize,
     prev_playing: HashMap<String, bool>,
-    published: String,
+    published: Option<Value>,
 }
 
 static MEDIA: OnceLock<Mutex<MediaRuntime>> = OnceLock::new();
@@ -25,7 +25,7 @@ fn runtime() -> &'static Mutex<MediaRuntime> {
             selected_key: String::new(),
             index: 0,
             prev_playing: HashMap::new(),
-            published: String::new(),
+            published: None,
         })
     })
 }
@@ -245,9 +245,8 @@ fn publish(ctx: &Ctx, state: &mut MediaRuntime) {
         "selected_key": state.selected_key,
         "current": current,
     });
-    let key = message.to_string();
-    if key != state.published {
-        state.published = key;
+    if state.published.as_ref() != Some(&message) {
+        state.published = Some(message.clone());
         ctx.publish(message);
     }
 }
@@ -359,13 +358,28 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
     true
 }
 
+fn poll_interval(state: &MediaRuntime) -> Duration {
+    let playing = state
+        .players
+        .iter()
+        .any(|player| player.get("isPlaying").and_then(Value::as_bool).unwrap_or(false));
+    if playing {
+        Duration::from_millis(500)
+    } else if state.players.is_empty() {
+        Duration::from_millis(2000)
+    } else {
+        Duration::from_millis(1500)
+    }
+}
+
 pub fn run(ctx: Ctx) {
     loop {
-        {
+        let delay = {
             let mut state = lock_state();
             update_players(&mut state);
             publish(&ctx, &mut state);
-        }
-        thread::sleep(Duration::from_millis(500));
+            poll_interval(&state)
+        };
+        thread::sleep(delay);
     }
 }

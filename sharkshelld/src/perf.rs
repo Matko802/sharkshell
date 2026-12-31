@@ -15,7 +15,7 @@ struct PerfState {
     mode: String,
     has_performance: bool,
     degraded: bool,
-    published: String,
+    published: Option<Value>,
 }
 
 static PERF: OnceLock<Mutex<PerfState>> = OnceLock::new();
@@ -26,7 +26,7 @@ fn state() -> &'static Mutex<PerfState> {
             mode: "balanced".to_string(),
             has_performance: false,
             degraded: false,
-            published: String::new(),
+            published: None,
         })
     })
 }
@@ -135,9 +135,8 @@ fn publish(ctx: &Ctx, state: &mut PerfState) {
         "has_performance": state.has_performance,
         "degraded": state.degraded,
     });
-    let key = message.to_string();
-    if key != state.published {
-        state.published = key;
+    if state.published.as_ref() != Some(&message) {
+        state.published = Some(message.clone());
         ctx.publish(message);
     }
 }

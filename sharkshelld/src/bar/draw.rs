@@ -272,15 +272,15 @@ impl<'a> Painter<'a> {
         if self.clip_active || self.clip_rect.is_some() {
             self.clear_clip();
         }
-        let x = x.round();
-        let y = y.round();
+        let x = (x + self.offset_x).round();
+        let y = (y + self.offset_y).round();
         let w = w.round().max(1.0);
         let h = h.round().max(1.0);
         self.clip_rect = Some([x, y, x + w, y + h]);
         let (round_x, round_y, round_w, round_h, radius) = match round {
             Some((rx, ry, rw, rh, r)) if r > 0.0 && rw > 0.0 && rh > 0.0 => (
-                rx.round(),
-                ry.round(),
+                (rx + self.offset_x).round(),
+                (ry + self.offset_y).round(),
                 rw.round().max(1.0),
                 rh.round().max(1.0),
                 r.max(0.0),
@@ -1374,7 +1374,7 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
     let mut layout = Layout::default();
     let state = data.state;
     let theme = &state.theme;
-    let mut painter = Painter::new(pixmap, scale, fonts, icons);
+    let mut painter = Painter::new_on_existing(pixmap, scale, fonts, icons);
     painter.fill_rect(0.0, 0.0, width, height, theme.bar_bg());
 
     let mid_y = height / 2.0;
@@ -2034,7 +2034,7 @@ pub fn draw_tray_menu(
     let mut content = Pixmap::new(cw, ch).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
     content.fill(tiny_skia::Color::TRANSPARENT);
     {
-        let mut p = Painter::new(content, s, fonts, icons);
+        let mut p = Painter::new_on_existing(content, s, fonts, icons);
         if specs.is_empty() {
             p.draw_text_centered(
                 "No actions",
@@ -2070,7 +2070,7 @@ pub fn draw_tray_menu(
         content = p.into_pixmap();
     }
     let content = Rc::new(content);
-    let mut painter = Painter::new(pixmap, s, fonts, icons);
+    let mut painter = Painter::new_on_existing(pixmap, s, fonts, icons);
     let card_color = theme
         .surface_container_low
         .with_alpha(theme.surface_alpha());

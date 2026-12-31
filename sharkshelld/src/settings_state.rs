@@ -13,7 +13,7 @@ struct StoreState {
     invalid: bool,
     revision: u64,
     last_raw: Option<String>,
-    last_published: String,
+    last_published: Option<Value>,
     file_stamp: Option<settings::FileStamp>,
 }
 
@@ -27,7 +27,7 @@ fn store() -> &'static Mutex<StoreState> {
             invalid: false,
             revision: 0,
             last_raw: None,
-            last_published: String::new(),
+            last_published: None,
             file_stamp: None,
         })
     })
@@ -85,9 +85,8 @@ fn state_message(state: &StoreState) -> Value {
 
 fn publish_if_changed(ctx: &Ctx, state: &mut StoreState) {
     let message = state_message(state);
-    let text = message.to_string();
-    if text != state.last_published {
-        state.last_published = text;
+    if state.last_published.as_ref() != Some(&message) {
+        state.last_published = Some(message.clone());
         ctx.publish(message);
     }
 }
@@ -200,6 +199,6 @@ pub fn run(ctx: Ctx) {
                 publish_if_changed(&ctx, &mut state);
             }
         }
-        thread::sleep(Duration::from_millis(500));
+        thread::sleep(Duration::from_millis(1000));
     }
 }

@@ -333,7 +333,7 @@ fn scan_wallpapers(dir: &str) -> (Vec<Value>, Vec<Value>) {
 struct MediaState {
     clip_entries: Vec<String>,
     clip_thumbs: HashMap<String, bool>,
-    published_clip: String,
+    published_clip: Option<Value>,
 }
 
 impl MediaState {
@@ -343,9 +343,8 @@ impl MediaState {
             "entries": self.clip_entries,
             "thumbs": self.clip_thumbs,
         });
-        let key = message.to_string();
-        if key != self.published_clip {
-            self.published_clip = key;
+        if self.published_clip.as_ref() != Some(&message) {
+            self.published_clip = Some(message.clone());
             ctx.publish(message);
         }
     }
@@ -401,7 +400,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
     let mut state = MediaState {
         clip_entries: Vec::new(),
         clip_thumbs: HashMap::new(),
-        published_clip: String::new(),
+        published_clip: None,
     };
 
     loop {
@@ -409,7 +408,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
             let op = message.get("op").and_then(Value::as_str).unwrap_or("");
             match op {
                 "clipboard.refresh" | "clipboard.list" => {
-                    state.published_clip.clear();
+                    state.published_clip = None;
                     state.refresh_clipboard(ctx, &event_tx);
                 }
                 "clipboard.paste" => {

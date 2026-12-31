@@ -108,6 +108,7 @@ pub struct ClockLayout {
     pub notif_max_scroll: f32,
     pub notif_row_width: f32,
     pub progress_rect: Option<(f32, f32, f32, f32)>,
+    pub stats_rect: Option<(f32, f32, f32, f32)>,
     pub dots_rect: Option<(f32, f32, f32, f32)>,
     pub vis_layout: Option<MediaVisLayout>,
 }
@@ -2214,6 +2215,7 @@ fn draw_system_page(
     theme: &Theme,
     scale: f32,
     ox: f32,
+    layout: &mut ClockLayout,
 ) {
     let s = scale.max(0.01);
     let margin_x = snap(CONTENT_MARGIN_X, s);
@@ -2223,6 +2225,7 @@ fn draw_system_page(
     let grid_y = CONTENT_Y + margin_top;
     let grid_w = CARD_WIDTH - margin_x * 2.0;
     let grid_h = CARD_HEIGHT - CONTENT_Y - margin_top - margin_bottom;
+    layout.stats_rect = Some((grid_x, grid_y, grid_w, grid_h));
     let gap = snap(8.0, s);
     let card_w = (grid_w - gap) / 2.0;
     let card_h = (grid_h - gap) / 2.0;
@@ -2461,6 +2464,203 @@ pub fn draw_clock_vis_patch(
     Some(painter.into_pixmap())
 }
 
+fn draw_media_progress(
+    painter: &mut Painter<'_>,
+    daemon: &DaemonState,
+    state: &mut ClockMenuState,
+    theme: &Theme,
+    scale: f32,
+    now: Instant,
+    progress_x: f32,
+    progress_y: f32,
+    progress_h: f32,
+    hairline: f32,
+    page_clip: Rect,
+) {
+    let hovered = state.progress_hovered || state.scrubbing;
+    let anim = state.scalar_state(
+        "progress",
+        if hovered { 1.0 } else { 0.0 },
+        now,
+        DURATION_HOVER,
+        Ease::OutCubic,
+    );
+    let bg = state.color_anim(
+        "progress_bg",
+        if hovered {
+            theme.surface_container_highest
+        } else {
+            theme.outline_variant_role
+        },
+        now,
+        DURATION_HOVER,
+        Ease::OutCubic,
+    );
+    let box_w = lerp(200.0, 220.0, anim);
+    let box_h = lerp(8.0, 14.0, anim);
+    let bx = progress_x + (220.0 - box_w) / 2.0;
+    let by = progress_y + (progress_h - box_h) / 2.0;
+    painter.fill_rrect(bx, by, box_w, box_h, theme.shape_full(), bg);
+    if hovered {
+        painter.stroke_rrect(
+            bx,
+            by,
+            box_w,
+            box_h,
+            theme.shape_full(),
+            hairline,
+            theme.outline_variant_role,
+        );
+    }
+    let ratio = if daemon.media_length > 0.0 {
+        (daemon.media_position / daemon.media_length).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    let fill_h = lerp(6.0, 8.0, anim);
+    let fill_w = box_w * ratio;
+    let fill_y = by + (box_h - fill_h) / 2.0;
+    if fill_w > 0.0 {
+        painter.fill_rrect(bx, fill_y, fill_w, fill_h, theme.shape_full(), theme.primary);
+    }
+    if hovered {
+        let mid = progress_y + progress_h / 2.0;
+        let current_text = fmt_time(daemon.media_position);
+        let duration_text = fmt_time(daemon.media_length);
+        painter.draw_text_left(
+            &current_text,
+            progress_x + 6.0,
+            mid,
+            9.0,
+            theme.on_surface_variant,
+        );
+        let duration_w = painter.text_width(&duration_text, 9.0);
+        painter.draw_text_left(
+            &duration_text,
+            progress_x + 220.0 - 6.0 - duration_w,
+            mid,
+            9.0,
+            theme.on_surface_variant,
+        );
+        if let Some(clip) = rect_intersect(page_clip, (bx, progress_y, fill_w, progress_h)) {
+            apply_clip(painter, scale, clip, theme.shape_extra_large());
+            painter.draw_text_left(
+                &current_text,
+                progress_x + 6.0,
+                mid,
+                9.0,
+                theme.on_primary,
+            );
+            painter.draw_text_left(
+                &duration_text,
+                progress_x + 220.0 - 6.0 - duration_w,
+                mid,
+                9.0,
+                theme.on_primary,
+            );
+            apply_clip(painter, scale, page_clip, theme.shape_extra_large());
+        }
+    } else {
+        apply_clip(painter, scale, page_clip, theme.shape_extra_large());
+    }
+}
+
+pub fn draw_clock_progress_patch(
+    daemon: &DaemonState,
+    hub: &mut ClockHub,
+    fonts: &Fonts,
+    icons: &mut IconCache,
+    scale: f32,
+    layout: &ClockLayout,
+    x0: f32,
+    y0: f32,
+    px_w: u32,
+    px_h: u32,
+    now: Instant,
+    reuse: Option<Pixmap>,
+) -> Option<Pixmap> {
+    let (progress_x, progress_y, _, progress_h) = layout.progress_rect?;
+    let theme = &daemon.theme;
+    let surface = Color {
+        a: (theme.surface_container_low.a as f32 * theme.surface_alpha()).round() as u8,
+        ..theme.surface_container_low
+    };
+    let mut pixmap = match reuse {
+        Some(pixmap) if pixmap.width() == px_w && pixmap.height() == px_h => pixmap,
+        _ => Pixmap::new(px_w, px_h)?,
+    };
+    pixmap.fill(tiny_skia::Color::TRANSPARENT);
+    let mut painter = Painter::new_on_existing(pixmap, scale, fonts, icons);
+    painter.set_offset_px(-x0, -y0);
+    painter.fill_rrect(
+        0.0,
+        0.0,
+        CARD_WIDTH,
+        CARD_HEIGHT,
+        theme.shape_extra_large(),
+        surface,
+    );
+    let page_clip = (0.0, CONTENT_Y, CARD_WIDTH, CARD_HEIGHT - CONTENT_Y);
+    let hairline = 1.0 / scale.max(0.01);
+    draw_media_progress(
+        &mut painter,
+        daemon,
+        &mut hub.state,
+        theme,
+        scale,
+        now,
+        progress_x,
+        progress_y,
+        progress_h,
+        hairline,
+        page_clip,
+    );
+    Some(painter.into_pixmap())
+}
+
+pub fn draw_clock_stats_patch(
+    daemon: &DaemonState,
+    hub: &ClockHub,
+    fonts: &Fonts,
+    icons: &mut IconCache,
+    scale: f32,
+    x0: f32,
+    y0: f32,
+    px_w: u32,
+    px_h: u32,
+    reuse: Option<Pixmap>,
+) -> Option<Pixmap> {
+    let theme = &daemon.theme;
+    let surface = Color {
+        a: (theme.surface_container_low.a as f32 * theme.surface_alpha()).round() as u8,
+        ..theme.surface_container_low
+    };
+    let mut pixmap = match reuse {
+        Some(pixmap) if pixmap.width() == px_w && pixmap.height() == px_h => pixmap,
+        _ => Pixmap::new(px_w, px_h)?,
+    };
+    pixmap.fill(tiny_skia::Color::TRANSPARENT);
+    let mut painter = Painter::new_on_existing(pixmap, scale, fonts, icons);
+    painter.set_offset_px(-x0, -y0);
+    painter.fill_rrect(
+        0.0,
+        0.0,
+        CARD_WIDTH,
+        CARD_HEIGHT,
+        theme.shape_extra_large(),
+        surface,
+    );
+    draw_system_page(
+        &mut painter,
+        &hub.state,
+        theme,
+        scale,
+        0.0,
+        &mut ClockLayout::default(),
+    );
+    Some(painter.into_pixmap())
+}
+
 fn draw_media_page(
     painter: &mut Painter<'_>,
     daemon: &DaemonState,
@@ -2692,92 +2892,19 @@ fn draw_media_page(
     if show_progress {
         layout.push_hit(progress_x, progress_y, 220.0, progress_h, ClockHit::MediaProgress);
         layout.progress_rect = Some((progress_x, progress_y, 220.0, progress_h));
-        let hovered = state.progress_hovered || state.scrubbing;
-        let anim = state.scalar_state(
-            "progress",
-            if hovered { 1.0 } else { 0.0 },
+        draw_media_progress(
+            painter,
+            daemon,
+            state,
+            theme,
+            scale,
             now,
-            DURATION_HOVER,
-            Ease::OutCubic,
+            progress_x,
+            progress_y,
+            progress_h,
+            hairline,
+            page_clip,
         );
-        let bg = state.color_anim(
-            "progress_bg",
-            if hovered {
-                theme.surface_container_highest
-            } else {
-                theme.outline_variant_role
-            },
-            now,
-            DURATION_HOVER,
-            Ease::OutCubic,
-        );
-        let box_w = lerp(200.0, 220.0, anim);
-        let box_h = lerp(8.0, 14.0, anim);
-        let bx = progress_x + (220.0 - box_w) / 2.0;
-        let by = progress_y + (progress_h - box_h) / 2.0;
-        painter.fill_rrect(bx, by, box_w, box_h, theme.shape_full(), bg);
-        if hovered {
-            painter.stroke_rrect(
-                bx,
-                by,
-                box_w,
-                box_h,
-                theme.shape_full(),
-                hairline,
-                theme.outline_variant_role,
-            );
-        }
-        let ratio = if daemon.media_length > 0.0 {
-            (daemon.media_position / daemon.media_length).clamp(0.0, 1.0) as f32
-        } else {
-            0.0
-        };
-        let fill_h = lerp(6.0, 8.0, anim);
-        let fill_w = box_w * ratio;
-        let fill_y = by + (box_h - fill_h) / 2.0;
-        if fill_w > 0.0 {
-            painter.fill_rrect(bx, fill_y, fill_w, fill_h, theme.shape_full(), theme.primary);
-        }
-        if state.progress_hovered || state.scrubbing {
-            let mid = progress_y + progress_h / 2.0;
-            let current_text = fmt_time(daemon.media_position);
-            let duration_text = fmt_time(daemon.media_length);
-            painter.draw_text_left(
-                &current_text,
-                progress_x + 6.0,
-                mid,
-                9.0,
-                theme.on_surface_variant,
-            );
-            let duration_w = painter.text_width(&duration_text, 9.0);
-            painter.draw_text_left(
-                &duration_text,
-                progress_x + 220.0 - 6.0 - duration_w,
-                mid,
-                9.0,
-                theme.on_surface_variant,
-            );
-            if let Some(clip) = rect_intersect(page_clip, (bx, progress_y, fill_w, progress_h)) {
-                apply_clip(painter, scale, clip, theme.shape_extra_large());
-                painter.draw_text_left(
-                    &current_text,
-                    progress_x + 6.0,
-                    mid,
-                    9.0,
-                    theme.on_primary,
-                );
-                painter.draw_text_left(
-                    &duration_text,
-                    progress_x + 220.0 - 6.0 - duration_w,
-                    mid,
-                    9.0,
-                    theme.on_primary,
-                );
-                apply_clip(painter, scale, page_clip, theme.shape_extra_large());
-            }
-        } else {
-            apply_clip(painter, scale, page_clip, theme.shape_extra_large());
-        }
     }
     let art_size = CARD_HEIGHT - CONTENT_Y - margin_top - margin_bottom;
     let art_x = ox + CARD_WIDTH - margin_x - art_size;
@@ -3890,7 +4017,7 @@ pub fn draw_clock_menu(
                 }
                 1 => {
                     apply_clip(&mut painter, s, clip, theme.shape_extra_large());
-                    draw_system_page(&mut painter, state, theme, s, ox);
+                    draw_system_page(&mut painter, state, theme, s, ox, target);
                 }
                 _ => {
                     apply_clip(&mut painter, s, clip, theme.shape_extra_large());

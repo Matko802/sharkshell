@@ -1479,7 +1479,7 @@ pub(crate) fn draw_toast_surface(
     let mut card_pixmap = Pixmap::new(cw, ch).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
     card_pixmap.fill(tiny_skia::Color::TRANSPARENT);
     {
-        let mut painter = Painter::new(card_pixmap, s, fonts, icons);
+        let mut painter = Painter::new_on_existing(card_pixmap, s, fonts, icons);
         draw_card_contents(
             card,
             &layout,

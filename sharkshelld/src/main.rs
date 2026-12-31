@@ -770,6 +770,17 @@ fn serve_daemon(
     }
 
     let (audio_tx, audio_rx) = mpsc::channel::<Value>();
+    {
+        let signal_rx = audio_watch::spawn_volume_watch();
+        let wake_tx = audio_tx.clone();
+        thread::spawn(move || {
+            while signal_rx.recv().is_ok() {
+                if wake_tx.send(json!({"op": "audio.wake"})).is_err() {
+                    break;
+                }
+            }
+        });
+    }
     let (idle_tx, idle_rx) = mpsc::channel::<Value>();
     let (look_tx, look_rx) = mpsc::channel::<Value>();
     let (net_tx, net_rx) = mpsc::channel::<Value>();
@@ -1996,7 +2007,7 @@ fn read_net_sysfs() -> Value {
 
 struct NetState {
     previous: Option<(u64, u64)>,
-    last: String,
+    last: Option<Value>,
     ssid: String,
     active_ssid: String,
     networks: Vec<Value>,
@@ -2105,9 +2116,8 @@ fn net_publish(ctx: &Ctx, st: &mut NetState) {
         "wifi_pending": st.wifi_pending,
         "eth_pending": st.eth_pending,
     });
-    let key = message.to_string();
-    if key != st.last {
-        st.last = key;
+    if st.last.as_ref() != Some(&message) {
+        st.last = Some(message.clone());
         ctx.publish(message);
     }
 }
@@ -2149,7 +2159,7 @@ fn net_scan(st: &mut NetState) {
 fn net_loop(ctx: Ctx, rx: mpsc::Receiver<Value>) {
     let mut st = NetState {
         previous: None,
-        last: String::new(),
+        last: None,
         ssid: String::new(),
         active_ssid: String::new(),
         networks: Vec::new(),

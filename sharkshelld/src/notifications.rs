@@ -41,7 +41,7 @@ struct NotifState {
     popups: Vec<Popup>,
     revision: u64,
     last_count: i64,
-    published: String,
+    published: Option<Value>,
 }
 
 static NOTIFS: OnceLock<Mutex<NotifState>> = OnceLock::new();
@@ -57,7 +57,7 @@ fn state() -> &'static Mutex<NotifState> {
             popups: Vec::new(),
             revision: 0,
             last_count: 0,
-            published: String::new(),
+            published: None,
         })
     })
 }
@@ -162,9 +162,8 @@ fn publish(ctx: &Ctx, state: &mut NotifState) {
         "notifications": state.center.iter().map(center_json).collect::<Vec<Value>>(),
         "popups": state.popups.iter().map(popup_json).collect::<Vec<Value>>(),
     });
-    let key = message.to_string();
-    if key != state.published {
-        state.published = key;
+    if state.published.as_ref() != Some(&message) {
+        state.published = Some(message.clone());
         ctx.publish(message);
     }
     if state.last_count != count {

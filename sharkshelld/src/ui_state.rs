@@ -23,10 +23,10 @@ pub struct UiState {
     power_close_pending: bool,
     power_seq: u64,
     overview_open: bool,
-    last_ui: String,
-    last_bar: String,
-    last_settings: String,
-    last_lock: String,
+    last_ui: Option<Value>,
+    last_bar: Option<Value>,
+    last_settings: Option<Value>,
+    last_lock: Option<Value>,
 }
 
 impl Default for UiState {
@@ -49,10 +49,10 @@ impl Default for UiState {
             power_close_pending: false,
             power_seq: 0,
             overview_open: false,
-            last_ui: String::new(),
-            last_bar: String::new(),
-            last_settings: String::new(),
-            last_lock: String::new(),
+            last_ui: None,
+            last_bar: None,
+            last_settings: None,
+            last_lock: None,
         }
     }
 }
@@ -118,27 +118,23 @@ impl UiState {
 
     fn publish_changed(&mut self, ctx: &Ctx) {
         let ui = self.ui_message();
-        let text = ui.to_string();
-        if text != self.last_ui {
-            self.last_ui = text;
+        if self.last_ui.as_ref() != Some(&ui) {
+            self.last_ui = Some(ui.clone());
             ctx.publish(ui);
         }
         let bar = self.bar_message();
-        let text = bar.to_string();
-        if text != self.last_bar {
-            self.last_bar = text;
+        if self.last_bar.as_ref() != Some(&bar) {
+            self.last_bar = Some(bar.clone());
             ctx.publish(bar);
         }
         let settings = self.settings_message();
-        let text = settings.to_string();
-        if text != self.last_settings {
-            self.last_settings = text;
+        if self.last_settings.as_ref() != Some(&settings) {
+            self.last_settings = Some(settings.clone());
             ctx.publish(settings);
         }
         let lock = self.lock_message();
-        let text = lock.to_string();
-        if text != self.last_lock {
-            self.last_lock = text;
+        if self.last_lock.as_ref() != Some(&lock) {
+            self.last_lock = Some(lock.clone());
             ctx.publish(lock);
         }
     }

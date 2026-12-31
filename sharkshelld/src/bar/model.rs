@@ -46,7 +46,7 @@ impl Color {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
     pub bg: Color,
     pub fg: Color,
@@ -159,7 +159,7 @@ impl Theme {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BarUi {
     pub bar_enabled: bool,
     pub bar_shown: bool,
@@ -319,7 +319,7 @@ pub struct PopupNotification {
     pub leaving: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MediaPlayer {
     pub identity: String,
     pub track_title: String,
@@ -331,6 +331,20 @@ pub struct MediaPlayer {
     pub length: f64,
     pub position_supported: bool,
     pub length_supported: bool,
+}
+
+impl MediaPlayer {
+    pub fn same_content(&self, other: &Self) -> bool {
+        self.identity == other.identity
+            && self.track_title == other.track_title
+            && self.track_artist == other.track_artist
+            && self.track_album == other.track_album
+            && self.track_art_url == other.track_art_url
+            && self.is_playing == other.is_playing
+            && self.length == other.length
+            && self.position_supported == other.position_supported
+            && self.length_supported == other.length_supported
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -440,6 +454,47 @@ pub struct DaemonState {
     pub settings_invalid: bool,
     pub settings_revision: i64,
     pub settings_data: Value,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NetFingerprint {
+    pub kind: String,
+    pub sig: i32,
+    pub ssid: String,
+    pub active_ssid: String,
+    pub radio: String,
+    pub wifi_present: bool,
+    pub eth: Vec<EthDevice>,
+    pub networks: Vec<WifiNetwork>,
+    pub known_ssids: Vec<String>,
+    pub scanning: bool,
+    pub connecting: String,
+    pub last_error: String,
+    pub failed_ssid: String,
+    pub wifi_pending: String,
+    pub eth_pending: HashMap<String, bool>,
+}
+
+impl DaemonState {
+    pub fn net_fingerprint(&self) -> NetFingerprint {
+        NetFingerprint {
+            kind: self.net_kind.clone(),
+            sig: self.net_sig,
+            ssid: self.net_ssid.clone(),
+            active_ssid: self.net_active_ssid.clone(),
+            radio: self.net_radio.clone(),
+            wifi_present: self.net_wifi_present,
+            eth: self.net_eth.clone(),
+            networks: self.net_networks.clone(),
+            known_ssids: self.net_known_ssids.clone(),
+            scanning: self.net_scanning,
+            connecting: self.net_connecting.clone(),
+            last_error: self.net_last_error.clone(),
+            failed_ssid: self.net_failed_ssid.clone(),
+            wifi_pending: self.net_wifi_pending.clone(),
+            eth_pending: self.net_eth_pending.clone(),
+        }
+    }
 }
 
 impl Default for DaemonState {

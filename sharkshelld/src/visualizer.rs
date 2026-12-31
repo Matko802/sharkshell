@@ -15,7 +15,7 @@ struct VisState {
     wave_smoothing: f64,
     topbar: bool,
     follow_music: bool,
-    published: String,
+    published: Option<Value>,
 }
 
 static VIS: OnceLock<Mutex<VisState>> = OnceLock::new();
@@ -31,7 +31,7 @@ fn state() -> &'static Mutex<VisState> {
             wave_smoothing: 0.5,
             topbar: false,
             follow_music: false,
-            published: String::new(),
+            published: None,
         })
     })
 }
@@ -120,9 +120,8 @@ fn snapshot(state: &VisState) -> Value {
 
 fn publish(ctx: &Ctx, state: &mut VisState) {
     let message = snapshot(state);
-    let key = message.to_string();
-    if key != state.published {
-        state.published = key;
+    if state.published.as_ref() != Some(&message) {
+        state.published = Some(message.clone());
         ctx.publish(message);
     }
 }

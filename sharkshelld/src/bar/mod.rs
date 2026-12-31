@@ -69,7 +69,8 @@ use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use clock_menu::{
-    draw_clock_menu, draw_clock_vis_patch, ClockHit, ClockHub, ClockLayout, ClockOutcome,
+    draw_clock_menu, draw_clock_progress_patch, draw_clock_stats_patch, draw_clock_vis_patch,
+    ClockHit, ClockHub, ClockLayout, ClockOutcome,
 };
 use control_center::{
     apply_slider_drag_delta, drag_passed_threshold, draw_control_center, hit_has_ripple, hit_key,
@@ -764,6 +765,52 @@ fn clear_shm_rect(canvas: &mut [u8], width: u32, height: u32, rect: (i32, i32, i
     }
 }
 
+fn card_blit_rect(
+    width: u32,
+    height: u32,
+    src_w: u32,
+    src_h: u32,
+    dx: i32,
+    dy: i32,
+    opacity: f32,
+) -> Option<(i32, i32, i32, i32)> {
+    if opacity <= 0.0 || src_w == 0 || src_h == 0 {
+        return None;
+    }
+    let x0 = dx.max(0);
+    let y0 = dy.max(0);
+    let x1 = (dx + src_w as i32).min(width as i32);
+    let y1 = (dy + src_h as i32).min(height as i32);
+    if x0 >= x1 || y0 >= y1 {
+        return None;
+    }
+    Some((x0, y0, x1, y1))
+}
+
+fn clear_before_card_blit(
+    canvas: &mut [u8],
+    width: u32,
+    height: u32,
+    old_rect: Option<(i32, i32, i32, i32)>,
+    src_w: u32,
+    src_h: u32,
+    dx: i32,
+    dy: i32,
+    opacity: f32,
+) {
+    let Some(rect) = old_rect else {
+        return;
+    };
+    if opacity >= 0.999 {
+        if let Some(next) = card_blit_rect(width, height, src_w, src_h, dx, dy, opacity) {
+            if next.0 <= rect.0 && next.1 <= rect.1 && next.2 >= rect.2 && next.3 >= rect.3 {
+                return;
+            }
+        }
+    }
+    clear_shm_rect(canvas, width, height, rect);
+}
+
 fn blit_card_to_shm(
     canvas: &mut [u8],
     width: u32,
@@ -773,18 +820,8 @@ fn blit_card_to_shm(
     dy: i32,
     opacity: f32,
 ) -> Option<(i32, i32, i32, i32)> {
-    if opacity <= 0.0 || src.width() == 0 || src.height() == 0 {
-        return None;
-    }
-    let sw = src.width() as i32;
-    let sh = src.height() as i32;
-    let x0 = dx.max(0);
-    let y0 = dy.max(0);
-    let x1 = (dx + sw).min(width as i32);
-    let y1 = (dy + sh).min(height as i32);
-    if x0 >= x1 || y0 >= y1 {
-        return None;
-    }
+    let (x0, y0, x1, y1) =
+        card_blit_rect(width, height, src.width(), src.height(), dx, dy, opacity)?;
     let sx0 = (x0 - dx) as usize;
     let sy0 = (y0 - dy) as usize;
     let src_w = src.width() as usize;
@@ -792,34 +829,41 @@ fn blit_card_to_shm(
     let op = (opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
     let cols = (x1 - x0) as usize;
     let rows = (y1 - y0) as usize;
-    for row in 0..rows {
-        let s_base = (sy0 + row) * src_w + sx0;
-        let src_row = &src_data[s_base * 4..(s_base + cols) * 4];
-        let d_start = (((y0 as usize) + row) * width as usize + x0 as usize) * 4;
-        let dst_row = &mut canvas[d_start..d_start + cols * 4];
-        if op == 255 {
+    if op == 255 {
+        for row in 0..rows {
+            let s_base = (sy0 + row) * src_w + sx0;
+            let src_row = &src_data[s_base * 4..(s_base + cols) * 4];
+            let d_start = (((y0 as usize) + row) * width as usize + x0 as usize) * 4;
+            let dst_row = &mut canvas[d_start..d_start + cols * 4];
             for (s, d) in src_row
                 .chunks_exact(4)
                 .zip(dst_row.chunks_exact_mut(4))
             {
-                d[0] = s[2];
-                d[1] = s[1];
-                d[2] = s[0];
-                d[3] = s[3];
+                let v = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
+                let out = (v & 0xFF00_FF00)
+                    | ((v & 0x00FF_0000) >> 16)
+                    | ((v & 0x0000_00FF) << 16);
+                d.copy_from_slice(&out.to_le_bytes());
             }
-        } else {
+        }
+    } else {
+        let mut lut = [0u8; 256];
+        for i in 0..256 {
+            lut[i] = ((i as u32 * op + 127) / 255) as u8;
+        }
+        for row in 0..rows {
+            let s_base = (sy0 + row) * src_w + sx0;
+            let src_row = &src_data[s_base * 4..(s_base + cols) * 4];
+            let d_start = (((y0 as usize) + row) * width as usize + x0 as usize) * 4;
+            let dst_row = &mut canvas[d_start..d_start + cols * 4];
             for (s, d) in src_row
                 .chunks_exact(4)
                 .zip(dst_row.chunks_exact_mut(4))
             {
-                let r = (s[0] as u32 * op + 127) / 255;
-                let g = (s[1] as u32 * op + 127) / 255;
-                let b = (s[2] as u32 * op + 127) / 255;
-                let a = (s[3] as u32 * op + 127) / 255;
-                d[0] = b as u8;
-                d[1] = g as u8;
-                d[2] = r as u8;
-                d[3] = a as u8;
+                d[0] = lut[s[2] as usize];
+                d[1] = lut[s[1] as usize];
+                d[2] = lut[s[0] as usize];
+                d[3] = lut[s[3] as usize];
             }
         }
     }
@@ -1021,6 +1065,23 @@ fn backend_available() -> bool {
     true
 }
 
+#[derive(Default)]
+struct PendingRedraws {
+    bar: bool,
+    clock: bool,
+    clock_progress: bool,
+    clock_stats: bool,
+    control: bool,
+    settings: bool,
+    power: bool,
+    menu: bool,
+    lock: bool,
+    volume_osd: bool,
+    brightness_osd: bool,
+    keyboard_osd: bool,
+    toasts: bool,
+}
+
 struct App {
     registry_state: RegistryState,
     output_state: OutputState,
@@ -1086,6 +1147,7 @@ struct App {
     last_tray_retry: Instant,
     exit: bool,
     event_tx: channel::Sender<AppEvent>,
+    pending: PendingRedraws,
 }
 
 impl App {
@@ -1168,6 +1230,7 @@ impl App {
             last_tray_retry: Instant::now(),
             exit: false,
             event_tx,
+            pending: PendingRedraws::default(),
         };
         app.update_clock();
         app
@@ -2460,60 +2523,144 @@ impl App {
         self.redraw_clock_inner(true)
     }
 
+    fn clock_patch_layout(&self, now: Instant, tab: usize) -> Option<(ClockLayout, f32)> {
+        let surface = self.clock_surface.as_ref()?;
+        if !surface.configured
+            || surface.width == 0
+            || surface.height == 0
+            || surface.closing
+            || surface.card_animating(now)
+            || surface.card_offset(now).abs() > 0.001
+            || !surface.cache_clean
+            || surface.card_cache.is_none()
+            || self.clock.state.tab != tab
+            || self.clock.animating(now)
+        {
+            return None;
+        }
+        let scale = surface.scale.render_scale();
+        Some((surface.layout.clone(), scale))
+    }
+
+    fn commit_clock_patch(
+        &mut self,
+        patch: Pixmap,
+        x0: u32,
+        y0: u32,
+        patch_w: u32,
+        patch_h: u32,
+    ) -> bool {
+        let Some(surface) = self.clock_surface.as_mut() else {
+            return false;
+        };
+        let scale = surface.scale.render_scale();
+        let full_w = (surface.width as f32 * scale).round().max(1.0) as u32;
+        let full_h = (surface.height as f32 * scale).round().max(1.0) as u32;
+        let index = match surface.buffers.acquire(&mut surface.pool, full_w, full_h) {
+            Some(index) if surface.buffer_dirty[index].is_some() => index,
+            _ => {
+                surface.vis_patch = Some(patch);
+                return false;
+            }
+        };
+        let src = patch.data();
+        let patch_stride = patch_w as usize * 4;
+        {
+            let Some(cache) = surface.card_cache.as_mut() else {
+                surface.vis_patch = Some(patch);
+                return false;
+            };
+            if x0 + patch_w > cache.width() || y0 + patch_h > cache.height() {
+                surface.vis_patch = Some(patch);
+                return false;
+            }
+            let cache_stride = cache.width() as usize * 4;
+            let dst = cache.data_mut();
+            for row in 0..patch_h as usize {
+                let so = row * patch_stride;
+                let doff = (y0 as usize + row) * cache_stride + x0 as usize * 4;
+                dst[doff..doff + patch_stride].copy_from_slice(&src[so..so + patch_stride]);
+            }
+        }
+        let abs_x = (surface.card_x * scale).round() as i32 + x0 as i32;
+        let abs_y = (surface.card_y * scale).round() as i32 + y0 as i32;
+        if abs_x < 0
+            || abs_y < 0
+            || abs_x + patch_w as i32 > full_w as i32
+            || abs_y + patch_h as i32 > full_h as i32
+        {
+            surface.vis_patch = Some(patch);
+            return false;
+        }
+        let wrote = {
+            let wl = surface.layer.wl_surface();
+            let ClockSurface {
+                buffers, pool, ..
+            } = surface;
+            match buffers.canvas(index, pool) {
+                Some(canvas) => {
+                    let full_stride = full_w as usize * 4;
+                    for row in 0..patch_h as usize {
+                        let so = row * patch_stride;
+                        let off = (abs_y as usize + row) * full_stride + abs_x as usize * 4;
+                        let row_slice = &mut canvas[off..off + patch_stride];
+                        for (dst, px) in row_slice
+                            .chunks_exact_mut(4)
+                            .zip(src[so..so + patch_stride].chunks_exact(4))
+                        {
+                            dst[0] = px[2];
+                            dst[1] = px[1];
+                            dst[2] = px[0];
+                            dst[3] = px[3];
+                        }
+                    }
+                    wl.damage_buffer(abs_x, abs_y, patch_w as i32, patch_h as i32);
+                    true
+                }
+                None => false,
+            }
+        };
+        surface.vis_patch = Some(patch);
+        if !wrote {
+            return false;
+        }
+        let wl = surface.layer.wl_surface();
+        if !surface.buffers.attach(index, &wl) {
+            return false;
+        }
+        surface.layer.commit();
+        true
+    }
+
     fn redraw_clock_vis(&mut self) -> bool {
         let now = Instant::now();
         let mode = VisMode::parse(&self.state.vis_mode).unwrap_or(VisMode::Bars);
-        let (layout, surface_w, scale, full_w, full_h) = match self.clock_surface.as_ref() {
-            Some(surface) => {
-                if !surface.configured
-                    || surface.width == 0
-                    || surface.height == 0
-                    || surface.closing
-                    || surface.card_animating(now)
-                    || surface.card_offset(now).abs() > 0.001
-                    || !surface.cache_clean
-                    || surface.card_cache.is_none()
-                    || self.clock.state.tab != 2
-                    || self.clock.animating(now)
-                {
-                    return self.redraw_clock_inner(false);
-                }
-                let Some(layout) = surface.layout.vis_layout else {
-                    return self.redraw_clock_inner(false);
-                };
-                if layout.mode != mode {
-                    return self.redraw_clock_inner(false);
-                }
-                let scale = surface.scale.render_scale();
-                let full_w = (surface.width as f32 * scale).round().max(1.0) as u32;
-                let full_h = (surface.height as f32 * scale).round().max(1.0) as u32;
-                (layout, surface.width as f32, scale, full_w, full_h)
-            }
-            None => return false,
+        let Some((layout, scale)) = self.clock_patch_layout(now, 2) else {
+            return self.redraw_clock_inner(false);
         };
-        let (rx, ry, rw, rh) = layout.rect;
+        let Some(vis_layout) = layout.vis_layout else {
+            return self.redraw_clock_inner(false);
+        };
+        if vis_layout.mode != mode {
+            return self.redraw_clock_inner(false);
+        }
+        let (rx, ry, rw, rh) = vis_layout.rect;
         let x0 = (rx * scale).floor().max(0.0) as u32;
         let y0 = (ry * scale).floor().max(0.0) as u32;
         let x1 = ((rx + rw) * scale).ceil().max(0.0) as u32;
         let y1 = ((ry + rh) * scale).ceil().max(0.0) as u32;
-        if x1 <= x0 || y1 <= y0 || x1 > full_w || y1 > full_h {
+        let Some((cache_w, cache_h)) = self
+            .clock_surface
+            .as_ref()
+            .and_then(|s| s.card_cache.as_ref().map(|c| (c.width(), c.height())))
+        else {
             return self.redraw_clock_inner(false);
-        }
-        if self.clock_surface.as_ref().and_then(|s| s.card_cache.as_ref()).map_or(true, |cache| {
-            cache.width() != full_w || cache.height() != full_h
-        }) {
-            return self.redraw_clock_inner(false);
-        }
-        let index = {
-            let Some(surface) = self.clock_surface.as_mut() else {
-                return false;
-            };
-            match surface.buffers.acquire(&mut surface.pool, full_w, full_h) {
-                Some(index) if surface.buffer_dirty[index].is_some() => index,
-                Some(_) => return self.redraw_clock_inner(false),
-                None => return false,
-            }
         };
+        let x1 = x1.min(cache_w);
+        let y1 = y1.min(cache_h);
+        if x1 <= x0 || y1 <= y0 {
+            return self.redraw_clock_inner(false);
+        }
         let patch_w = x1 - x0;
         let patch_h = y1 - y0;
         let reuse = self
@@ -2526,7 +2673,7 @@ impl App {
             &self.fonts,
             &mut self.icons,
             scale,
-            layout,
+            vis_layout,
             x0 as f32,
             y0 as f32,
             patch_w,
@@ -2535,69 +2682,104 @@ impl App {
         ) else {
             return self.redraw_clock_inner(false);
         };
-        let src = patch.data();
-        let patch_stride = patch_w as usize * 4;
-        let full_stride = full_w as usize * 4;
-        {
-            let Some(surface) = self.clock_surface.as_mut() else {
-                return false;
-            };
-            let Some(cache) = surface.card_cache.as_mut() else {
-                surface.vis_patch = Some(patch);
-                return false;
-            };
-            let dst = cache.data_mut();
-            for row in 0..patch_h as usize {
-                let so = row * patch_stride;
-                let doff = (y0 as usize + row) * full_stride + x0 as usize * 4;
-                dst[doff..doff + patch_stride].copy_from_slice(&src[so..so + patch_stride]);
-            }
+        if self.commit_clock_patch(patch, x0, y0, patch_w, patch_h) {
+            return true;
         }
-        let wrote = {
-            let Some(surface) = self.clock_surface.as_mut() else {
-                return false;
-            };
-            let wl = surface.layer.wl_surface();
-            let ClockSurface {
-                buffers, pool, ..
-            } = surface;
-            match buffers.canvas(index, pool) {
-                Some(canvas) => {
-                    let start_x = x0 as usize * 4;
-                    for row in 0..patch_h as usize {
-                        let so = row * patch_stride;
-                        let off = (y0 as usize + row) * full_stride + start_x;
-                        let row_slice = &mut canvas[off..off + patch_stride];
-                        for (dst, px) in row_slice
-                            .chunks_exact_mut(4)
-                            .zip(src[so..so + patch_stride].chunks_exact(4))
-                        {
-                            dst[0] = px[2];
-                            dst[1] = px[1];
-                            dst[2] = px[0];
-                            dst[3] = px[3];
-                        }
-                    }
-                    wl.damage_buffer(x0 as i32, y0 as i32, patch_w as i32, patch_h as i32);
-                    true
-                }
-                None => false,
-            }
-        };
-        let Some(surface) = self.clock_surface.as_mut() else {
+        false
+    }
+
+    fn redraw_clock_progress_patch(&mut self) -> bool {
+        let now = Instant::now();
+        let Some((layout, scale)) = self.clock_patch_layout(now, 2) else {
             return false;
         };
-        surface.vis_patch = Some(patch);
-        if !wrote {
+        let Some((rx, ry, rw, rh)) = layout.progress_rect else {
+            return false;
+        };
+        let Some((cache_w, cache_h)) = self
+            .clock_surface
+            .as_ref()
+            .and_then(|s| s.card_cache.as_ref().map(|c| (c.width(), c.height())))
+        else {
+            return false;
+        };
+        let pad = 2.0;
+        let x0 = ((rx - pad) * scale).floor().max(0.0) as u32;
+        let y0 = ((ry - pad) * scale).floor().max(0.0) as u32;
+        let x1 = (((rx + rw + pad) * scale).ceil().max(0.0) as u32).min(cache_w);
+        let y1 = (((ry + rh + pad) * scale).ceil().max(0.0) as u32).min(cache_h);
+        if x1 <= x0 || y1 <= y0 {
             return false;
         }
-        let wl = surface.layer.wl_surface();
-        if !surface.buffers.attach(index, &wl) {
+        let patch_w = x1 - x0;
+        let patch_h = y1 - y0;
+        let reuse = self
+            .clock_surface
+            .as_mut()
+            .and_then(|surface| surface.vis_patch.take());
+        let Some(patch) = draw_clock_progress_patch(
+            &self.state,
+            &mut self.clock,
+            &self.fonts,
+            &mut self.icons,
+            scale,
+            &layout,
+            x0 as f32,
+            y0 as f32,
+            patch_w,
+            patch_h,
+            now,
+            reuse,
+        ) else {
+            return false;
+        };
+        self.commit_clock_patch(patch, x0, y0, patch_w, patch_h)
+    }
+
+    fn redraw_clock_stats_patch(&mut self) -> bool {
+        let now = Instant::now();
+        let Some((layout, scale)) = self.clock_patch_layout(now, 1) else {
+            return false;
+        };
+        let Some((rx, ry, rw, rh)) = layout.stats_rect else {
+            return false;
+        };
+        let Some((cache_w, cache_h)) = self
+            .clock_surface
+            .as_ref()
+            .and_then(|s| s.card_cache.as_ref().map(|c| (c.width(), c.height())))
+        else {
+            return false;
+        };
+        let pad = 2.0;
+        let x0 = ((rx - pad) * scale).floor().max(0.0) as u32;
+        let y0 = ((ry - pad) * scale).floor().max(0.0) as u32;
+        let x1 = (((rx + rw + pad) * scale).ceil().max(0.0) as u32).min(cache_w);
+        let y1 = (((ry + rh + pad) * scale).ceil().max(0.0) as u32).min(cache_h);
+        if x1 <= x0 || y1 <= y0 {
             return false;
         }
-        surface.layer.commit();
-        let _ = surface_w;
-        true
+        let patch_w = x1 - x0;
+        let patch_h = y1 - y0;
+        let reuse = self
+            .clock_surface
+            .as_mut()
+            .and_then(|surface| surface.vis_patch.take());
+        let Some(patch) = draw_clock_stats_patch(
+            &self.state,
+            &self.clock,
+            &self.fonts,
+            &mut self.icons,
+            scale,
+            x0 as f32,
+            y0 as f32,
+            patch_w,
+            patch_h,
+            reuse,
+        ) else {
+            return false;
+        };
+        self.commit_clock_patch(patch, x0, y0, patch_w, patch_h)
     }
 
     fn redraw_clock_inner(&mut self, allow_cache: bool) -> bool {
@@ -2709,12 +2891,20 @@ impl App {
             let Some(canvas) = buffers.canvas(index, pool) else {
                 return false;
             };
-            if let Some(rect) = old_rect {
-                clear_shm_rect(canvas, full_w, full_h, rect);
-            }
             let Some(card_pix) = card_cache.as_ref() else {
                 return false;
             };
+            clear_before_card_blit(
+                canvas,
+                full_w,
+                full_h,
+                old_rect,
+                card_pix.width(),
+                card_pix.height(),
+                card_px_x,
+                card_px_y,
+                opacity,
+            );
             blit_card_to_shm(
                 canvas,
                 full_w,
@@ -3352,12 +3542,20 @@ impl App {
             let Some(canvas) = buffers.canvas(index, pool) else {
                 return false;
             };
-            if let Some(rect) = old_rect {
-                clear_shm_rect(canvas, full_w, full_h, rect);
-            }
             let Some(card_pix) = card_cache.as_ref() else {
                 return false;
             };
+            clear_before_card_blit(
+                canvas,
+                full_w,
+                full_h,
+                old_rect,
+                card_pix.width(),
+                card_pix.height(),
+                card_px_x,
+                card_px_y,
+                opacity,
+            );
             blit_card_to_shm(
                 canvas,
                 full_w,
@@ -3765,12 +3963,20 @@ impl App {
             let Some(canvas) = buffers.canvas(index, pool) else {
                 return false;
             };
-            if let Some(rect) = old_rect {
-                clear_shm_rect(canvas, full_w, full_h, rect);
-            }
             let Some(card_pix) = card_cache.as_ref() else {
                 return false;
             };
+            clear_before_card_blit(
+                canvas,
+                full_w,
+                full_h,
+                old_rect,
+                card_pix.width(),
+                card_pix.height(),
+                card_px_x,
+                card_px_y,
+                opacity,
+            );
             blit_card_to_shm(
                 canvas,
                 full_w,
@@ -3939,7 +4145,7 @@ impl App {
                             let now = Instant::now();
                             self.control_sliders
                                 .queue(id, self.control.slider_drag_value, now);
-                            self.redraw_control();
+                            self.pending.control = true;
                         }
                     }
                     self.set_cursor_icon(conn, CursorIcon::Pointer, force);
@@ -4432,12 +4638,20 @@ impl App {
             let Some(canvas) = buffers.canvas(index, pool) else {
                 return false;
             };
-            if let Some(rect) = old_rect {
-                clear_shm_rect(canvas, full_w, full_h, rect);
-            }
             let Some(card_pix) = card_cache.as_ref() else {
                 return false;
             };
+            clear_before_card_blit(
+                canvas,
+                full_w,
+                full_h,
+                old_rect,
+                card_pix.width(),
+                card_pix.height(),
+                card_px_x,
+                card_px_y,
+                opacity,
+            );
             blit_card_to_shm(
                 canvas,
                 full_w,
@@ -5066,8 +5280,38 @@ impl App {
                 let filtered = self.settings.filter_feedback(&value);
                 let value = filtered.as_ref().unwrap_or(&value);
                 let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
-                let is_theme = kind == "theme";
-                let old_theme = self.state.theme.icon_theme.clone();
+                let theme_like = matches!(kind, "theme" | "transparency" | "corner");
+                let old_theme_icon = self.state.theme.icon_theme.clone();
+                let old_theme = theme_like.then(|| self.state.theme.clone());
+                let old_ui = (kind == "bar_ui").then(|| self.state.ui.clone());
+                let old_net = (kind == "net").then(|| self.state.net_fingerprint());
+                let old_media = (kind == "media").then(|| {
+                    (
+                        self.state.media_players,
+                        self.state.media_index,
+                        self.state.media_current.clone(),
+                        self.state.media_position,
+                    )
+                });
+                let old_notif_count =
+                    matches!(kind, "notifications" | "bar_notif").then_some(self.state.notif_count);
+                let old_notif_dnd =
+                    (kind == "notifications").then_some(self.state.notif_dnd);
+                let old_bluetooth =
+                    (kind == "bluetooth").then(|| self.state.bluetooth.clone());
+                let old_perf = (kind == "perf").then(|| {
+                    (
+                        self.state.perf_mode.clone(),
+                        self.state.perf_has_performance,
+                        self.state.perf_degraded,
+                    )
+                });
+                let old_rgb = (kind == "rgb")
+                    .then_some((self.state.rgb_enabled, self.state.rgb_available));
+                let old_wallpaper_pause_mode = (kind == "wallpaper_state")
+                    .then(|| self.state.wallpaper_pause_mode.clone());
+                let old_idle_stay_awake =
+                    (kind == "idle").then_some(self.state.idle_stay_awake);
                 let old_lock = self.state.locked;
                 let old_menu_open = self.toast_menu_open();
                 let old_brightness = self.state.brightness;
@@ -5085,38 +5329,112 @@ impl App {
                 let old_vis_follow = self.state.vis_follow_music;
                 let settings_changed = self.settings.apply_message(value);
                 let state_changed = self.state.apply_message(value);
+                let theme_changed = old_theme
+                    .as_ref()
+                    .is_some_and(|old| old != &self.state.theme);
+                let theme_icon_changed = self.state.theme.icon_theme != old_theme_icon;
+                let ui_changed = old_ui
+                    .as_ref()
+                    .is_some_and(|old| old != &self.state.ui);
+                let net_changed = old_net
+                    .as_ref()
+                    .is_some_and(|old| old != &self.state.net_fingerprint());
+                let media_content_changed = old_media.as_ref().is_some_and(
+                    |(players, index, current, _)| {
+                        *players != self.state.media_players
+                            || *index != self.state.media_index
+                            || match (current, self.state.media_current.as_ref()) {
+                                (Some(previous), Some(next)) => !previous.same_content(next),
+                                (None, None) => false,
+                                _ => true,
+                            }
+                    },
+                );
+                let media_position_changed = old_media.as_ref().is_some_and(
+                    |(_, _, _, position)| *position != self.state.media_position,
+                );
+                let notif_count_changed =
+                    old_notif_count.is_some_and(|old| old != self.state.notif_count);
+                let notif_dnd_changed =
+                    old_notif_dnd.is_some_and(|old| old != self.state.notif_dnd);
+                let bluetooth_changed = old_bluetooth
+                    .as_ref()
+                    .is_some_and(|old| old != &self.state.bluetooth);
+                let perf_changed = old_perf.as_ref().is_some_and(
+                    |(mode, has_performance, degraded)| {
+                        *mode != self.state.perf_mode
+                            || *has_performance != self.state.perf_has_performance
+                            || *degraded != self.state.perf_degraded
+                    },
+                );
+                let rgb_changed = old_rgb.is_some_and(|old| {
+                    old != (self.state.rgb_enabled, self.state.rgb_available)
+                });
+                let wallpaper_pause_changed = old_wallpaper_pause_mode
+                    .as_ref()
+                    .is_some_and(|old| *old != self.state.wallpaper_pause_mode);
+                let idle_stay_awake_changed = old_idle_stay_awake
+                    .is_some_and(|old| old != self.state.idle_stay_awake);
+                let audio_changed = old_audio != self.state.audio;
+                let brightness_available_changed =
+                    old_brightness_available != self.state.brightness_available;
                 let brightness_changed = (kind == "stats" || kind == "brightness")
                     && self.state.brightness_available
                     && (self.state.brightness - old_brightness).abs() > 0.0005;
                 let keyboard_changed = (kind == "stats" || kind == "keyboard_brightness")
                     && self.state.keyboard_brightness_available
                     && (self.state.keyboard_brightness - old_keyboard_brightness).abs() > 0.0005;
+                let keyboard_available_changed =
+                    old_keyboard_brightness_available != self.state.keyboard_brightness_available;
+                let playing_changed = self
+                    .state
+                    .media_current
+                    .as_ref()
+                    .map(|media| media.is_playing)
+                    .unwrap_or(false)
+                    != old_playing;
                 let lock_signals = lock::LockDaemonSignals {
                     language_changed: self.state.language_label() != old_language,
-                    audio_changed: self.state.audio != old_audio,
-                    playing_changed: self
-                        .state
-                        .media_current
-                        .as_ref()
-                        .map(|media| media.is_playing)
-                        .unwrap_or(false)
-                        != old_playing,
-                    brightness_changed: old_brightness_available
-                        != self.state.brightness_available
-                        || brightness_changed,
-                    keyboard_brightness_changed: old_keyboard_brightness_available
-                        != self.state.keyboard_brightness_available
-                        || keyboard_changed,
+                    audio_changed,
+                    playing_changed,
+                    brightness_changed: brightness_available_changed || brightness_changed,
+                    keyboard_brightness_changed: keyboard_available_changed || keyboard_changed,
                     liquid_settings_changed: self.state.vis_follow_music != old_vis_follow,
                 };
+                let mut control_changed = theme_changed
+                    || (kind == "net" && net_changed)
+                    || (kind == "notifications" && notif_dnd_changed)
+                    || ((kind == "stats" || kind == "brightness")
+                        && (brightness_changed || brightness_available_changed))
+                    || (kind == "audio" && audio_changed)
+                    || (kind == "bluetooth" && bluetooth_changed)
+                    || (kind == "perf" && perf_changed)
+                    || (kind == "rgb" && rgb_changed)
+                    || (kind == "wallpaper_state" && wallpaper_pause_changed)
+                    || (kind == "idle" && idle_stay_awake_changed)
+                    || (kind == "visualizer" && state_changed);
+                let bar_changed = theme_changed
+                    || matches!(kind, "snapshot" | "niri" | "niri_status")
+                    || (kind == "bar_ui" && ui_changed)
+                    || ((kind == "notifications" || kind == "bar_notif") && notif_count_changed)
+                    || (kind == "net" && net_changed)
+                    || (kind == "visualizer" && state_changed)
+                    || (matches!(kind, "bar_lock" | "ui_state") && old_lock != self.state.locked);
+                let clock_full = theme_changed
+                    || (kind == "notifications"
+                        && state_changed
+                        && (notif_dnd_changed || self.clock_tab_visible(0)))
+                    || (kind == "idle" && idle_stay_awake_changed)
+                    || (kind == "visualizer" && state_changed && self.clock_tab_visible(2));
                 let menu_open = self.toast_menu_open();
                 if menu_open && !old_menu_open {
                     self.hide_toasts(true);
                 } else if !menu_open && old_menu_open {
                     self.sync_toasts(qh);
                 }
-                if state_changed {
-                    if is_theme || self.state.theme.icon_theme != old_theme {
+                let media_position_only = kind == "media" && !media_content_changed;
+                if state_changed && !media_position_only {
+                    if theme_icon_changed {
                         self.icons.clear();
                         self.resolve_tray_views();
                     }
@@ -5157,17 +5475,16 @@ impl App {
                     self.control.sync_from_daemon(&self.state);
                     self.lock.control.sync_from_daemon(&self.state);
                     if kind == "settings_state" && self.state.settings_ready {
-                        self.control.load_tiles(&self.state.settings_data);
+                        if self.control.load_tiles(&self.state.settings_data) {
+                            control_changed = true;
+                        }
                         self.lock.control.load_tiles(&self.state.settings_data);
-                    }
-                    if self.control_surface.is_some() && (state_changed || is_theme) {
-                        self.redraw_control();
                     }
                     if !self.state.locked {
                         self.sync_power_menu(qh, Instant::now());
                     }
-                    if self.power_surface.is_some() && (state_changed || is_theme) {
-                        self.redraw_power();
+                    if theme_changed && self.power_surface.is_some() {
+                        self.pending.power = true;
                     }
                     self.update_vis_wanted();
                     if self.menu.is_some() && (!self.state.ui.bar_shown || self.state.locked) {
@@ -5185,22 +5502,29 @@ impl App {
                         lock_menu_visible,
                         &lock_signals,
                     );
-                    self.redraw_all();
                     if lock_redraw {
-                        self.lock_redraw_all();
+                        self.pending.lock = true;
                     }
-                    if self.menu.is_some() {
-                        self.redraw_menu_and_refresh();
+                    if theme_changed && self.menu.is_some() {
+                        self.pending.menu = true;
                     }
                 }
-                if !self.volume_surfaces.is_empty() && (state_changed || is_theme) {
-                    self.redraw_osd_surfaces(OsdKind::Volume);
+                if theme_changed {
+                    if !self.volume_surfaces.is_empty() {
+                        self.pending.volume_osd = true;
+                    }
+                    if !self.brightness_surfaces.is_empty() {
+                        self.pending.brightness_osd = true;
+                    }
+                    if !self.keyboard_surfaces.is_empty() {
+                        self.pending.keyboard_osd = true;
+                    }
+                    if !self.toast_surfaces.is_empty() {
+                        self.pending.toasts = true;
+                    }
                 }
-                if !self.brightness_surfaces.is_empty() && (state_changed || is_theme) {
-                    self.redraw_osd_surfaces(OsdKind::Brightness);
-                }
-                if !self.keyboard_surfaces.is_empty() && (state_changed || is_theme) {
-                    self.redraw_osd_surfaces(OsdKind::KeyboardBrightness);
+                if audio_changed && !self.volume_surfaces.is_empty() {
+                    self.pending.volume_osd = true;
                 }
                 if brightness_changed {
                     let now = Instant::now();
@@ -5259,20 +5583,22 @@ impl App {
                 if kind == "notifications" && !menu_open {
                     self.sync_toasts(qh);
                 }
-                if !self.toast_surfaces.is_empty() && (state_changed || is_theme) {
-                    self.redraw_toast_surfaces();
-                }
-                let mut clock_needs_redraw = state_changed || is_theme;
                 if kind == "bar_ui" {
                     self.sync_clock_menu(qh);
                     self.sync_control_center(qh);
                 }
                 if kind == "stats" {
                     let visible = self.clock_tab_visible(1);
-                    clock_needs_redraw = self.clock.on_stats(&self.state, visible);
+                    if self.clock.on_stats(&self.state, visible) {
+                        self.pending.clock_stats = true;
+                    }
                 }
-                if self.clock_surface.is_some() && clock_needs_redraw {
-                    self.redraw_clock();
+                if kind == "media" && self.clock_tab_visible(2) {
+                    if media_content_changed {
+                        self.pending.clock = true;
+                    } else if media_position_changed {
+                        self.pending.clock_progress = true;
+                    }
                 }
                 if kind == "settings" {
                     let open = value.get("open").and_then(Value::as_bool).unwrap_or(false);
@@ -5285,10 +5611,17 @@ impl App {
                     }
                     return;
                 }
-                if self.settings_surface.is_some()
-                    && (settings_changed || state_changed || is_theme)
-                {
-                    self.redraw_settings();
+                if bar_changed {
+                    self.pending.bar = true;
+                }
+                if control_changed && self.control_surface.is_some() {
+                    self.pending.control = true;
+                }
+                if self.clock_surface.is_some() && clock_full {
+                    self.pending.clock = true;
+                }
+                if self.settings_surface.is_some() && (settings_changed || theme_changed) {
+                    self.pending.settings = true;
                 }
             }
             AppEvent::Audio(audio) => {
@@ -5400,6 +5733,56 @@ impl App {
         }
     }
 
+    fn flush_pending_redraws(&mut self) {
+        let pending = std::mem::take(&mut self.pending);
+        if pending.bar {
+            for index in 0..self.surfaces.len() {
+                self.redraw_surface(index);
+            }
+        }
+        if pending.clock {
+            self.redraw_clock();
+        } else {
+            let mut full_clock = false;
+            if pending.clock_progress && !self.redraw_clock_progress_patch() {
+                full_clock = true;
+            }
+            if pending.clock_stats && !full_clock && !self.redraw_clock_stats_patch() {
+                full_clock = true;
+            }
+            if full_clock {
+                self.redraw_clock();
+            }
+        }
+        if pending.control {
+            self.redraw_control();
+        }
+        if pending.settings {
+            self.redraw_settings();
+        }
+        if pending.power {
+            self.redraw_power();
+        }
+        if pending.menu && self.menu.is_some() {
+            self.redraw_menu_and_refresh();
+        }
+        if pending.lock {
+            self.lock_redraw_all();
+        }
+        if pending.volume_osd && !self.volume_surfaces.is_empty() {
+            self.redraw_osd_surfaces(OsdKind::Volume);
+        }
+        if pending.brightness_osd && !self.brightness_surfaces.is_empty() {
+            self.redraw_osd_surfaces(OsdKind::Brightness);
+        }
+        if pending.keyboard_osd && !self.keyboard_surfaces.is_empty() {
+            self.redraw_osd_surfaces(OsdKind::KeyboardBrightness);
+        }
+        if pending.toasts && !self.toast_surfaces.is_empty() {
+            self.redraw_toast_surfaces();
+        }
+    }
+
     fn tick(&mut self, qh: &QueueHandle<App>) -> Duration {
         let mut dirty = false;
         if self.update_clock() {
@@ -5407,6 +5790,7 @@ impl App {
         }
         let tick_start = Instant::now();
         let now = tick_start;
+        self.flush_pending_redraws();
         let lock_delay = self.lock_tick(qh, now);
         let control_slider_delay = self.flush_control_sliders(now);
         let frame_delay = || {

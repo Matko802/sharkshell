@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use crate::{audio_watch, settings, Ctx};
 
 const PENDING_TIMEOUT: Duration = Duration::from_secs(2);
-const LOOP_WAIT: Duration = Duration::from_millis(100);
+const IDLE_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug)]
 struct Pending<T> {
@@ -38,7 +38,7 @@ struct AudioSnapshot {
     pending_mic_vol: Option<Pending<i32>>,
     pending_mic_muted: Option<Pending<bool>>,
     pending_streams: HashMap<i64, StreamPending>,
-    published: String,
+    published: Option<Value>,
 }
 
 struct AudioRuntime {
@@ -66,7 +66,7 @@ fn runtime() -> &'static Mutex<AudioRuntime> {
                 pending_mic_vol: None,
                 pending_mic_muted: None,
                 pending_streams: HashMap::new(),
-                published: String::new(),
+                published: None,
             },
         })
     })
@@ -93,9 +93,8 @@ fn publish_snapshot(ctx: &Ctx, runtime: &mut AudioRuntime) {
             "stream_seqs": state.stream_seqs,
         })
     };
-    let key = message.to_string();
-    if key != runtime.state.published {
-        runtime.state.published = key;
+    if runtime.state.published.as_ref() != Some(&message) {
+        runtime.state.published = Some(message.clone());
         ctx.publish(message);
     }
 }
@@ -351,17 +350,59 @@ pub fn route(tx: &mpsc::Sender<Value>, message: &Value) -> bool {
     true
 }
 
+fn next_wait(runtime: &AudioRuntime) -> Duration {
+    let now = Instant::now();
+    let mut earliest: Option<Instant> = None;
+    let mut consider = |until: Instant| {
+        if earliest.map_or(true, |current| until < current) {
+            earliest = Some(until);
+        }
+    };
+    let state = &runtime.state;
+    if let Some(pending) = state.pending_vol {
+        consider(pending.until);
+    }
+    if let Some(pending) = state.pending_muted {
+        consider(pending.until);
+    }
+    if let Some(pending) = state.pending_mic_vol {
+        consider(pending.until);
+    }
+    if let Some(pending) = state.pending_mic_muted {
+        consider(pending.until);
+    }
+    for pending in state.pending_streams.values() {
+        if let Some(value) = pending.level {
+            consider(value.until);
+        }
+        if let Some(value) = pending.muted {
+            consider(value.until);
+        }
+    }
+    match earliest {
+        Some(until) => {
+            until
+                .saturating_duration_since(now)
+                .max(Duration::from_millis(1))
+        }
+        None => IDLE_WAIT,
+    }
+}
+
 pub fn run(ctx: Ctx, commands: mpsc::Receiver<Value>) {
     let _ = settings::load();
-    let signal_rx = audio_watch::spawn_volume_watch();
     {
         let mut runtime = lock_state();
         sync_shared(&mut runtime, Instant::now(), false);
         publish_snapshot(&ctx, &mut runtime);
     }
     loop {
+        let wait = {
+            let runtime = lock_state();
+            next_wait(&runtime)
+        };
         let mut batch = Vec::new();
-        match commands.recv_timeout(LOOP_WAIT) {
+        match commands.recv_timeout(wait) {
             Ok(message) => {
                 batch.push(message);
                 while let Ok(message) = commands.try_recv() {
@@ -371,7 +412,6 @@ pub fn run(ctx: Ctx, commands: mpsc::Receiver<Value>) {
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        while signal_rx.try_recv().is_ok() {}
         let now = Instant::now();
         let mut runtime = lock_state();
         let refresh = if batch.is_empty() {
