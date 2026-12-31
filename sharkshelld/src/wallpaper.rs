@@ -565,11 +565,9 @@ impl App {
         let Some(media) = self.media.as_mut() else {
             return;
         };
-        let is_static = matches!(media.kind, MediaKind::Static(_));
-        if !is_static {
+        if !media.release_static_source() {
             return;
         }
-        media.release_static_source();
         gpu::trim();
         unsafe {
             libc::malloc_trim(0);
@@ -763,9 +761,9 @@ impl App {
             output: output.clone(),
             layer,
             pool,
-            buffers: SurfaceBuffers::new(),
+            buffers: SurfaceBuffers::new_dmabuf(),
             overview_pool,
-            overview_buffers: SurfaceBuffers::new(),
+            overview_buffers: SurfaceBuffers::new_dmabuf(),
             scratch: None,
             pending: false,
             width: 0,
@@ -788,7 +786,7 @@ impl App {
 
     fn redraw_all(&mut self) {
         let full = !self.ui.overview;
-        if full {
+        if full && !self.liquid_frame_ready() {
             self.ensure_static_source();
         }
         let mut complete = true;
@@ -804,13 +802,17 @@ impl App {
 
     fn redraw_surface(&mut self, index: usize) {
         let full = !self.ui.overview;
-        if full {
+        if full && !self.liquid_frame_ready() {
             self.ensure_static_source();
         }
         let complete = self.redraw_surface_inner(index);
         if full && complete {
             self.release_static_source();
         }
+    }
+
+    fn liquid_frame_ready(&self) -> bool {
+        self.liquid_active() && self.liquid.is_ready()
     }
 
     fn redraw_surface_inner(&mut self, index: usize) -> bool {
@@ -826,7 +828,7 @@ impl App {
         if !configured || surface_w == 0 || surface_h == 0 {
             return true;
         }
-        let liquid_frame = if self.liquid_active() && self.liquid.is_ready() {
+        let liquid_frame = if self.liquid_frame_ready() {
             self.liquid.frame_background(
                 self.bg.rgba(),
                 [surface_w.max(1) as f32, surface_h.max(1) as f32],

@@ -29,6 +29,17 @@ struct VOut {
 @group(0) @binding(0) var atlas_tex: texture_2d<f32>;
 @group(0) @binding(1) var atlas_samp: sampler;
 
+fn liquid_layer_coords(p: vec2<f32>, viewport: vec2<f32>, cosines: vec3<f32>, sines: vec3<f32>) -> array<vec2<f32>, 3> {
+    let d = max(viewport.x, viewport.y) * 1.3;
+    let pivot = vec2<f32>(d * 0.5, d * 0.5);
+    let offset = (viewport - vec2<f32>(d, d)) * 0.5;
+    let a = liquid_unrotate(p - offset - pivot, cosines.x, sines.x) + pivot;
+    let b = liquid_unrotate(p - offset + viewport * vec2<f32>(0.95, 0.7) - pivot, cosines.y, sines.y) + pivot;
+    let q = liquid_unrotate(p - viewport * 0.5, cosines.z, sines.z) + viewport * 0.5;
+    let c = liquid_unrotate(q - offset + viewport * vec2<f32>(0.5, -0.7) - pivot, cosines.z, sines.z) + pivot;
+    return array<vec2<f32>, 3>(a, b, c);
+}
+
 @vertex
 fn vs_main(in: VIn) -> VOut {
     var out: VOut;
@@ -43,6 +54,21 @@ fn vs_main(in: VIn) -> VOut {
     out.clip_rr = in.clip_rr;
     out.extra = in.extra;
     out.uv2 = in.uv2;
+    if (i32(in.params.x + 0.5) == 8) {
+        let viewport = in.rect.xy;
+        var p = (in.pix / max(in.rect.zw, vec2<f32>(1.0, 1.0))) * viewport;
+        p = (p - viewport * 0.5) / 1.3 + viewport * 0.5;
+        let coords = liquid_layer_coords(p, viewport, in.circle.xyz, in.extra.xyz);
+        let d = max(viewport.x, viewport.y) * 1.3;
+        out.clip = vec4<f32>(coords[0], coords[1]);
+        out.circle = vec4<f32>(coords[2], 0.0, 0.0);
+        out.extra = vec4<f32>(
+            1.0 / max(in.clip.x, 0.0001),
+            1.0 / max(in.clip.y, 0.0001),
+            128.0 / (224.0 * d),
+            0.0,
+        );
+    }
     return out;
 }
 
@@ -89,37 +115,26 @@ fn liquid_over(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
     return a + b * (1.0 - a.a);
 }
 
-fn liquid_sample_art(uv: vec2<f32>, old: bool, active_uv: vec4<f32>, prev_uv: vec4<f32>) -> vec4<f32> {
-    let p = clamp((uv * 128.0 + vec2<f32>(48.0, 48.0)) / 224.0, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+fn liquid_sample_uv(p: vec2<f32>, old: bool, active_uv: vec4<f32>, prev_uv: vec4<f32>) -> vec4<f32> {
     let rect = select(active_uv, prev_uv, old);
     return textureSampleLevel(atlas_tex, atlas_samp, mix(rect.xy, rect.zw, p), 0.0);
 }
 
 fn liquid_layers(
-    p: vec2<f32>,
-    viewport: vec2<f32>,
-    ratio: f32,
+    p0: vec2<f32>,
+    p1: vec2<f32>,
+    p2: vec2<f32>,
     old: bool,
     alpha: f32,
-    cosines: vec3<f32>,
-    sines: vec3<f32>,
     active_uv: vec4<f32>,
     prev_uv: vec4<f32>,
 ) -> vec4<f32> {
     if (alpha <= 0.0) {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
-    let d = max(viewport.x, viewport.y) * 1.3;
-    let pivot = vec2<f32>(d * 0.5, d * 0.5);
-    let offset = (viewport - vec2<f32>(d, d)) * 0.5;
-    let dimensions = vec2<f32>(d * ratio, d);
-    let a = (liquid_unrotate(p - offset - pivot, cosines.x, sines.x) + pivot) / dimensions;
-    let b = (liquid_unrotate(p - offset + viewport * vec2<f32>(0.95, 0.7) - pivot, cosines.y, sines.y) + pivot) / dimensions;
-    let q = liquid_unrotate(p - viewport * 0.5, cosines.z, sines.z) + viewport * 0.5;
-    let c = (liquid_unrotate(q - offset + viewport * vec2<f32>(0.5, -0.7) - pivot, cosines.z, sines.z) + pivot) / dimensions;
-    let first = liquid_sample_art(a, old, active_uv, prev_uv) * alpha;
-    let second = liquid_sample_art(b, old, active_uv, prev_uv) * alpha;
-    let third = liquid_sample_art(c, old, active_uv, prev_uv) * alpha;
+    let first = liquid_sample_uv(p0, old, active_uv, prev_uv) * alpha;
+    let second = liquid_sample_uv(p1, old, active_uv, prev_uv) * alpha;
+    let third = liquid_sample_uv(p2, old, active_uv, prev_uv) * alpha;
     return third + (second + first * (1.0 - second.a)) * (1.0 - third.a);
 }
 
@@ -180,16 +195,19 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
         let t = textureSampleLevel(atlas_tex, atlas_samp, uv, 0.0);
         out_color = t * in.color.a;
     } else if (kind == 8) {
-        let viewport = in.rect.xy;
-        var p = (in.pix / max(in.rect.zw, vec2<f32>(1.0, 1.0))) * viewport;
-        p = (p - viewport * 0.5) / 1.3 + viewport * 0.5;
-        let ratios = in.clip.xy;
-        let cosines = in.circle.xyz;
-        let sines = in.extra.xyz;
+        let bias = vec2<f32>(48.0 / 224.0, 48.0 / 224.0);
+        let scale = vec2<f32>(in.extra.x * in.extra.z, in.extra.z);
+        let p0 = clamp(in.clip.xy * scale + bias, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+        let p1 = clamp(in.clip.zw * scale + bias, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+        let p2 = clamp(in.circle.xy * scale + bias, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
         let crossfade = in.params.y;
-        var color = liquid_layers(p, viewport, ratios.x, false, crossfade, cosines, sines, in.uv, in.uv2);
+        var color = liquid_layers(p0, p1, p2, false, crossfade, in.uv, in.uv2);
         if (crossfade < 1.0) {
-            color = liquid_over(color, liquid_layers(p, viewport, ratios.y, true, 1.0 - crossfade, cosines, sines, in.uv, in.uv2));
+            let old_scale = vec2<f32>(in.extra.y * in.extra.z, in.extra.z);
+            let q0 = clamp(in.clip.xy * old_scale + bias, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+            let q1 = clamp(in.clip.zw * old_scale + bias, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+            let q2 = clamp(in.circle.xy * old_scale + bias, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+            color = liquid_over(color, liquid_layers(q0, q1, q2, true, 1.0 - crossfade, in.uv, in.uv2));
         }
         color = liquid_over(vec4<f32>(0.0, 0.0, 0.0, 128.0 / 255.0), color);
         let tint = 13.0 / 255.0;

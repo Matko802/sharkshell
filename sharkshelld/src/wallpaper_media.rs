@@ -125,11 +125,11 @@ impl Media {
         }
     }
 
-    pub(crate) fn release_static_source(&mut self) {
+    pub(crate) fn release_static_source(&mut self) -> bool {
         let MediaKind::Static(state) = &mut self.kind else {
-            return;
+            return false;
         };
-        state.source = None;
+        state.source.take().is_some()
     }
 }
 

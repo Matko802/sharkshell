@@ -877,6 +877,7 @@ pub(crate) struct SurfaceBuffers {
     slots: [Option<Buffer>; 2],
     dmabuf: crate::dmabuf::DmabufBuffers,
     dmabuf_active: bool,
+    dmabuf_enabled: bool,
     size: (u32, u32),
     next: usize,
 }
@@ -887,9 +888,16 @@ impl SurfaceBuffers {
             slots: [None, None],
             dmabuf: crate::dmabuf::DmabufBuffers::new(),
             dmabuf_active: false,
+            dmabuf_enabled: false,
             size: (0, 0),
             next: 0,
         }
+    }
+
+    pub(crate) fn new_dmabuf() -> Self {
+        let mut buffers = Self::new();
+        buffers.dmabuf_enabled = true;
+        buffers
     }
 
     pub(crate) fn acquire(&mut self, pool: &mut SlotPool, width: u32, height: u32) -> Option<usize> {
@@ -906,23 +914,28 @@ impl SurfaceBuffers {
         if width == 0 || height == 0 {
             return None;
         }
-        if let Some(state) = crate::dmabuf::current() {
-            let swap = format != wl_shm::Format::Abgr8888;
-            match self.dmabuf.acquire(&state, width, height, swap) {
-                crate::dmabuf::DmabufAcquire::Acquired(index) => {
-                    if !self.dmabuf_active {
-                        self.slots = [None, None];
-                        self.dmabuf_active = true;
+        if self.dmabuf_enabled {
+            if let Some(state) = crate::dmabuf::current() {
+                let swap = format != wl_shm::Format::Abgr8888;
+                match self.dmabuf.acquire(&state, width, height, swap) {
+                    crate::dmabuf::DmabufAcquire::Acquired(index) => {
+                        if !self.dmabuf_active {
+                            self.slots = [None, None];
+                            self.dmabuf_active = true;
+                        }
+                        return Some(index);
                     }
-                    return Some(index);
-                }
-                crate::dmabuf::DmabufAcquire::Busy => return None,
-                crate::dmabuf::DmabufAcquire::Unavailable => {
-                    if self.dmabuf_active {
-                        self.dmabuf_active = false;
-                        self.dmabuf.clear();
+                    crate::dmabuf::DmabufAcquire::Busy => return None,
+                    crate::dmabuf::DmabufAcquire::Unavailable => {
+                        if self.dmabuf_active {
+                            self.dmabuf_active = false;
+                            self.dmabuf.clear();
+                        }
                     }
                 }
+            } else if self.dmabuf_active {
+                self.dmabuf_active = false;
+                self.dmabuf.clear();
             }
         } else if self.dmabuf_active {
             self.dmabuf_active = false;
