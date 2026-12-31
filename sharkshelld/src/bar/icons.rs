@@ -218,6 +218,7 @@ pub fn material_codepoint(name: &str) -> Option<u32> {
         "wifi-good" => 0xE63E,
         "wifi-excellent" => 0xE63E,
         "wifi-off" => 0xE648,
+        "link-off" => 0xE16F,
         "bat-0" => 0xEBDC,
         "bat-0-chg" => 0xE1A3,
         "bat-10" => 0xEBD9,
@@ -916,6 +917,7 @@ mod tests {
             "bluetooth",
             "bluetooth-off",
             "wifi-lock",
+            "link-off",
             "pan-up",
             "trash",
         ] {

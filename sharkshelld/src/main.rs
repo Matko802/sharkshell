@@ -2243,6 +2243,43 @@ fn net_loop(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             net_publish(&ctx, &mut st);
                         }
                     }
+                    "net.disconnect" => {
+                        let target = message
+                            .get("ssid")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let iface = st
+                            .sysfs
+                            .get("wifi")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let (ok, output) = if !iface.is_empty() {
+                            nmcli(&["device", "disconnect", &iface])
+                        } else if !target.is_empty() {
+                            nmcli(&["connection", "down", "id", &target])
+                        } else {
+                            (false, String::new())
+                        };
+                        if ok {
+                            st.ssid.clear();
+                            st.active_ssid.clear();
+                            st.last_error.clear();
+                            st.failed_ssid.clear();
+                            net_refresh(&mut st);
+                            net_scan(&mut st);
+                        } else if !target.is_empty() || !iface.is_empty() {
+                            st.last_error = format!(
+                                "failed to disconnect {}",
+                                if target.is_empty() { &iface } else { &target }
+                            );
+                            if !output.trim().is_empty() {
+                                eprintln!("sharkshelld: nmcli disconnect: {}", output.trim());
+                            }
+                        }
+                        net_publish(&ctx, &mut st);
+                    }
                     "net.forget" => {
                         let target = message
                             .get("ssid")

@@ -332,6 +332,7 @@ pub fn hit_has_ripple(hit: &ControlHit) -> bool {
             | ControlHit::NetworkClose
             | ControlHit::NetworkRefresh
             | ControlHit::NetworkForget(_)
+            | ControlHit::NetworkDisconnect(_)
     )
 }
 
@@ -354,6 +355,7 @@ pub(crate) fn hit_key(hit: &ControlHit) -> String {
         ControlHit::EthernetToggle(device) => format!("eth:{device}"),
         ControlHit::NetworkRow(ssid) => format!("network:row:{ssid}"),
         ControlHit::NetworkForget(ssid) => format!("network:forget:{ssid}"),
+        ControlHit::NetworkDisconnect(ssid) => format!("network:disconnect:{ssid}"),
         ControlHit::PasswordInput => "password:input".to_string(),
         ControlHit::PasswordCancel => "password:cancel".to_string(),
         ControlHit::PasswordConnect => "password:connect".to_string(),
@@ -972,6 +974,9 @@ pub enum CardAction {
         id: i64,
     },
     NetworkScan,
+    NetworkDisconnect {
+        ssid: String,
+    },
     EthernetToggle {
         device: String,
     },
@@ -1219,6 +1224,21 @@ pub fn forget_message(daemon: &DaemonState, ssid: &str) -> Option<Value> {
     Some(json!({"op": "net.forget", "ssid": ssid}))
 }
 
+pub fn disconnect_message(daemon: &DaemonState, ssid: &str) -> Option<Value> {
+    if !daemon.net_wifi_present || !daemon.net_connecting.is_empty() {
+        return None;
+    }
+    let active = daemon.net_active_ssid == ssid
+        || daemon
+            .net_networks
+            .iter()
+            .any(|network| network.ssid == ssid && network.active);
+    if ssid.is_empty() || !active {
+        return None;
+    }
+    Some(json!({"op": "net.disconnect", "ssid": ssid}))
+}
+
 pub fn ethernet_toggle_message(daemon: &DaemonState, device: &str) -> Option<Value> {
     let entry = daemon.net_eth.iter().find(|item| item.name == device)?;
     if !eth_usable(&entry.state) {
@@ -1266,6 +1286,10 @@ pub fn map_action(action: CardAction, daemon: &DaemonState, screen: Option<&str>
             ActionOutcome::message(json!({"op": "audio.toggleStreamMute", "id": id}))
         }
         CardAction::NetworkScan => match scan_message(daemon) {
+            Some(message) => ActionOutcome::message(message),
+            None => ActionOutcome::default(),
+        },
+        CardAction::NetworkDisconnect { ssid } => match disconnect_message(daemon, &ssid) {
             Some(message) => ActionOutcome::message(message),
             None => ActionOutcome::default(),
         },
@@ -1433,7 +1457,12 @@ impl ControlCenter {
         if !self.has_audio_streams(daemon) {
             self.volume_expanded = false;
         }
-        if !daemon.net_wifi_present && daemon.net_eth.is_empty() {
+        if !daemon.net_wifi_present
+            && !daemon
+                .net_eth
+                .iter()
+                .any(|device| eth_connected(&device.state))
+        {
             self.net_expanded = false;
         }
     }
@@ -1638,6 +1667,13 @@ impl ControlCenter {
                 .forget_network(daemon, ssid)
                 .map(ActionOutcome::message)
                 .unwrap_or_default(),
+            ControlHit::NetworkDisconnect(ssid) => map_action(
+                CardAction::NetworkDisconnect {
+                    ssid: ssid.clone(),
+                },
+                daemon,
+                screen,
+            ),
             ControlHit::PasswordCancel => {
                 self.password_cancel();
                 ActionOutcome::default()
@@ -2159,7 +2195,10 @@ impl ControlCenter {
         let old_seen = std::mem::take(&mut self.seen_tiles);
         let initial_seed = !self.tile_seeded;
         self.tile_seeded = true;
-        let has_eth = !daemon.net_eth.is_empty();
+        let has_eth = daemon
+            .net_eth
+            .iter()
+            .any(|device| eth_connected(&device.state));
         let mut next_snapshots = HashMap::new();
         let mut next_seen = HashSet::new();
         for tile in &self.tiles {
@@ -2529,6 +2568,7 @@ pub enum ControlHit {
     EthernetToggle(String),
     NetworkRow(String),
     NetworkForget(String),
+    NetworkDisconnect(String),
     PasswordInput,
     PasswordCancel,
     PasswordConnect,
@@ -2679,11 +2719,16 @@ fn plan_network(
     cursor += 26.0;
     let mut eth_label_y = None;
     let mut eth_row_ys = Vec::new();
-    if !daemon.net_eth.is_empty() {
+    let eth_count = daemon
+        .net_eth
+        .iter()
+        .filter(|device| eth_connected(&device.state))
+        .count();
+    if eth_count > 0 {
         cursor += 6.0;
         eth_label_y = Some(cursor);
         cursor += LABEL_HEIGHTS;
-        for _ in &daemon.net_eth {
+        for _ in 0..eth_count {
             cursor += 6.0;
             eth_row_ys.push(cursor);
             cursor += 34.0;
@@ -2746,7 +2791,10 @@ impl ControlLayout {
             .max(0.0);
         let tile_step = slot_size + TILE_GAP;
         let has_streams = !daemon.audio.streams.is_empty();
-        let has_eth = !daemon.net_eth.is_empty();
+        let has_eth = daemon
+            .net_eth
+            .iter()
+            .any(|device| eth_connected(&device.state));
         let grid_shown = !tiles.is_empty()
             && (params.editing
                 || tiles
@@ -3089,7 +3137,12 @@ impl ControlLayout {
                     ControlHit::NetworkRefresh,
                 );
             }
-            for (index, device) in daemon.net_eth.iter().enumerate() {
+            for (index, device) in daemon
+                .net_eth
+                .iter()
+                .filter(|device| eth_connected(&device.state))
+                .enumerate()
+            {
                 let Some(row_y) = plan.eth_row_ys.get(index).copied() else {
                     continue;
                 };
@@ -3148,16 +3201,25 @@ impl ControlLayout {
                         clip,
                         ControlHit::NetworkRow(network.ssid.clone()),
                     );
-                    if daemon
-                        .net_known_ssids
-                        .iter()
-                        .any(|item| item == &network.ssid)
-                    {
+                    let row = Rect::new(inner_x, row_y, inner_width, 28.0);
+                    let (forget_rect, disconnect_rect) =
+                        network_row_action_rects(daemon, network, row);
+                    if let Some(rect) = disconnect_rect {
                         collector.push_clipped(
-                            inner_x + inner_width - 6.0 - 22.0,
-                            row_y + 3.0,
-                            22.0,
-                            22.0,
+                            rect.x,
+                            rect.y,
+                            rect.w,
+                            rect.h,
+                            clip,
+                            ControlHit::NetworkDisconnect(network.ssid.clone()),
+                        );
+                    }
+                    if let Some(rect) = forget_rect {
+                        collector.push_clipped(
+                            rect.x,
+                            rect.y,
+                            rect.w,
+                            rect.h,
                             clip,
                             ControlHit::NetworkForget(network.ssid.clone()),
                         );
@@ -4830,6 +4892,32 @@ fn draw_eth_toggle(
     );
 }
 
+fn network_row_action_rects(
+    daemon: &DaemonState,
+    network: &WifiNetwork,
+    row: Rect,
+) -> (Option<Rect>, Option<Rect>) {
+    let mut cursor = row.x + row.w - 6.0;
+    let forget = if daemon
+        .net_known_ssids
+        .iter()
+        .any(|item| item == &network.ssid)
+    {
+        let rect = Rect::new(cursor - 22.0, row.y + 3.0, 22.0, 22.0);
+        cursor = rect.x - 8.0;
+        Some(rect)
+    } else {
+        None
+    };
+    let disconnect = if network_row_is_active(daemon, network) {
+        let rect = Rect::new(cursor - 22.0, row.y + 3.0, 22.0, 22.0);
+        Some(rect)
+    } else {
+        None
+    };
+    (forget, disconnect)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_network_row(
     painter: &mut Painter<'_>,
@@ -4874,16 +4962,13 @@ fn draw_network_row(
         14.0,
         if active || connecting { accent } else { muted },
     );
-    let right_edge = row.x + row.w - 6.0;
-    let mut cursor = right_edge;
-    let known = daemon.net_known_ssids.iter().any(|item| item == ssid);
-    if known {
-        let forget_rect = Rect::new(right_edge - 22.0, row.y + 3.0, 22.0, 22.0);
+    let (forget_rect, disconnect_rect) = network_row_action_rects(daemon, network, row);
+    if let Some(rect) = forget_rect {
         draw_round_control(
             painter,
             state,
             &ControlHit::NetworkForget(ssid.to_string()),
-            forget_rect,
+            rect,
             control_radius(theme, 22.0, 22.0),
             Color::TRANSPARENT,
             muted,
@@ -4894,8 +4979,29 @@ fn draw_network_row(
             now,
             opacity,
         );
-        cursor = forget_rect.x - 8.0;
     }
+    if let Some(rect) = disconnect_rect {
+        draw_round_control(
+            painter,
+            state,
+            &ControlHit::NetworkDisconnect(ssid.to_string()),
+            rect,
+            control_radius(theme, 22.0, 22.0),
+            Color::TRANSPARENT,
+            accent,
+            "link-off",
+            13.0,
+            0.0,
+            true,
+            now,
+            opacity,
+        );
+    }
+    let right_edge = row.x + row.w - 6.0;
+    let mut cursor = disconnect_rect
+        .or(forget_rect)
+        .map(|rect| rect.x - 8.0)
+        .unwrap_or(right_edge);
     if active || needs_password {
         let status_x = cursor - 14.0;
         let status_icon = if active { "check" } else { "wifi-lock" };
@@ -5094,7 +5200,12 @@ fn draw_network(
             eth_title_color,
         );
     }
-    for (index, device) in daemon.net_eth.iter().enumerate() {
+    for (index, device) in daemon
+        .net_eth
+        .iter()
+        .filter(|device| eth_connected(&device.state))
+        .enumerate()
+    {
         let Some(row_top) = plan.eth_row_ys.get(index).copied() else {
             continue;
         };
@@ -6326,6 +6437,29 @@ mod tests {
     }
 
     #[test]
+    fn disconnect_message_requires_active_wifi_connection() {
+        let mut state = daemon();
+        assert_eq!(disconnect_message(&state, "Home"), None);
+        state.net_wifi_present = true;
+        state.net_active_ssid = "Home".to_string();
+        assert_eq!(
+            disconnect_message(&state, "Home"),
+            Some(json!({"op": "net.disconnect", "ssid": "Home"}))
+        );
+        assert_eq!(disconnect_message(&state, ""), None);
+        assert_eq!(disconnect_message(&state, "Other"), None);
+        state.net_connecting = "Other".to_string();
+        assert_eq!(disconnect_message(&state, "Home"), None);
+        state.net_connecting.clear();
+        state.net_active_ssid.clear();
+        state.net_networks = vec![wifi("Home", 60, true, true)];
+        assert_eq!(
+            disconnect_message(&state, "Home"),
+            Some(json!({"op": "net.disconnect", "ssid": "Home"}))
+        );
+    }
+
+    #[test]
     fn tile_toggle_messages_map_to_daemon_operations() {
         let mut state = daemon();
         assert_eq!(tile_toggle_message(TileId::Wifi, &state), None);
@@ -6919,6 +7053,21 @@ mod tests {
             layout.hit_at(310.0, 250.0),
             Some(ControlHit::NetworkClose)
         );
+
+        state.net_active_ssid = "Home".to_string();
+        let layout = center.layout(&state, 900.0, 1.0);
+        assert_eq!(
+            layout.hit_at(283.0, 300.0),
+            Some(ControlHit::NetworkDisconnect("Home".to_string()))
+        );
+        assert_eq!(
+            layout.hit_at(310.0, 300.0),
+            Some(ControlHit::NetworkForget("Home".to_string()))
+        );
+        assert_eq!(
+            layout.hit_at(100.0, 320.0),
+            Some(ControlHit::NetworkRow("Home".to_string()))
+        );
     }
 
     #[test]
@@ -6946,11 +7095,17 @@ mod tests {
             Some(ControlHit::EthernetToggle("eth0".to_string()))
         );
         assert_eq!(layout.hit_at(280.0, 340.0), None);
-        assert_eq!(
-            layout.hit_at(280.0, 380.0),
-            Some(ControlHit::EthernetToggle("eth2".to_string()))
-        );
+        assert_eq!(layout.hit_at(280.0, 380.0), None);
         assert_eq!(layout.hit_at(20.0, 300.0), None);
+        assert_eq!(
+            layout
+                .net_plan
+                .as_ref()
+                .expect("network plan")
+                .eth_row_ys
+                .len(),
+            1
+        );
 
         center.editing = true;
         let layout = center.layout(&state, 900.0, 1.0);
@@ -6973,11 +7128,21 @@ mod tests {
         let mut wired = daemon();
         wired.net_eth.push(eth("eth0", "disconnected"));
         let layout = center.layout(&wired, 900.0, 1.0);
-        assert!(layout.net_shown);
+        assert!(!layout.net_shown);
 
         center.password_for = "Home".to_string();
         let layout = center.layout(&wired, 900.0, 1.0);
         assert_eq!(layout.hit_at(100.0, 360.0), None);
+
+        let mut hidden_center = ControlCenter::default();
+        hidden_center.net_expanded = true;
+        hidden_center.sync_from_daemon(&wired);
+        assert!(!hidden_center.net_expanded);
+        wired.net_eth[0].state = "connected".to_string();
+        let mut connected_center = ControlCenter::default();
+        connected_center.net_expanded = true;
+        connected_center.sync_from_daemon(&wired);
+        assert!(connected_center.net_expanded);
     }
 
     #[test]
@@ -7368,6 +7533,10 @@ mod tests {
         assert_eq!(hit_key(&ControlHit::MicMute), "mic:mute");
         assert_eq!(hit_key(&ControlHit::NetworkClose), "network:close");
         assert_eq!(hit_key(&ControlHit::NetworkRefresh), "network:refresh");
+        assert_eq!(
+            hit_key(&ControlHit::NetworkDisconnect("A".to_string())),
+            "network:disconnect:A"
+        );
         assert_eq!(hit_key(&ControlHit::PasswordInput), "password:input");
         assert_eq!(hit_key(&ControlHit::PasswordCancel), "password:cancel");
         assert_eq!(hit_key(&ControlHit::PasswordConnect), "password:connect");
@@ -7839,6 +8008,22 @@ mod tests {
 
         assert_eq!(
             center.activate_hit(&ControlHit::NetworkRow("Active".to_string()), &state, None),
+            ActionOutcome::default()
+        );
+        assert_eq!(
+            only_message(&center.activate_hit(
+                &ControlHit::NetworkDisconnect("Active".to_string()),
+                &state,
+                None
+            )),
+            &json!({"op": "net.disconnect", "ssid": "Active"})
+        );
+        assert_eq!(
+            center.activate_hit(
+                &ControlHit::NetworkDisconnect("Open".to_string()),
+                &state,
+                None
+            ),
             ActionOutcome::default()
         );
         assert_eq!(
@@ -8516,6 +8701,7 @@ mod tests {
             theme.surface_container_highest,
         );
         let plan = layout.net_plan.as_ref().expect("network plan");
+        assert_eq!(plan.eth_row_ys.len(), 1);
         let inner_x = layout.margin + 10.0;
         let inner_width = layout.content_width - 20.0;
         let toggle_x = inner_x + inner_width - 4.0 - 52.0;
@@ -8531,13 +8717,6 @@ mod tests {
             toggle_x + 27.0,
             row_y + 2.0 + 15.0,
             theme.on_primary,
-        );
-        let second_y = layout.content_y + plan.eth_row_ys[1];
-        assert_pixel_color(
-            &pixmap,
-            toggle_x + 6.0,
-            second_y + 2.0 + 15.0,
-            theme.outline_role,
         );
         let row_pixel = pixmap
             .pixel((inner_x + 4.0) as u32, (row_y + 17.0) as u32)
