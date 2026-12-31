@@ -45,6 +45,7 @@ impl HitBox {
 pub struct Layout {
     pub hits: Vec<HitBox>,
     pub vis_rect: Option<(f32, f32, f32, f32)>,
+    pub clock_rect: Option<(f32, f32, f32, f32)>,
 }
 
 impl Layout {
@@ -90,12 +91,13 @@ pub struct Painter<'a> {
 
 impl<'a> Painter<'a> {
     pub(crate) fn new(pixmap: Pixmap, scale: f32, fonts: &'a Fonts, icons: &'a mut IconCache) -> Self {
+        let scene = gpu::new_scene_for(pixmap.width(), pixmap.height());
         Painter {
             pixmap,
             scale,
             fonts,
             icons,
-            scene: gpu::new_scene(),
+            scene,
             offset_x: 0.0,
             offset_y: 0.0,
             clip_active: false,
@@ -1307,33 +1309,37 @@ impl<'a> Painter<'a> {
         let s = self.scale;
         let width = (width * s).round().max(1.0);
         let half = width / 2.0;
-        let snapped: Vec<(f32, f32)> = points
-            .iter()
-            .map(|&(px, py)| {
-                (
-                    (px * s + self.offset_x - half).round() + half,
-                    (py * s + self.offset_y - half).round() + half,
-                )
-            })
-            .collect();
+        let ox = self.offset_x;
+        let oy = self.offset_y;
+        let snap = |px: f32, py: f32| {
+            (
+                (px * s + ox - half).round() + half,
+                (py * s + oy - half).round() + half,
+            )
+        };
         if let Some(scene) = self.scene.as_mut() {
-            for pair in snapped.windows(2) {
+            let mut prev = snap(points[0].0, points[0].1);
+            for &(px, py) in &points[1..] {
+                let next = snap(px, py);
                 scene.commands.push(GpuCommand::Segment {
-                    ax: pair[0].0,
-                    ay: pair[0].1,
-                    bx: pair[1].0,
-                    by: pair[1].1,
+                    ax: prev.0,
+                    ay: prev.1,
+                    bx: next.0,
+                    by: next.1,
                     width,
                     color: [color.r, color.g, color.b, color.a],
                     round_cap,
                 });
+                prev = next;
             }
             return;
         }
         let mut pb = PathBuilder::new();
-        pb.move_to(snapped[0].0, snapped[0].1);
-        for &(px, py) in &snapped[1..] {
-            pb.line_to(px, py);
+        let first = snap(points[0].0, points[0].1);
+        pb.move_to(first.0, first.1);
+        for &(px, py) in &points[1..] {
+            let next = snap(px, py);
+            pb.line_to(next.0, next.1);
         }
         let Some(path) = pb.finish() else { return };
         let paint = self.paint(color);
@@ -1379,25 +1385,20 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
 
     let mid_y = height / 2.0;
 
-    let mut workspaces: Vec<&crate::bar::model::Workspace> = state
-        .workspaces
-        .iter()
-        .filter(|ws| {
-            let occupied = ws.active_window_id.is_some();
-            ws.is_focused || occupied || ws.is_urgent
-        })
-        .collect();
-    workspaces.sort_by_key(|ws| ws.idx);
-
     let bar_s = scale.max(0.01);
     let tile_size = even(20.0, bar_s);
     let tile_gap = snap(4.0, bar_s);
     let tile_y = snap(mid_y, bar_s) - tile_size / 2.0;
     let tile_cy = snap(mid_y, bar_s);
     let mut left_x = 0.0f32;
-    if !workspaces.is_empty() {
+    let mut any_workspace = false;
+    {
         let mut wx = 0.0f32;
-        for ws in &workspaces {
+        for ws in state.workspaces.iter().filter(|ws| {
+            let occupied = ws.active_window_id.is_some();
+            ws.is_focused || occupied || ws.is_urgent
+        }) {
+            any_workspace = true;
             let hovered = hover == Some(&HitKind::Workspace(ws.idx));
             let color = if ws.is_urgent {
                 theme.error
@@ -1439,7 +1440,9 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
             });
             wx += tile_size + tile_gap;
         }
-        left_x = wx - tile_gap;
+        if any_workspace {
+            left_x = wx - tile_gap;
+        }
     }
 
     if let Some(win) = state.focused_window() {
@@ -1455,51 +1458,35 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
             }
             left_x += 16.0 + 8.0;
         }
-        let mut title = win.title.clone();
-        if title.chars().count() > 40 {
-            title = title.chars().take(39).collect::<String>() + "…";
-        }
+        let long_title;
+        let title = if win.title.chars().count() > 40 {
+            let mut text: String = win.title.chars().take(39).collect();
+            text.push('…');
+            long_title = text;
+            long_title.as_str()
+        } else {
+            win.title.as_str()
+        };
         let max_width = if has_icon { 196.0 } else { 220.0 };
-        painter.draw_text_elided(&title, left_x, tile_cy, 12.0, theme.fg, max_width);
+        painter.draw_text_elided(title, left_x, tile_cy, 12.0, theme.fg, max_width);
     }
 
-    let clock_text = data.clock_text;
-    let clock_w = painter.text_width(clock_text, 12.0);
-    let has_dot = state.notif_count > 0;
-    let dot_size = even(6.0, bar_s);
-    let row_w = clock_w + if has_dot { 8.0 + dot_size } else { 0.0 };
-    let pill_w = even(row_w + 14.0, bar_s);
+    let (clock_hit, clock_rect) = draw_bar_clock_segment(
+        &mut painter,
+        fonts,
+        state,
+        data.clock_text,
+        width,
+        height,
+        scale,
+        hover,
+    );
+    layout.hits.push(clock_hit);
+    layout.clock_rect = Some(clock_rect);
+
     let pill_h = even(22.0, bar_s);
-    let pill_x = (width - pill_w) / 2.0;
     let pill_y = tile_cy - pill_h / 2.0;
-    let clock_hover = hover == Some(&HitKind::Clock);
-    if clock_hover {
-        painter.fill_rrect(
-            pill_x,
-            pill_y,
-            pill_w,
-            pill_h,
-            theme.shape_full(),
-            theme.fg,
-        );
-    }
-    let content_x = pill_x + (pill_w - row_w) / 2.0;
-    let clock_color = if clock_hover { theme.bg } else { theme.fg };
-    let drawn_w = painter.draw_text_left(clock_text, content_x, tile_cy, 12.0, clock_color);
-    if has_dot {
-        let dot_x = snap(content_x + drawn_w + 8.0, bar_s);
-        let dot_y = tile_cy - dot_size / 2.0;
-        painter.fill_rrect(dot_x, dot_y, dot_size, dot_size, theme.shape_full(), clock_color);
-    }
-    layout.hits.push(HitBox {
-        kind: HitKind::Clock,
-        x: pill_x,
-        y: pill_y,
-        w: pill_w,
-        h: pill_h,
-    });
-
-    let language = state.language_label();
+    let language = state.language_label_cow();
     let lang_w = painter.text_width(&language, 12.0) + 14.0;
     let audio_w = 18.0f32;
     let net_w = 18.0f32;
@@ -1528,22 +1515,27 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
     if !data.tray.is_empty() {
         tray_w = data.tray.len() as f32 * 18.0 + (data.tray.len() as f32 - 1.0) * 8.0;
     }
-    let mut right_items: Vec<(f32, u8, f32)> = Vec::new();
+    let mut right_items = [(0.0f32, 0u8, 0.0f32); 4];
+    let mut right_len = 0usize;
     if data.vis_visible {
-        right_items.push((vis_w, 0, 8.0));
+        right_items[right_len] = (vis_w, 0, 8.0);
+        right_len += 1;
     }
-    right_items.push((tray_w, 1, 8.0));
-    right_items.push((lang_w, 2, 8.0));
-    right_items.push((qs_w, 3, 2.0));
+    right_items[right_len] = (tray_w, 1, 8.0);
+    right_len += 1;
+    right_items[right_len] = (lang_w, 2, 8.0);
+    right_len += 1;
+    right_items[right_len] = (qs_w, 3, 2.0);
+    right_len += 1;
     let mut total_w = 0.0f32;
-    for (i, (w, _, gap)) in right_items.iter().enumerate() {
+    for (i, (w, _, gap)) in right_items[..right_len].iter().enumerate() {
         if i > 0 {
             total_w += *gap;
         }
         total_w += *w;
     }
     let mut rx = width - total_w;
-    for (idx, (item_w, kind, gap)) in right_items.iter().enumerate() {
+    for (idx, (item_w, kind, gap)) in right_items[..right_len].iter().enumerate() {
         if idx > 0 {
             rx += *gap;
         }
@@ -1681,6 +1673,130 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
 
     let _ = mid_y;
     (painter.into_pixmap(), layout)
+}
+
+fn bar_clock_text_width(fonts: &Fonts, text: &str, size: f32, scale: f32) -> f32 {
+    let px = size * scale;
+    let mut width = 0.0;
+    for ch in text.chars() {
+        if let Some(glyph) = fonts.glyph(false, ch, px) {
+            width += glyph.advance;
+        }
+    }
+    width / scale
+}
+
+fn bar_clock_geometry(
+    fonts: &Fonts,
+    state: &DaemonState,
+    clock_text: &str,
+    width: f32,
+    height: f32,
+    scale: f32,
+) -> (f32, f32, f32, f32, f32, f32, f32) {
+    let bar_s = scale.max(0.01);
+    let mid_y = height / 2.0;
+    let tile_cy = snap(mid_y, bar_s);
+    let clock_w = bar_clock_text_width(fonts, clock_text, 12.0, scale);
+    let has_dot = state.notif_count > 0;
+    let dot_size = even(6.0, bar_s);
+    let row_w = clock_w + if has_dot { 8.0 + dot_size } else { 0.0 };
+    let pill_w = even(row_w + 14.0, bar_s);
+    let pill_h = even(22.0, bar_s);
+    let pill_x = (width - pill_w) / 2.0;
+    let pill_y = tile_cy - pill_h / 2.0;
+    (pill_x, pill_y, pill_w, pill_h, tile_cy, row_w, dot_size)
+}
+
+fn draw_bar_clock_segment(
+    painter: &mut Painter<'_>,
+    fonts: &Fonts,
+    state: &DaemonState,
+    clock_text: &str,
+    width: f32,
+    height: f32,
+    scale: f32,
+    hover: Option<&HitKind>,
+) -> (HitBox, (f32, f32, f32, f32)) {
+    let (pill_x, pill_y, pill_w, pill_h, tile_cy, row_w, dot_size) =
+        bar_clock_geometry(fonts, state, clock_text, width, height, scale);
+    let bar_s = scale.max(0.01);
+    let theme = &state.theme;
+    let clock_hover = hover == Some(&HitKind::Clock);
+    if clock_hover {
+        painter.fill_rrect(
+            pill_x,
+            pill_y,
+            pill_w,
+            pill_h,
+            theme.shape_full(),
+            theme.fg,
+        );
+    }
+    let content_x = pill_x + (pill_w - row_w) / 2.0;
+    let clock_color = if clock_hover { theme.bg } else { theme.fg };
+    let drawn_w = painter.draw_text_left(clock_text, content_x, tile_cy, 12.0, clock_color);
+    if state.notif_count > 0 {
+        let dot_x = snap(content_x + drawn_w + 8.0, bar_s);
+        let dot_y = tile_cy - dot_size / 2.0;
+        painter.fill_rrect(dot_x, dot_y, dot_size, dot_size, theme.shape_full(), clock_color);
+    }
+    let hit = HitBox {
+        kind: HitKind::Clock,
+        x: pill_x,
+        y: pill_y,
+        w: pill_w,
+        h: pill_h,
+    };
+    let patch = (pill_x - 4.0, 0.0, pill_w + 8.0, height);
+    (hit, patch)
+}
+
+pub fn bar_clock_patch_rect(
+    fonts: &Fonts,
+    state: &DaemonState,
+    clock_text: &str,
+    width: f32,
+    height: f32,
+    scale: f32,
+) -> (f32, f32, f32, f32) {
+    let (pill_x, _, pill_w, _, _, _, _) =
+        bar_clock_geometry(fonts, state, clock_text, width, height, scale);
+    (pill_x - 4.0, 0.0, pill_w + 8.0, height)
+}
+
+pub fn draw_bar_clock_patch(
+    data: &BarData<'_>,
+    fonts: &Fonts,
+    icons: &mut IconCache,
+    width: f32,
+    height: f32,
+    scale: f32,
+    hover: Option<&HitKind>,
+    px_x0: u32,
+    patch_w: u32,
+    reuse: Option<Pixmap>,
+) -> (Pixmap, HitBox, (f32, f32, f32, f32)) {
+    let ph = (height * scale).round().max(1.0) as u32;
+    let mut pixmap = match reuse {
+        Some(pixmap) if pixmap.width() == patch_w && pixmap.height() == ph => pixmap,
+        _ => Pixmap::new(patch_w, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
+    };
+    pixmap.fill(tiny_skia::Color::TRANSPARENT);
+    let mut painter = Painter::new_on_existing(pixmap, scale, fonts, icons);
+    painter.fill_rect(0.0, 0.0, width, height, data.state.theme.bar_bg());
+    painter.set_offset_px(-(px_x0 as f32), 0.0);
+    let (hit, rect) = draw_bar_clock_segment(
+        &mut painter,
+        fonts,
+        data.state,
+        data.clock_text,
+        width,
+        height,
+        scale,
+        hover,
+    );
+    (painter.into_pixmap(), hit, rect)
 }
 
 pub fn draw_visualizer_region(

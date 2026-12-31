@@ -62,7 +62,8 @@ naga = { version = "25.0.1", features = [ "wgsl-in", "spv-out", "glsl-out" ] }
 pkg-config = "0.3"
 
 [profile.release]
-opt-level = "s"
-lto = false
+opt-level = 3
+lto = "thin"
+codegen-units = 1
 strip = true
 panic = "abort"

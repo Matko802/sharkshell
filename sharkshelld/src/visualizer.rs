@@ -1,5 +1,4 @@
 use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::thread;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -178,14 +177,23 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
 }
 
 pub fn run(ctx: Ctx) {
+    let events = crate::file_watch::watch_file(&settings::settings_path());
+    {
+        let mut state = lock_state();
+        load_settings(&mut state);
+        publish(&ctx, &mut state);
+    }
     loop {
-        {
-            let mut state = lock_state();
-            let changed = load_settings(&mut state);
-            if changed {
-                publish(&ctx, &mut state);
+        match events.recv_timeout(Duration::from_secs(30)) {
+            Ok(()) => {
+                while events.try_recv().is_ok() {}
             }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        thread::sleep(Duration::from_millis(2000));
+        let mut state = lock_state();
+        if load_settings(&mut state) {
+            publish(&ctx, &mut state);
+        }
     }
 }

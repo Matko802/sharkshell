@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::ffi::CStr;
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::ptr;
 use std::slice;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::ThreadId;
 
 use ash::vk;
@@ -11,6 +13,10 @@ use super::prepare::{vertex_bytes, PreparedScene, Vertex};
 use super::scene::Scene;
 
 const TARGET_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
+const DRM_FORMAT_ABGR8888: u32 = 0x34324241;
+const DRM_FORMAT_MOD_LINEAR: u64 = 0;
+
+static NEXT_DMABUF_ID: AtomicU64 = AtomicU64::new(1);
 
 struct Context {
     _entry: ash::Entry,
@@ -21,6 +27,9 @@ struct Context {
     memory_properties: vk::PhysicalDeviceMemoryProperties,
     max_tex: u32,
     device_name: String,
+    external_memory_fd: Option<ash::khr::external_memory_fd::Device>,
+    drm_modifier: Option<ash::ext::image_drm_format_modifier::Device>,
+    dmabuf_supported: bool,
 }
 
 impl Drop for Context {
@@ -67,10 +76,29 @@ struct Target {
     framebuffer: vk::Framebuffer,
 }
 
+struct DmabufTarget {
+    image: vk::Image,
+    memory: vk::DeviceMemory,
+    view: vk::ImageView,
+    framebuffer: vk::Framebuffer,
+    width: u32,
+    height: u32,
+}
+
+pub(super) struct ExportTarget {
+    pub key: u64,
+    pub format: u32,
+    pub modifier: u64,
+    pub stride: u32,
+    pub offset: u32,
+    pub fd: OwnedFd,
+}
+
 pub struct Renderer {
     ctx: Context,
     command_pool: vk::CommandPool,
     command_buffer: vk::CommandBuffer,
+    fence: vk::Fence,
     descriptor_set_layout: vk::DescriptorSetLayout,
     descriptor_pool: vk::DescriptorPool,
     descriptor_set: vk::DescriptorSet,
@@ -83,6 +111,7 @@ pub struct Renderer {
     atlas_stage: Option<HostBuffer>,
     vertex_buffer: Option<HostBuffer>,
     targets: HashMap<(u32, u32), Target>,
+    dmabuf_targets: HashMap<u64, DmabufTarget>,
     readback: Option<HostBuffer>,
     prepared: HashMap<ThreadId, PreparedScene>,
 }
@@ -251,6 +280,62 @@ fn is_software_device(name: &str, props: &vk::PhysicalDeviceProperties) -> bool 
         || lower.contains("software")
 }
 
+unsafe fn query_dmabuf_support(
+    instance: &ash::Instance,
+    physical_device: vk::PhysicalDevice,
+) -> bool {
+    unsafe {
+        let mut external = vk::PhysicalDeviceExternalImageFormatInfo::default()
+            .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+        let mut modifier = vk::PhysicalDeviceImageDrmFormatModifierInfoEXT::default()
+            .drm_format_modifier(DRM_FORMAT_MOD_LINEAR)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        let info = vk::PhysicalDeviceImageFormatInfo2::default()
+            .format(TARGET_FORMAT)
+            .ty(vk::ImageType::TYPE_2D)
+            .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
+            .usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+            .push_next(&mut external)
+            .push_next(&mut modifier);
+        let mut ext_props = vk::ExternalImageFormatProperties::default();
+        let mut props = vk::ImageFormatProperties2::default().push_next(&mut ext_props);
+        if instance
+            .get_physical_device_image_format_properties2(physical_device, &info, &mut props)
+            .is_err()
+        {
+            return false;
+        }
+        let memory = ext_props.external_memory_properties;
+        memory
+            .external_memory_features
+            .contains(vk::ExternalMemoryFeatureFlags::EXPORTABLE)
+            && memory
+                .compatible_handle_types
+                .contains(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)
+    }
+}
+
+unsafe fn device_has_dmabuf_extensions(
+    instance: &ash::Instance,
+    physical_device: vk::PhysicalDevice,
+) -> bool {
+    let Ok(extensions) = (unsafe {
+        instance.enumerate_device_extension_properties(physical_device)
+    }) else {
+        return false;
+    };
+    let names = [
+        vk::KHR_EXTERNAL_MEMORY_FD_NAME,
+        vk::EXT_EXTERNAL_MEMORY_DMA_BUF_NAME,
+        vk::EXT_IMAGE_DRM_FORMAT_MODIFIER_NAME,
+    ];
+    names.iter().all(|name| {
+        extensions.iter().any(|extension| unsafe {
+            CStr::from_ptr(extension.extension_name.as_ptr()) == *name
+        })
+    })
+}
+
 fn create_context(allow_software: bool) -> Result<Context, String> {
     unsafe {
         let entry = ash::Entry::load().map_err(|err| format!("load vulkan: {}", err))?;
@@ -296,19 +381,54 @@ fn create_context(allow_software: bool) -> Result<Context, String> {
                 _ => 0,
             };
             let max_tex = props.limits.max_image_dimension2_d.max(1);
-            candidates.push((score, physical_device, queue_family, name, max_tex));
+            let dmabuf_supported = device_has_dmabuf_extensions(&instance, physical_device)
+                && query_dmabuf_support(&instance, physical_device);
+            candidates.push((
+                score,
+                physical_device,
+                queue_family,
+                name,
+                max_tex,
+                dmabuf_supported,
+            ));
         }
         candidates.sort_by_key(|entry| std::cmp::Reverse(entry.0));
         let mut last_error = "no suitable vulkan device".to_string();
-        for (_, physical_device, queue_family, name, max_tex) in candidates {
+        for (_, physical_device, queue_family, name, max_tex, dmabuf_supported) in candidates {
             let priorities = [1.0f32];
             let queue_info = vk::DeviceQueueCreateInfo::default()
                 .queue_family_index(queue_family)
                 .queue_priorities(&priorities);
-            let device_info =
-                vk::DeviceCreateInfo::default().queue_create_infos(slice::from_ref(&queue_info));
+            let extension_names: Vec<*const i8> = if dmabuf_supported {
+                vec![
+                    vk::KHR_EXTERNAL_MEMORY_FD_NAME.as_ptr(),
+                    vk::EXT_EXTERNAL_MEMORY_DMA_BUF_NAME.as_ptr(),
+                    vk::EXT_IMAGE_DRM_FORMAT_MODIFIER_NAME.as_ptr(),
+                ]
+            } else {
+                Vec::new()
+            };
+            let device_info = vk::DeviceCreateInfo::default()
+                .queue_create_infos(slice::from_ref(&queue_info))
+                .enabled_extension_names(&extension_names);
+            let mut used_dmabuf = dmabuf_supported;
             let device = match instance.create_device(physical_device, &device_info, None) {
                 Ok(device) => device,
+                Err(err) if dmabuf_supported => {
+                    used_dmabuf = false;
+                    let fallback_info =
+                        vk::DeviceCreateInfo::default().queue_create_infos(slice::from_ref(&queue_info));
+                    match instance.create_device(physical_device, &fallback_info, None) {
+                        Ok(device) => device,
+                        Err(fallback_err) => {
+                            last_error = format!(
+                                "create device {}: {} ({})",
+                                name, err, fallback_err
+                            );
+                            continue;
+                        }
+                    }
+                }
                 Err(err) => {
                     last_error = format!("create device {}: {}", name, err);
                     continue;
@@ -316,6 +436,11 @@ fn create_context(allow_software: bool) -> Result<Context, String> {
             };
             let queue = device.get_device_queue(queue_family, 0);
             let memory_properties = instance.get_physical_device_memory_properties(physical_device);
+            let external_memory_fd = used_dmabuf
+                .then(|| ash::khr::external_memory_fd::Device::new(&instance, &device));
+            let drm_modifier = used_dmabuf.then(|| {
+                ash::ext::image_drm_format_modifier::Device::new(&instance, &device)
+            });
             return Ok(Context {
                 _entry: entry,
                 instance,
@@ -325,6 +450,9 @@ fn create_context(allow_software: bool) -> Result<Context, String> {
                 memory_properties,
                 max_tex,
                 device_name: name,
+                external_memory_fd,
+                drm_modifier,
+                dmabuf_supported: used_dmabuf,
             });
         }
         instance.destroy_instance(None);
@@ -692,10 +820,15 @@ impl Renderer {
                 .into_iter()
                 .next()
                 .ok_or_else(|| "no command buffer".to_string())?;
+            let fence = ctx
+                .device
+                .create_fence(&vk::FenceCreateInfo::default(), None)
+                .map_err(|err| format!("create fence: {}", err))?;
             Ok(Renderer {
                 ctx,
                 command_pool,
                 command_buffer,
+                fence,
                 descriptor_set_layout,
                 descriptor_pool,
                 descriptor_set,
@@ -708,6 +841,7 @@ impl Renderer {
                 atlas_stage: None,
                 vertex_buffer: None,
                 targets: HashMap::new(),
+                dmabuf_targets: HashMap::new(),
                 readback: None,
                 prepared: HashMap::new(),
             })
@@ -729,16 +863,27 @@ impl Renderer {
         self.bound_atlas = None;
     }
 
-    pub fn render(&mut self, scene: &Scene, pixmap: &mut Pixmap) -> Result<(), String> {
-        let width = pixmap.width();
-        let height = pixmap.height();
+    pub fn dmabuf_supported(&self) -> bool {
+        self.ctx.dmabuf_supported
+    }
+
+    fn prepare_and_run<F>(
+        &mut self,
+        scene: &Scene,
+        width: u32,
+        height: u32,
+        run: F,
+    ) -> Result<(), String>
+    where
+        F: FnOnce(&mut Self, &PreparedScene, u32, u32) -> Result<(), String>,
+    {
         if width == 0 || height == 0 {
             return Err("zero target".to_string());
         }
         let key = std::thread::current().id();
         let mut prepared = self.prepared.remove(&key).unwrap_or_default();
         let previous_generation = prepared.atlas_generation;
-        if let Err(err) = prepared.prepare(scene, pixmap, self.ctx.max_tex) {
+        if let Err(err) = prepared.prepare_size(scene, width, height, self.ctx.max_tex) {
             self.prepared.insert(key, prepared);
             return Err(err);
         }
@@ -752,18 +897,20 @@ impl Renderer {
                 self.bound_atlas = None;
             }
         }
-        let result = self.render_prepared(&prepared, pixmap, width, height);
+        let result = run(self, &prepared, width, height);
         self.prepared.insert(key, prepared);
         result
     }
 
-    fn render_prepared(
-        &mut self,
-        prepared: &PreparedScene,
-        pixmap: &mut Pixmap,
-        width: u32,
-        height: u32,
-    ) -> Result<(), String> {
+    pub fn render(&mut self, scene: &Scene, pixmap: &mut Pixmap) -> Result<(), String> {
+        let width = pixmap.width();
+        let height = pixmap.height();
+        self.prepare_and_run(scene, width, height, |this, prepared, width, height| {
+            this.render_prepared(prepared, pixmap, width, height)
+        })
+    }
+
+    unsafe fn prepare_pass(&mut self, prepared: &PreparedScene) -> Result<(u64, bool), String> {
         unsafe {
             let generation = prepared.atlas_generation;
             let upload_atlas = !self.atlases.contains_key(&generation);
@@ -783,14 +930,37 @@ impl Renderer {
                 self.ensure_atlas_stage(&prepared.atlas_data)?;
             }
             self.ensure_vertex_buffer(&prepared.vertices)?;
+            Ok((generation, upload_atlas))
+        }
+    }
+
+    fn render_prepared(
+        &mut self,
+        prepared: &PreparedScene,
+        pixmap: &mut Pixmap,
+        width: u32,
+        height: u32,
+    ) -> Result<(), String> {
+        unsafe {
+            let (generation, upload_atlas) = self.prepare_pass(prepared)?;
             self.ensure_target(width, height)?;
             self.ensure_readback(width, height)?;
+            let (framebuffer, image) = {
+                let target = self
+                    .targets
+                    .get(&(width, height))
+                    .ok_or_else(|| "missing target".to_string())?;
+                (target.framebuffer, target.image)
+            };
             self.record_and_submit(
                 width,
                 height,
                 prepared.vertices.len(),
                 generation,
                 upload_atlas,
+                framebuffer,
+                image,
+                true,
             )?;
             let readback = self.readback.as_ref().unwrap();
             let bytes = (width as usize)
@@ -803,6 +973,229 @@ impl Renderer {
             ptr::copy_nonoverlapping(readback.mapped, data.as_mut_ptr(), bytes);
         }
         Ok(())
+    }
+
+    pub fn render_scene_to_dmabuf(&mut self, scene: &Scene, key: u64) -> Result<(), String> {
+        let Some((width, height)) = self
+            .dmabuf_targets
+            .get(&key)
+            .map(|target| (target.width, target.height))
+        else {
+            return Err("missing dmabuf target".to_string());
+        };
+        self.prepare_and_run(scene, width, height, |this, prepared, width, height| {
+            this.render_prepared_to_dmabuf(prepared, key, width, height)
+        })
+    }
+
+    fn render_prepared_to_dmabuf(
+        &mut self,
+        prepared: &PreparedScene,
+        key: u64,
+        width: u32,
+        height: u32,
+    ) -> Result<(), String> {
+        unsafe {
+            let (generation, upload_atlas) = self.prepare_pass(prepared)?;
+            let (framebuffer, image) = {
+                let target = self
+                    .dmabuf_targets
+                    .get(&key)
+                    .ok_or_else(|| "missing dmabuf target".to_string())?;
+                (target.framebuffer, target.image)
+            };
+            self.record_and_submit(
+                width,
+                height,
+                prepared.vertices.len(),
+                generation,
+                upload_atlas,
+                framebuffer,
+                image,
+                false,
+            )
+        }
+    }
+
+    pub fn create_dmabuf_target(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<ExportTarget, String> {
+        if !self.ctx.dmabuf_supported {
+            return Err("dmabuf unsupported".to_string());
+        }
+        if width == 0 || height == 0 {
+            return Err("zero target".to_string());
+        }
+        unsafe { self.create_dmabuf_target_inner(width, height) }
+    }
+
+    unsafe fn create_dmabuf_target_inner(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<ExportTarget, String> {
+        unsafe {
+            let modifiers = [DRM_FORMAT_MOD_LINEAR];
+            let mut external = vk::ExternalMemoryImageCreateInfo::default()
+                .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+            let mut list = vk::ImageDrmFormatModifierListCreateInfoEXT::default()
+                .drm_format_modifiers(&modifiers);
+            let info = vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(TARGET_FORMAT)
+                .extent(vk::Extent3D {
+                    width,
+                    height,
+                    depth: 1,
+                })
+                .mip_levels(1)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
+                .usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                .initial_layout(vk::ImageLayout::UNDEFINED)
+                .push_next(&mut external)
+                .push_next(&mut list);
+            let image = self
+                .ctx
+                .device
+                .create_image(&info, None)
+                .map_err(|err| format!("create dmabuf image: {}", err))?;
+            let cleanup_image = || {
+                self.ctx.device.destroy_image(image, None);
+            };
+            let layout = self.ctx.device.get_image_subresource_layout(
+                image,
+                vk::ImageSubresource {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    mip_level: 0,
+                    array_layer: 0,
+                },
+            );
+            let Ok(stride) = u32::try_from(layout.row_pitch) else {
+                cleanup_image();
+                return Err("dmabuf stride overflow".to_string());
+            };
+            let Ok(offset) = u32::try_from(layout.offset) else {
+                cleanup_image();
+                return Err("dmabuf offset overflow".to_string());
+            };
+            if let Some(drm) = self.ctx.drm_modifier.as_ref() {
+                let mut props = vk::ImageDrmFormatModifierPropertiesEXT::default();
+                if let Err(err) = drm.get_image_drm_format_modifier_properties(image, &mut props)
+                {
+                    cleanup_image();
+                    return Err(format!("query dmabuf modifier: {}", err));
+                }
+                if props.drm_format_modifier != DRM_FORMAT_MOD_LINEAR {
+                    cleanup_image();
+                    return Err("dmabuf not linear".to_string());
+                }
+            }
+            let requirements = self.ctx.device.get_image_memory_requirements(image);
+            let Some(memory_type) = self.ctx.find_memory_type(
+                requirements.memory_type_bits,
+                vk::MemoryPropertyFlags::empty(),
+                vk::MemoryPropertyFlags::DEVICE_LOCAL,
+            ) else {
+                cleanup_image();
+                return Err("no dmabuf image memory type".to_string());
+            };
+            let mut export_alloc = vk::ExportMemoryAllocateInfo::default()
+                .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+            let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
+            let alloc = vk::MemoryAllocateInfo::default()
+                .allocation_size(requirements.size)
+                .memory_type_index(memory_type)
+                .push_next(&mut export_alloc)
+                .push_next(&mut dedicated);
+            let memory = match self.ctx.device.allocate_memory(&alloc, None) {
+                Ok(memory) => memory,
+                Err(err) => {
+                    cleanup_image();
+                    return Err(format!("allocate dmabuf memory: {}", err));
+                }
+            };
+            if let Err(err) = self.ctx.device.bind_image_memory(image, memory, 0) {
+                self.ctx.device.free_memory(memory, None);
+                cleanup_image();
+                return Err(format!("bind dmabuf memory: {}", err));
+            }
+            let fd_info = vk::MemoryGetFdInfoKHR::default()
+                .memory(memory)
+                .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+            let raw_fd = match self
+                .ctx
+                .external_memory_fd
+                .as_ref()
+                .ok_or_else(|| "missing external_memory_fd".to_string())
+                .and_then(|ext| {
+                    ext.get_memory_fd(&fd_info)
+                        .map_err(|err| format!("get dmabuf fd: {}", err))
+                }) {
+                Ok(fd) => fd,
+                Err(err) => {
+                    self.ctx.device.free_memory(memory, None);
+                    cleanup_image();
+                    return Err(err);
+                }
+            };
+            let view = match self.ctx.create_image_view(image) {
+                Ok(view) => view,
+                Err(err) => {
+                    self.ctx.device.free_memory(memory, None);
+                    cleanup_image();
+                    return Err(err);
+                }
+            };
+            let fb_info = vk::FramebufferCreateInfo::default()
+                .render_pass(self.render_pass)
+                .attachments(slice::from_ref(&view))
+                .width(width)
+                .height(height)
+                .layers(1);
+            let framebuffer = match self.ctx.device.create_framebuffer(&fb_info, None) {
+                Ok(framebuffer) => framebuffer,
+                Err(err) => {
+                    self.ctx.device.destroy_image_view(view, None);
+                    self.ctx.device.free_memory(memory, None);
+                    cleanup_image();
+                    return Err(format!("create dmabuf framebuffer: {}", err));
+                }
+            };
+            let key = NEXT_DMABUF_ID.fetch_add(1, Ordering::Relaxed);
+            self.dmabuf_targets.insert(
+                key,
+                DmabufTarget {
+                    image,
+                    memory,
+                    view,
+                    framebuffer,
+                    width,
+                    height,
+                },
+            );
+            Ok(ExportTarget {
+                key,
+                format: DRM_FORMAT_ABGR8888,
+                modifier: DRM_FORMAT_MOD_LINEAR,
+                stride,
+                offset,
+                fd: OwnedFd::from_raw_fd(raw_fd),
+            })
+        }
+    }
+
+    pub fn destroy_dmabuf_target(&mut self, key: u64) {
+        if let Some(target) = self.dmabuf_targets.remove(&key) {
+            unsafe {
+                let _ = self.ctx.device.device_wait_idle();
+                self.destroy_dmabuf_target_resource(target);
+            }
+        }
     }
 
     fn update_descriptor(&self, view: vk::ImageView) {
@@ -1033,6 +1426,15 @@ impl Renderer {
         }
     }
 
+    unsafe fn destroy_dmabuf_target_resource(&self, target: DmabufTarget) {
+        unsafe {
+            self.ctx.device.destroy_framebuffer(target.framebuffer, None);
+            self.ctx.device.destroy_image_view(target.view, None);
+            self.ctx.device.destroy_image(target.image, None);
+            self.ctx.device.free_memory(target.memory, None);
+        }
+    }
+
     unsafe fn transition(
         &self,
         command_buffer: vk::CommandBuffer,
@@ -1079,6 +1481,9 @@ impl Renderer {
         vertex_count: usize,
         generation: u64,
         upload_atlas: bool,
+        framebuffer: vk::Framebuffer,
+        target_image: vk::Image,
+        readback: bool,
     ) -> Result<(), String> {
         let atlas = self
             .atlases
@@ -1088,13 +1493,11 @@ impl Renderer {
         let atlas_old_layout = atlas.layout;
         let atlas_width = atlas.width;
         let atlas_height = atlas.height;
-        let target = self
-            .targets
-            .get(&(width, height))
-            .ok_or_else(|| "missing target".to_string())?;
-        let target_image = target.image;
-        let framebuffer = target.framebuffer;
-        let readback_buffer = self.readback.as_ref().unwrap().buffer;
+        let readback_buffer = self
+            .readback
+            .as_ref()
+            .map(|buffer| buffer.buffer)
+            .unwrap_or(vk::Buffer::null());
         let stage_buffer = self
             .atlas_stage
             .as_ref()
@@ -1237,40 +1640,53 @@ impl Renderer {
                 );
             }
             self.ctx.device.cmd_end_render_pass(command_buffer);
-            self.transition(
-                command_buffer,
-                target_image,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                vk::AccessFlags::TRANSFER_READ,
-            );
-            let target_copy = vk::BufferImageCopy {
-                buffer_offset: 0,
-                buffer_row_length: 0,
-                buffer_image_height: 0,
-                image_subresource: vk::ImageSubresourceLayers {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    mip_level: 0,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                },
-                image_offset: vk::Offset3D { x: 0, y: 0, z: 0 },
-                image_extent: vk::Extent3D {
-                    width,
-                    height,
-                    depth: 1,
-                },
-            };
-            self.ctx.device.cmd_copy_image_to_buffer(
-                command_buffer,
-                target_image,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                readback_buffer,
-                slice::from_ref(&target_copy),
-            );
+            if readback {
+                self.transition(
+                    command_buffer,
+                    target_image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                    vk::AccessFlags::TRANSFER_READ,
+                );
+                let target_copy = vk::BufferImageCopy {
+                    buffer_offset: 0,
+                    buffer_row_length: 0,
+                    buffer_image_height: 0,
+                    image_subresource: vk::ImageSubresourceLayers {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        mip_level: 0,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    },
+                    image_offset: vk::Offset3D { x: 0, y: 0, z: 0 },
+                    image_extent: vk::Extent3D {
+                        width,
+                        height,
+                        depth: 1,
+                    },
+                };
+                self.ctx.device.cmd_copy_image_to_buffer(
+                    command_buffer,
+                    target_image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    readback_buffer,
+                    slice::from_ref(&target_copy),
+                );
+            } else {
+                self.transition(
+                    command_buffer,
+                    target_image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    vk::ImageLayout::GENERAL,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::PipelineStageFlags::ALL_COMMANDS,
+                    vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                    vk::AccessFlags::empty(),
+                );
+            }
             self.ctx
                 .device
                 .end_command_buffer(command_buffer)
@@ -1278,12 +1694,16 @@ impl Renderer {
             let submit = vk::SubmitInfo::default().command_buffers(slice::from_ref(&command_buffer));
             self.ctx
                 .device
-                .queue_submit(self.ctx.queue, slice::from_ref(&submit), vk::Fence::null())
+                .queue_submit(self.ctx.queue, slice::from_ref(&submit), self.fence)
                 .map_err(|err| format!("queue submit: {}", err))?;
             self.ctx
                 .device
-                .queue_wait_idle(self.ctx.queue)
+                .wait_for_fences(slice::from_ref(&self.fence), true, u64::MAX)
                 .map_err(|err| format!("queue wait: {}", err))?;
+            self.ctx
+                .device
+                .reset_fences(slice::from_ref(&self.fence))
+                .map_err(|err| format!("reset fence: {}", err))?;
         }
         if let Some(atlas) = self.atlases.get_mut(&generation) {
             atlas.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
@@ -1299,6 +1719,9 @@ impl Drop for Renderer {
             for (_, target) in std::mem::take(&mut self.targets) {
                 self.destroy_target(target);
             }
+            for (_, target) in std::mem::take(&mut self.dmabuf_targets) {
+                self.destroy_dmabuf_target_resource(target);
+            }
             for (_, atlas) in std::mem::take(&mut self.atlases) {
                 self.destroy_atlas(atlas);
             }
@@ -1311,6 +1734,7 @@ impl Drop for Renderer {
             if let Some(buffer) = self.readback.take() {
                 destroy_host_buffer(&self.ctx, Some(buffer));
             }
+            self.ctx.device.destroy_fence(self.fence, None);
             self.ctx.device.destroy_sampler(self.sampler, None);
             self.ctx.device.destroy_pipeline(self.pipeline, None);
             self.ctx.device.destroy_pipeline_layout(self.pipeline_layout, None);

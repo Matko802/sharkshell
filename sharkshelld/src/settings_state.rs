@@ -1,6 +1,5 @@
 use std::fs;
 use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::thread;
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
@@ -121,7 +120,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
                 state.invalid = false;
                 state.last_raw = read_file();
                 state.file_stamp = settings::file_stamp();
-                apply_doc(&mut state, settings::load());
+                apply_doc(&mut state, settings::load().as_ref().clone());
                 ctx.broadcast(&json!({
                     "type": "settings_changed",
                     "section": section,
@@ -151,7 +150,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
                 state.invalid = false;
                 state.last_raw = read_file();
                 state.file_stamp = settings::file_stamp();
-                apply_doc(&mut state, settings::load());
+                apply_doc(&mut state, settings::load().as_ref().clone());
                 ctx.broadcast(&json!({
                     "type": "settings_changed",
                     "section": section,
@@ -179,26 +178,36 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
     true
 }
 
-pub fn run(ctx: Ctx) {
-    loop {
-        let stamp = settings::file_stamp();
-        {
-            let mut state = lock_store();
-            if stamp != state.file_stamp || !state.ready {
-                state.file_stamp = stamp;
-                match read_file() {
-                    Some(raw) => {
-                        apply_raw(&mut state, &raw);
-                    }
-                    None => {
-                        if !state.ready {
-                            apply_doc(&mut state, settings::defaults());
-                        }
-                    }
+fn reload(ctx: &Ctx) {
+    let stamp = settings::file_stamp();
+    let mut state = lock_store();
+    if stamp != state.file_stamp || !state.ready {
+        state.file_stamp = stamp;
+        match read_file() {
+            Some(raw) => {
+                apply_raw(&mut state, &raw);
+            }
+            None => {
+                if !state.ready {
+                    apply_doc(&mut state, settings::defaults());
                 }
-                publish_if_changed(&ctx, &mut state);
             }
         }
-        thread::sleep(Duration::from_millis(1000));
+        publish_if_changed(ctx, &mut state);
+    }
+}
+
+pub fn run(ctx: Ctx) {
+    let events = crate::file_watch::watch_file(&settings::settings_path());
+    reload(&ctx);
+    loop {
+        match events.recv_timeout(Duration::from_secs(30)) {
+            Ok(()) => {
+                while events.try_recv().is_ok() {}
+                reload(&ctx);
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => reload(&ctx),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
     }
 }

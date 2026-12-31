@@ -4,6 +4,7 @@ mod scene;
 mod vk;
 
 use std::env;
+use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -196,12 +197,21 @@ pub fn active() -> bool {
     state.active.is_some()
 }
 
+const GPU_MIN_PIXELS: u64 = 480_000;
+
 pub fn new_scene() -> Option<Scene> {
     if active() {
         Some(Scene::new())
     } else {
         None
     }
+}
+
+pub fn new_scene_for(width: u32, height: u32) -> Option<Scene> {
+    if (width as u64).saturating_mul(height as u64) < GPU_MIN_PIXELS {
+        return None;
+    }
+    new_scene()
 }
 
 pub fn render_scene(scene: &Scene, pixmap: &mut Pixmap) -> bool {
@@ -230,6 +240,73 @@ pub fn render_scene(scene: &Scene, pixmap: &mut Pixmap) -> bool {
 pub fn draw_scene(scene: &Scene, pixmap: &mut Pixmap) {
     if !render_scene(scene, pixmap) {
         scene.render_cpu(pixmap);
+    }
+}
+
+pub(crate) struct DmabufTarget {
+    pub key: u64,
+    pub epoch: u64,
+    pub format: u32,
+    pub modifier: u64,
+    pub stride: u32,
+    pub offset: u32,
+    pub fd: OwnedFd,
+}
+
+pub(crate) fn current_epoch() -> u64 {
+    EPOCH.load(Ordering::Relaxed)
+}
+
+pub(crate) fn dmabuf_supported() -> bool {
+    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    ensure_init(&mut state);
+    match state.active.as_ref() {
+        Some(ActiveRenderer::Vulkan(renderer)) => renderer.dmabuf_supported(),
+        _ => false,
+    }
+}
+
+pub(crate) fn create_dmabuf_target(width: u32, height: u32) -> Option<DmabufTarget> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    ensure_init(&mut state);
+    let epoch = state.epoch;
+    let Some(ActiveRenderer::Vulkan(renderer)) = state.active.as_mut() else {
+        return None;
+    };
+    let export = renderer.create_dmabuf_target(width, height).ok()?;
+    Some(DmabufTarget {
+        key: export.key,
+        epoch,
+        format: export.format,
+        modifier: export.modifier,
+        stride: export.stride,
+        offset: export.offset,
+        fd: export.fd,
+    })
+}
+
+pub(crate) fn render_scene_to_dmabuf(scene: &Scene, target: &DmabufTarget) -> bool {
+    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    ensure_init(&mut state);
+    if state.epoch != target.epoch {
+        return false;
+    }
+    let Some(ActiveRenderer::Vulkan(renderer)) = state.active.as_mut() else {
+        return false;
+    };
+    renderer.render_scene_to_dmabuf(scene, target.key).is_ok()
+}
+
+pub(crate) fn destroy_dmabuf_target(key: u64, epoch: u64) {
+    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    if !state.initialized || state.epoch != epoch {
+        return;
+    }
+    if let Some(ActiveRenderer::Vulkan(renderer)) = state.active.as_mut() {
+        renderer.destroy_dmabuf_target(key);
     }
 }
 

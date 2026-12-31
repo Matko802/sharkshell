@@ -93,6 +93,8 @@ pub struct PreparedScene {
     placements: Vec<Placement>,
     order: Vec<usize>,
     atlas_keys: Vec<AtlasKey>,
+    keys: Vec<AtlasKey>,
+    clips: Vec<ClipState>,
 }
 
 impl Default for PreparedScene {
@@ -109,6 +111,8 @@ impl Default for PreparedScene {
             placements: Vec::new(),
             order: Vec::new(),
             atlas_keys: Vec::new(),
+            keys: Vec::new(),
+            clips: Vec::new(),
         }
     }
 }
@@ -120,8 +124,16 @@ impl PreparedScene {
         target: &Pixmap,
         max_tex: u32,
     ) -> Result<(), String> {
-        let target_w = target.width();
-        let target_h = target.height();
+        self.prepare_size(scene, target.width(), target.height(), max_tex)
+    }
+
+    pub fn prepare_size(
+        &mut self,
+        scene: &Scene,
+        target_w: u32,
+        target_h: u32,
+        max_tex: u32,
+    ) -> Result<(), String> {
         if target_w == 0 || target_h == 0 {
             return Err("zero target".to_string());
         }
@@ -130,7 +142,7 @@ impl PreparedScene {
         self.command_entries.resize(scene.commands.len(), None);
         self.previous_entries.clear();
         self.previous_entries.resize(scene.commands.len(), None);
-        let mut keys = Vec::new();
+        self.keys.clear();
         for (idx, command) in scene.commands.iter().enumerate() {
             match command {
                 Command::Glyph { w, h, data, .. } => {
@@ -146,7 +158,7 @@ impl PreparedScene {
                         h,
                         kind: EntryKind::Alpha,
                     });
-                    keys.push(AtlasKey {
+                    self.keys.push(AtlasKey {
                         source: EntrySource::Glyph(Rc::clone(data)),
                         w,
                         h,
@@ -170,7 +182,7 @@ impl PreparedScene {
                         h,
                         kind: EntryKind::Rgba,
                     });
-                    keys.push(AtlasKey {
+                    self.keys.push(AtlasKey {
                         source: EntrySource::Pixmap(Rc::clone(pixmap)),
                         w,
                         h,
@@ -195,7 +207,7 @@ impl PreparedScene {
                             h: ah,
                             kind: EntryKind::Rgba,
                         });
-                        keys.push(AtlasKey {
+                        self.keys.push(AtlasKey {
                             source: EntrySource::Pixmap(Rc::clone(active)),
                             w: aw,
                             h: ah,
@@ -217,7 +229,7 @@ impl PreparedScene {
                             h: ph,
                             kind: EntryKind::Rgba,
                         });
-                        keys.push(AtlasKey {
+                        self.keys.push(AtlasKey {
                             source: EntrySource::Pixmap(Rc::clone(previous)),
                             w: pw,
                             h: ph,
@@ -229,15 +241,15 @@ impl PreparedScene {
                 _ => {}
             }
         }
-        self.rebuild_atlas(scene, max_tex, keys)?;
+        self.rebuild_atlas(scene, max_tex)?;
         let aw = self.atlas_w as f32;
         let ah = self.atlas_h as f32;
         let tw = target_w as f32;
         let th = target_h as f32;
         self.vertices.clear();
-        let mut clips: Vec<ClipState> = Vec::new();
+        self.clips.clear();
         for (idx, command) in scene.commands.iter().enumerate() {
-            let clip = clips.last().copied();
+            let clip = self.clips.last().copied();
             match command {
                 Command::ClipPush {
                     x,
@@ -251,7 +263,7 @@ impl PreparedScene {
                     round_radius,
                 } => {
                     let mut rect = [*x, *y, *x + *w, *y + *h];
-                    let parent = clips.last().copied();
+                    let parent = self.clips.last().copied();
                     if let Some(parent) = parent {
                         rect[0] = rect[0].max(parent.rect[0]);
                         rect[1] = rect[1].max(parent.rect[1]);
@@ -269,10 +281,10 @@ impl PreparedScene {
                             radius = parent.radius;
                         }
                     }
-                    clips.push(ClipState { rect, rr, radius });
+                    self.clips.push(ClipState { rect, rr, radius });
                 }
                 Command::ClipPop => {
-                    clips.pop();
+                    self.clips.pop();
                 }
                 Command::Rect { x, y, w, h, color } => {
                     push_quad(
@@ -543,9 +555,8 @@ impl PreparedScene {
         &mut self,
         scene: &Scene,
         max_tex: u32,
-        keys: Vec<AtlasKey>,
     ) -> Result<(), String> {
-        if keys == self.atlas_keys && !self.atlas_data.is_empty() {
+        if self.keys == self.atlas_keys && !self.atlas_data.is_empty() {
             return Ok(());
         }
         if self.entries.is_empty() {
@@ -554,7 +565,7 @@ impl PreparedScene {
             self.atlas_data.clear();
             self.atlas_data.resize(4, 0);
             self.placements.clear();
-            self.atlas_keys = keys;
+            std::mem::swap(&mut self.atlas_keys, &mut self.keys);
             self.atlas_generation = next_atlas_generation();
             return Ok(());
         }
@@ -627,7 +638,7 @@ impl PreparedScene {
         }
         self.atlas_w = width;
         self.atlas_h = height;
-        self.atlas_keys = keys;
+        std::mem::swap(&mut self.atlas_keys, &mut self.keys);
         self.atlas_generation = next_atlas_generation();
         Ok(())
     }

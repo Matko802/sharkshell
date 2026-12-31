@@ -91,7 +91,7 @@ fn sleep_until(deadline: Instant, stop: &AtomicBool) {
 
 pub fn run<F>(mode: RawMode, bars: usize, fps: u32, stop: &AtomicBool, mut emit: F)
 where
-    F: FnMut(Vec<f64>),
+    F: FnMut(&[f64]),
 {
     let bars = bars.max(1);
     let fps = fps.clamp(1, 240);
@@ -139,6 +139,11 @@ where
     let mut h1 = vec![0.0f64; bars];
     let mut last: Vec<f64> = Vec::new();
     let mut last_r: Vec<f64> = Vec::new();
+    let mut arr = Vec::with_capacity(if matches!(mode, RawMode::Oscilloscope) {
+        bars * 2
+    } else {
+        bars
+    });
 
     while !stop.load(Ordering::SeqCst) {
         let (n, sl, sr) = audio.consume();
@@ -160,11 +165,7 @@ where
             eprintln!("sharkshell: visualizer audio failed: {}", audio.error());
             break;
         }
-        let mut arr = Vec::with_capacity(if matches!(mode, RawMode::Oscilloscope) {
-            bars * 2
-        } else {
-            bars
-        });
+        arr.clear();
         match mode {
             RawMode::Bars => {
                 for i in 0..bars {
@@ -206,7 +207,7 @@ where
             }
         }
         if !arr.is_empty() {
-            emit(arr);
+            emit(&arr);
         }
         let now = Instant::now();
         if next.checked_duration_since(now).is_some() {

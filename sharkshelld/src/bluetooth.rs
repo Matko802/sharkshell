@@ -1,10 +1,11 @@
+use std::sync::mpsc;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 use zbus::proxy::{Builder, CacheProperties};
-use zbus::Connection;
 
 use crate::Ctx;
 
@@ -46,8 +47,8 @@ fn lock_state() -> MutexGuard<'static, BluetoothState> {
 }
 
 fn read_adapter() -> Option<BluetoothInfo> {
+    let connection = crate::bus::system()?;
     zbus::block_on(async {
-        let connection = Connection::system().await.ok()?;
         for index in 0..10 {
             let path = format!("/org/bluez/hci{index}");
             let Ok(proxy) = Builder::<zbus::Proxy>::new(&connection)
@@ -80,10 +81,10 @@ fn write_powered(adapter: &str, enabled: bool) -> bool {
     } else {
         adapter.to_string()
     };
+    let Some(connection) = crate::bus::system() else {
+        return false;
+    };
     zbus::block_on(async move {
-        let Ok(connection) = Connection::system().await else {
-            return false;
-        };
         let Ok(proxy) = Builder::<zbus::Proxy>::new(&connection)
             .destination(BLUEZ)
             .path(adapter)
@@ -180,10 +181,41 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
     true
 }
 
+fn spawn_watcher(wake: mpsc::Sender<()>) {
+    thread::spawn(move || loop {
+        if let Some(connection) = crate::bus::system() {
+            let result = zbus::block_on(async {
+                let rule = zbus::MatchRule::try_from(
+                    "type='signal',sender='org.bluez'",
+                )?;
+                let mut stream = zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
+                while stream.next().await.is_some() {
+                    if wake.send(()).is_err() {
+                        break;
+                    }
+                }
+                Ok::<(), zbus::Error>(())
+            });
+            if result.is_err() {
+                crate::bus::clear_system();
+            }
+        }
+        thread::sleep(Duration::from_secs(5));
+    });
+}
+
 pub fn run(ctx: Ctx) {
+    let (wake_tx, wake_rx) = mpsc::channel::<()>();
+    spawn_watcher(wake_tx);
     loop {
         refresh(&ctx);
-        thread::sleep(Duration::from_secs(1));
+        match wake_rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(()) => {
+                while wake_rx.try_recv().is_ok() {}
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
     }
 }
 

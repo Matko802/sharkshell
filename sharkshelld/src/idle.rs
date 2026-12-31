@@ -5,6 +5,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{wl_registry, wl_seat};
@@ -53,16 +54,34 @@ fn set_monitors(off: bool) {
     });
 }
 
-fn game_active() -> bool {
-    Command::new("gamemoded")
-        .arg("-s")
-        .output()
-        .map(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .to_lowercase()
-                .contains("is active")
-        })
+async fn game_active_conn(connection: &zbus::Connection) -> bool {
+    let Ok(proxy) = zbus::proxy::Builder::<zbus::Proxy>::new(connection)
+        .destination("com.feralinteractive.GameMode")
+        .path("/com/feralinteractive/GameMode")
+        .interface("com.feralinteractive.GameMode")
+        .build()
+        .await
+    else {
+        return false;
+    };
+    if let Ok(count) = proxy.get_property::<i32>("ClientCount").await {
+        return count > 0;
+    }
+    let Ok(reply) = proxy.call_method("QueryStatus", &()).await else {
+        return false;
+    };
+    reply
+        .body()
+        .deserialize::<i32>()
+        .map(|status| status > 0)
         .unwrap_or(false)
+}
+
+fn game_active() -> bool {
+    let Some(connection) = crate::bus::session() else {
+        return false;
+    };
+    zbus::block_on(game_active_conn(&connection))
 }
 
 fn audio_active() -> bool {
@@ -124,7 +143,6 @@ struct IdleState {
     last_session_inhibited: bool,
     last_task: bool,
     last_publish: String,
-    next_poll: Instant,
     next_tick: Instant,
 }
 
@@ -180,7 +198,6 @@ impl IdleState {
             last_session_inhibited: false,
             last_task: false,
             last_publish: String::new(),
-            next_poll: Instant::now(),
             next_tick: Instant::now() + Duration::from_secs(1),
         }
     }
@@ -360,12 +377,29 @@ impl IdleState {
         self.publish(ctx);
     }
 
-    fn poll(&mut self, ctx: &Ctx) {
-        self.game_mode = game_active();
-        self.audio_active = audio_active();
-        self.task_running = task_running();
-        self.check_inhibitors(ctx);
-        self.next_poll = Instant::now() + Duration::from_secs(if self.game_mode { 10 } else { 12 });
+    fn apply_probe(&mut self, ctx: &Ctx, message: &Value) {
+        let mut changed = false;
+        if let Some(value) = message.get("game_mode").and_then(Value::as_bool) {
+            if value != self.game_mode {
+                self.game_mode = value;
+                changed = true;
+            }
+        }
+        if let Some(value) = message.get("audio_active").and_then(Value::as_bool) {
+            if value != self.audio_active {
+                self.audio_active = value;
+                changed = true;
+            }
+        }
+        if let Some(value) = message.get("task_running").and_then(Value::as_bool) {
+            if value != self.task_running {
+                self.task_running = value;
+                changed = true;
+            }
+        }
+        if changed {
+            self.check_inhibitors(ctx);
+        }
     }
 
     fn check_inhibitors(&mut self, ctx: &Ctx) {
@@ -537,11 +571,84 @@ fn coalesce_key(message: &Value) -> Option<&'static str> {
     }
 }
 
+fn send_probe(tx: &mpsc::Sender<Value>, field: &str, value: bool) {
+    let mut message = serde_json::Map::new();
+    message.insert("op".to_string(), Value::String("idle.probe".to_string()));
+    message.insert(field.to_string(), Value::Bool(value));
+    let _ = tx.send(Value::Object(message));
+}
+
+fn spawn_game_watcher(tx: mpsc::Sender<Value>) {
+    thread::spawn(move || {
+        let mut last = game_active();
+        send_probe(&tx, "game_mode", last);
+        loop {
+            if let Some(connection) = crate::bus::session() {
+                let watcher_tx = tx.clone();
+                let result = zbus::block_on(async {
+                    let rule = zbus::MatchRule::try_from(
+                        "type='signal',sender='com.feralinteractive.GameMode'",
+                    )?;
+                    let mut stream =
+                        zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
+                    while stream.next().await.is_some() {
+                        let active = game_active_conn(&connection).await;
+                        last = active;
+                        send_probe(&watcher_tx, "game_mode", active);
+                    }
+                    Ok::<(), zbus::Error>(())
+                });
+                if result.is_err() {
+                    crate::bus::clear_session();
+                }
+                let refreshed = game_active();
+                if refreshed != last {
+                    last = refreshed;
+                    send_probe(&tx, "game_mode", last);
+                }
+            }
+            thread::sleep(Duration::from_secs(5));
+        }
+    });
+}
+
+fn spawn_audio_watcher(tx: mpsc::Sender<Value>) {
+    thread::spawn(move || {
+        let signal_rx = crate::audio_watch::spawn_volume_watch();
+        let mut last = audio_active();
+        send_probe(&tx, "audio_active", last);
+        while signal_rx.recv().is_ok() {
+            let active = audio_active();
+            if active != last {
+                last = active;
+                send_probe(&tx, "audio_active", active);
+            }
+        }
+    });
+}
+
+fn spawn_task_watcher(tx: mpsc::Sender<Value>) {
+    thread::spawn(move || {
+        let mut last = task_running();
+        send_probe(&tx, "task_running", last);
+        loop {
+            thread::sleep(Duration::from_secs(10));
+            let running = task_running();
+            if running != last {
+                last = running;
+                send_probe(&tx, "task_running", running);
+            }
+        }
+    });
+}
+
 pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>, tx: mpsc::Sender<Value>) {
-    spawn_idle_monitor(tx);
+    spawn_idle_monitor(tx.clone());
+    spawn_game_watcher(tx.clone());
+    spawn_audio_watcher(tx.clone());
+    spawn_task_watcher(tx);
     let mut state = IdleState::load();
     state.publish(&ctx);
-    state.poll(&ctx);
 
     loop {
         let now = Instant::now();
@@ -551,7 +658,6 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>, tx: mpsc::Sender<Value>) {
             .unwrap_or(Duration::from_secs(1));
         let timeout = next_wake
             .min(state.next_tick.saturating_duration_since(now))
-            .min(state.next_poll.saturating_duration_since(now))
             .min(Duration::from_secs(1))
             .max(Duration::from_millis(50));
         match rx.recv_timeout(timeout) {
@@ -758,6 +864,9 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>, tx: mpsc::Sender<Value>) {
                                 state.restart_timers();
                                 state.publish(&ctx);
                             }
+                            "idle.probe" => {
+                                state.apply_probe(&ctx, message);
+                            }
                             _ => {}
                         }
                     }
@@ -770,9 +879,6 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>, tx: mpsc::Sender<Value>) {
         let now = Instant::now();
         if state.expire_wake(now) {
             state.publish(&ctx);
-        }
-        if now >= state.next_poll {
-            state.poll(&ctx);
         }
         if now >= state.next_tick {
             state.next_tick = now + Duration::from_secs(1);

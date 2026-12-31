@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use serde_json::Value;
@@ -593,28 +594,38 @@ impl DaemonState {
     }
 
     pub fn language_label(&self) -> String {
-        let current = self
+        self.language_label_cow().into_owned()
+    }
+
+    pub fn language_label_cow(&self) -> Cow<'_, str> {
+        let raw = self
             .layout_names
             .get(self.layout_current)
-            .map(|s| s.to_lowercase())
-            .unwrap_or_default();
-        if current.starts_with("slovak") {
-            return "sk".to_string();
-        }
-        if current.starts_with("english") {
-            return "us".to_string();
-        }
-        if current.is_empty() {
-            return "?".to_string();
-        }
-        let token = current
+            .map(String::as_str)
+            .unwrap_or("");
+        let token = raw
             .split(|c: char| c.is_whitespace() || c == '(')
             .next()
             .unwrap_or("");
         if token.is_empty() {
-            "?".to_string()
+            return Cow::Borrowed("?");
+        }
+        if token
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("slovak"))
+        {
+            return Cow::Borrowed("sk");
+        }
+        if token
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("english"))
+        {
+            return Cow::Borrowed("us");
+        }
+        if token.chars().any(char::is_uppercase) {
+            Cow::Owned(token.to_lowercase())
         } else {
-            token.to_string()
+            Cow::Borrowed(token)
         }
     }
 
@@ -1672,7 +1683,7 @@ fn parse_coord(value: Option<&Value>, current: f64) -> f64 {
 }
 
 fn parse_workspaces(value: Option<&Value>) -> Vec<Workspace> {
-    value
+    let mut workspaces: Vec<Workspace> = value
         .and_then(Value::as_array)
         .map(|list| {
             list.iter()
@@ -1693,7 +1704,9 @@ fn parse_workspaces(value: Option<&Value>) -> Vec<Workspace> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    workspaces.sort_by_key(|ws| ws.idx);
+    workspaces
 }
 
 fn parse_windows(value: Option<&Value>) -> Vec<Window> {
@@ -1928,23 +1941,22 @@ impl VisSettings {
         }
     }
 
-    pub fn stabilize(&self, prev: &[f64], next: &[f64]) -> Vec<f64> {
+    pub fn stabilize_into(&self, prev: &[f64], next: &[f64], out: &mut Vec<f64>) {
+        out.clear();
         if next.is_empty() {
-            return next.to_vec();
+            return;
         }
         let s = self.wave_smoothing.clamp(0.0, 0.95);
         if s <= 0.0 {
-            return next.to_vec();
+            out.extend_from_slice(next);
+            return;
         }
         let k = s.powf(60.0 / self.render_fps() as f64);
         let same = prev.len() == next.len();
-        next.iter()
-            .enumerate()
-            .map(|(i, &target)| {
-                let base = if same { prev[i] } else { target };
-                base + (target - base) * (1.0 - k)
-            })
-            .collect()
+        out.extend(next.iter().enumerate().map(|(i, &target)| {
+            let base = if same { prev[i] } else { target };
+            base + (target - base) * (1.0 - k)
+        }));
     }
 
     pub fn cycle_mode(&mut self) {

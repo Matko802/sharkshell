@@ -897,7 +897,26 @@ impl App {
             (self.media.as_ref(), self.fade.as_ref())
         };
         let use_gpu = gpu::active() || liquid_frame.is_some();
-        let wrote = if small_overview && !use_gpu {
+        let scene = wallpaper_scene(
+            media,
+            fade,
+            liquid_frame.as_ref(),
+            self.bg,
+            self.settings.pos_x,
+            self.settings.pos_y,
+            px_w,
+            px_h,
+        );
+        let rendered_direct = scene.as_ref().map_or(false, |scene| {
+            if use_overview_buffers {
+                surface.overview_buffers.render_scene(index_buf, scene)
+            } else {
+                surface.buffers.render_scene(index_buf, scene)
+            }
+        });
+        let wrote = if rendered_direct {
+            true
+        } else if small_overview && !use_gpu {
             let bg = self.bg;
             let pos_x = self.settings.pos_x;
             let pos_y = self.settings.pos_y;
@@ -1388,48 +1407,60 @@ fn render_pixmap(
         Some(pixmap) if pixmap.width() == pw && pixmap.height() == ph => pixmap,
         _ => Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
     };
-    if let Some(frame) = liquid {
-        let scene = gpu::Scene {
-            commands: vec![liquid_command(frame)],
-        };
-        gpu::draw_scene(&scene, &mut pixmap);
-        return pixmap;
-    }
-    if let Some(mut scene) = gpu::new_scene() {
-        let tw = pw as f32;
-        let th = ph as f32;
-        scene.commands.push(GpuCommand::Rect {
-            x: 0.0,
-            y: 0.0,
-            w: tw,
-            h: th,
-            color: [bg.r, bg.g, bg.b, 255],
-        });
-        if let Some(fade) = fade {
-            push_media_scene(
-                &mut scene,
-                tw,
-                th,
-                &fade.outgoing,
-                fade.old_pos_x,
-                fade.old_pos_y,
-                1.0,
-            );
-            if let Some(alpha) = fade_alpha(fade) {
-                if let Some(media) = media {
-                    if current_source(media).is_some() {
-                        push_media_scene(&mut scene, tw, th, media, pos_x, pos_y, alpha);
-                    }
-                }
-            }
-        } else if let Some(media) = media {
-            push_media_scene(&mut scene, tw, th, media, pos_x, pos_y, 1.0);
-        }
+    if let Some(scene) = wallpaper_scene(media, fade, liquid, bg, pos_x, pos_y, pw, ph) {
         gpu::draw_scene(&scene, &mut pixmap);
         return pixmap;
     }
     render_into(&mut pixmap.as_mut(), media, fade, bg, pos_x, pos_y);
     pixmap
+}
+
+fn wallpaper_scene(
+    media: Option<&Media>,
+    fade: Option<&Fade>,
+    liquid: Option<&LiquidFrame>,
+    bg: BgColor,
+    pos_x: f32,
+    pos_y: f32,
+    target_w: u32,
+    target_h: u32,
+) -> Option<gpu::Scene> {
+    if let Some(frame) = liquid {
+        return Some(gpu::Scene {
+            commands: vec![liquid_command(frame)],
+        });
+    }
+    let mut scene = gpu::new_scene()?;
+    let tw = target_w.max(1) as f32;
+    let th = target_h.max(1) as f32;
+    scene.commands.push(GpuCommand::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: tw,
+        h: th,
+        color: [bg.r, bg.g, bg.b, 255],
+    });
+    if let Some(fade) = fade {
+        push_media_scene(
+            &mut scene,
+            tw,
+            th,
+            &fade.outgoing,
+            fade.old_pos_x,
+            fade.old_pos_y,
+            1.0,
+        );
+        if let Some(alpha) = fade_alpha(fade) {
+            if let Some(media) = media {
+                if current_source(media).is_some() {
+                    push_media_scene(&mut scene, tw, th, media, pos_x, pos_y, alpha);
+                }
+            }
+        }
+    } else if let Some(media) = media {
+        push_media_scene(&mut scene, tw, th, media, pos_x, pos_y, 1.0);
+    }
+    Some(scene)
 }
 
 fn daemon_thread(tx: channel::Sender<AppEvent>) {
@@ -1654,7 +1685,7 @@ pub fn run() {
             return;
         }
     };
-    let (globals, event_queue) = match registry_queue_init::<App>(&conn) {
+    let (globals, mut event_queue) = match registry_queue_init::<App>(&conn) {
         Ok(parts) => parts,
         Err(err) => {
             eprintln!("sharkshelld: wallpaper registry init failed: {}", err);
@@ -1688,6 +1719,7 @@ pub fn run() {
         globals.bind(&qh, 1..=1, ()).ok();
     let registry_state = RegistryState::new(&globals);
     let output_state = OutputState::new(&globals, &qh);
+    crate::dmabuf::install(&globals, &qh);
 
     let mut event_loop: EventLoop<App> = match EventLoop::try_new() {
         Ok(event_loop) => event_loop,
@@ -1732,6 +1764,7 @@ pub fn run() {
         })
         .expect("wallpaper timer source");
 
+    let _ = event_queue.roundtrip(&mut app);
     app.sync_outputs(&qh);
     WaylandSource::new(conn, event_queue)
         .insert(handle)

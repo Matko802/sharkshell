@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 const ROOT: &str = "/sys/class/leds";
 const RESTORE_RETRY: Duration = Duration::from_secs(5);
-const MONITOR_INTERVAL: Duration = Duration::from_millis(500);
 
 static SENDER: OnceLock<Mutex<Sender<f64>>> = OnceLock::new();
 static STATE: Mutex<()> = Mutex::new(());
@@ -183,6 +182,20 @@ pub fn status() -> (bool, f64) {
 }
 
 pub fn monitor() {
+    let (tx, rx) = mpsc::channel::<()>();
+    let led_events = crate::file_watch::watch_dir(Path::new(ROOT));
+    let settings_events = crate::file_watch::watch_file(&crate::settings::settings_path());
+    for source in [led_events, settings_events] {
+        let tx = tx.clone();
+        thread::spawn(move || {
+            while source.recv().is_ok() {
+                if tx.send(()).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    drop(tx);
     let mut last_retry: Option<Instant> = None;
     loop {
         let now = Instant::now();
@@ -211,7 +224,18 @@ pub fn monitor() {
                 last_retry = None;
             }
         }
-        thread::sleep(MONITOR_INTERVAL);
+        let timeout = if last_retry.is_some() {
+            RESTORE_RETRY
+        } else {
+            Duration::from_secs(30)
+        };
+        match rx.recv_timeout(timeout) {
+            Ok(()) => {
+                while rx.try_recv().is_ok() {}
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
     }
 }
 

@@ -1,11 +1,14 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::mpsc;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use serde_json::{json, Value};
+
 
 use crate::{settings, Ctx};
 
@@ -46,8 +49,10 @@ pub(crate) fn collect_profile() -> (String, bool, bool) {
             .unwrap_or("balanced")
             .to_string()
     };
+    let Some(connection) = crate::bus::system() else {
+        return (fallback_mode(), false, false);
+    };
     let result = zbus::block_on(async {
-        let connection = zbus::Connection::system().await.ok()?;
         let proxy = zbus::proxy::Builder::<zbus::Proxy>::new(&connection)
             .destination("org.freedesktop.UPower.PowerProfiles")
             .path("/org/freedesktop/UPower/PowerProfiles")
@@ -60,7 +65,7 @@ pub(crate) fn collect_profile() -> (String, bool, bool) {
             .get_property("PerformanceDegraded")
             .await
             .unwrap_or_default();
-        let profiles: zbus::zvariant::OwnedVariant =
+        let profiles: zbus::OwnedVariant =
             proxy.get_property("Profiles").await.ok()?;
         let profiles: Vec<HashMap<String, String>> = profiles.try_into().ok()?;
         let has_performance = profiles.iter().any(|profile| {
@@ -86,17 +91,18 @@ pub(crate) fn apply_mode(mode: &str, has_performance: bool) -> String {
         next = "balanced".to_string();
     }
     let target = next.clone();
-    let _ = zbus::block_on(async move {
-        let connection = zbus::Connection::system().await.ok()?;
-        let proxy = zbus::proxy::Builder::<zbus::Proxy>::new(&connection)
-            .destination("org.freedesktop.UPower.PowerProfiles")
-            .path("/org/freedesktop/UPower/PowerProfiles")
-            .interface("org.freedesktop.UPower.PowerProfiles")
-            .build()
-            .await
-            .ok()?;
-        proxy.set_property("ActiveProfile", target).await.ok()
-    });
+    if let Some(connection) = crate::bus::system() {
+        let _ = zbus::block_on(async move {
+            let proxy = zbus::proxy::Builder::<zbus::Proxy>::new(&connection)
+                .destination("org.freedesktop.UPower.PowerProfiles")
+                .path("/org/freedesktop/UPower/PowerProfiles")
+                .interface("org.freedesktop.UPower.PowerProfiles")
+                .build()
+                .await
+                .ok()?;
+            proxy.set_property("ActiveProfile", target).await.ok()
+        });
+    }
     settings::set_str("power", "profile", &next);
     next
 }
@@ -182,7 +188,60 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
     true
 }
 
+fn spawn_watchers(wake: mpsc::Sender<()>) {
+    let mut dirs = vec![Path::new(POWER_SUPPLY_ROOT).to_path_buf()];
+    if let Ok(entries) = fs::read_dir(POWER_SUPPLY_ROOT) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            }
+        }
+    }
+    for dir in dirs {
+        let events = crate::file_watch::watch_dir(&dir);
+        let tx = wake.clone();
+        thread::spawn(move || {
+            while events.recv().is_ok() {
+                if tx.send(()).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    thread::spawn(move || loop {
+        if let Some(connection) = crate::bus::system() {
+            let result = zbus::block_on(async {
+                let mut streams = Vec::new();
+                for rule in [
+                    "type='signal',sender='org.freedesktop.UPower',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/freedesktop/UPower/PowerProfiles'",
+                    "type='signal',sender='org.freedesktop.UPower',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/freedesktop/UPower/devices/DisplayDevice'",
+                ] {
+                    let rule = zbus::MatchRule::try_from(rule)?;
+                    streams.push(
+                        zbus::MessageStream::for_match_rule(rule, &connection, None)
+                            .await?,
+                    );
+                }
+                let mut combined = futures_util::stream::select_all(streams);
+                while combined.next().await.is_some() {
+                    if wake.send(()).is_err() {
+                        break;
+                    }
+                }
+                Ok::<(), zbus::Error>(())
+            });
+            if result.is_err() {
+                crate::bus::clear_system();
+            }
+        }
+        thread::sleep(Duration::from_secs(5));
+    });
+}
+
 pub fn run(ctx: Ctx) {
+    let (wake_tx, wake_rx) = mpsc::channel::<()>();
+    spawn_watchers(wake_tx);
     let mut last_ac: Option<bool> = None;
     loop {
         let ac = ac_online_in(Path::new(POWER_SUPPLY_ROOT));
@@ -205,7 +264,13 @@ pub fn run(ctx: Ctx) {
             state.mode = mode;
             publish(&ctx, &mut state);
         }
-        thread::sleep(Duration::from_millis(1000));
+        match wake_rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(()) => {
+                while wake_rx.try_recv().is_ok() {}
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
     }
 }
 

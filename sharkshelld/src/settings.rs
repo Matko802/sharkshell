@@ -1,7 +1,8 @@
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::SystemTime;
 
 use serde_json::{json, Map, Value};
@@ -10,6 +11,15 @@ use crate::{cache_dir, home};
 
 static SETTINGS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static LOAD_CACHE: OnceLock<Mutex<Option<CachedLoad>>> = OnceLock::new();
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Acquire)
+}
+
+fn bump_generation() {
+    GENERATION.fetch_add(1, Ordering::Release);
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct FileStamp {
@@ -23,7 +33,7 @@ pub struct FileStamp {
 struct CachedLoad {
     path: PathBuf,
     stamp: Option<FileStamp>,
-    value: Option<Value>,
+    value: Option<Arc<Value>>,
 }
 
 fn stamp_from_metadata(meta: &fs::Metadata) -> FileStamp {
@@ -258,7 +268,7 @@ pub fn with_defaults(raw: Value) -> Value {
     }
 }
 
-pub fn try_load() -> Option<Value> {
+pub fn try_load() -> Option<Arc<Value>> {
     let path = settings_path();
     let stamp = fs::metadata(&path).ok().map(|meta| stamp_from_metadata(&meta));
     if let Some(cached) = load_cache().as_ref() {
@@ -272,18 +282,19 @@ pub fn try_load() -> Option<Value> {
         if !raw.is_object() {
             return None;
         }
-        Some(with_defaults(raw))
+        Some(Arc::new(with_defaults(raw)))
     })();
     *load_cache() = Some(CachedLoad {
         path,
         stamp,
         value: value.clone(),
     });
+    bump_generation();
     value
 }
 
-pub fn load() -> Value {
-    try_load().unwrap_or_else(defaults)
+pub fn load() -> Arc<Value> {
+    try_load().unwrap_or_else(|| Arc::new(defaults()))
 }
 
 fn load_for_write() -> Option<Value> {
@@ -428,6 +439,7 @@ fn write_document(doc: &Value) -> bool {
         return false;
     }
     invalidate_cache();
+    bump_generation();
     true
 }
 

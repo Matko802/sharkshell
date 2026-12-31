@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 mod apps;
@@ -25,9 +26,12 @@ mod avatar;
 mod brightness;
 mod bluetooth;
 mod bar;
+mod bus;
 mod charge;
 mod colors;
 mod cover;
+mod dmabuf;
+mod file_watch;
 mod focus;
 #[allow(dead_code)]
 mod gamescope_clipboard;
@@ -2156,6 +2160,64 @@ fn net_scan(st: &mut NetState) {
     st.scanning = false;
 }
 
+enum NetWake {
+    Command(Value),
+    Event,
+}
+
+fn spawn_net_events(tx: mpsc::Sender<NetWake>) {
+    let mut dirs = vec![
+        Path::new("/sys/class/net").to_path_buf(),
+        Path::new("/sys/class/rfkill").to_path_buf(),
+    ];
+    for root in ["/sys/class/net", "/sys/class/rfkill"] {
+        if let Ok(entries) = fs::read_dir(root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                }
+            }
+        }
+    }
+    for dir in dirs {
+        let events = file_watch::watch_dir(&dir);
+        let tx = tx.clone();
+        thread::spawn(move || {
+            while events.recv().is_ok() {
+                if tx.send(NetWake::Event).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    thread::spawn(move || loop {
+        let result = zbus::block_on(async {
+            let connection = zbus::Connection::system().await?;
+            let mut streams = Vec::new();
+            for rule in [
+                "type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.NetworkManager'",
+                "type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.NetworkManager.Device'",
+                "type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.NetworkManager.Connection.Active'",
+            ] {
+                let rule = zbus::MatchRule::try_from(rule)?;
+                streams.push(
+                    zbus::MessageStream::for_match_rule(rule, &connection, None).await?,
+                );
+            }
+            let mut combined = futures_util::stream::select_all(streams);
+            while combined.next().await.is_some() {
+                if tx.send(NetWake::Event).is_err() {
+                    break;
+                }
+            }
+            Ok::<(), zbus::Error>(())
+        });
+        let _ = result;
+        thread::sleep(Duration::from_secs(5));
+    });
+}
+
 fn net_loop(ctx: Ctx, rx: mpsc::Receiver<Value>) {
     let mut st = NetState {
         previous: None,
@@ -2178,9 +2240,20 @@ fn net_loop(ctx: Ctx, rx: mpsc::Receiver<Value>) {
     net_refresh(&mut st);
     net_publish(&ctx, &mut st);
 
+    let (wake_tx, wake_rx) = mpsc::channel::<NetWake>();
+    let command_tx = wake_tx.clone();
+    thread::spawn(move || {
+        while let Ok(message) = rx.recv() {
+            if command_tx.send(NetWake::Command(message)).is_err() {
+                break;
+            }
+        }
+    });
+    spawn_net_events(wake_tx);
+    let mut last_refresh = Instant::now();
     loop {
-        match rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(message) => {
+        match wake_rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(NetWake::Command(message)) => {
                 let op = message.get("op").and_then(Value::as_str).unwrap_or("");
                 match op {
                     "net.toggleWifi" => {
@@ -2347,9 +2420,18 @@ fn net_loop(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                     }
                 }
                 net_publish(&ctx, &mut st);
+                last_refresh = Instant::now();
+            }
+            Ok(NetWake::Event) => {
+                net_refresh(&mut st);
+                net_publish(&ctx, &mut st);
+                last_refresh = Instant::now();
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                net_refresh(&mut st);
+                if last_refresh.elapsed() >= Duration::from_secs(30) {
+                    net_refresh(&mut st);
+                    last_refresh = Instant::now();
+                }
                 net_publish(&ctx, &mut st);
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,

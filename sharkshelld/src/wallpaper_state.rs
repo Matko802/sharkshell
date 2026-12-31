@@ -1,4 +1,3 @@
-use std::thread;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -99,21 +98,31 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
     true
 }
 
+fn publish_current(ctx: &Ctx) {
+    let state = current_state();
+    let unchanged = ctx
+        .state
+        .lock()
+        .unwrap()
+        .snapshots
+        .get("wallpaper_state")
+        == Some(&state);
+    if !unchanged {
+        ctx.publish(state);
+    }
+}
+
 pub fn run(ctx: Ctx) {
-    let mut last: Option<Value> = None;
-    let mut stamp = settings::file_stamp();
-    let mut initialized = false;
+    let events = crate::file_watch::watch_file(&settings::settings_path());
+    publish_current(&ctx);
     loop {
-        let current = settings::file_stamp();
-        if !initialized || current != stamp {
-            initialized = true;
-            stamp = current;
-            let state = current_state();
-            if last.as_ref() != Some(&state) {
-                last = Some(state.clone());
-                ctx.publish(state);
+        match events.recv_timeout(Duration::from_secs(30)) {
+            Ok(()) => {
+                while events.try_recv().is_ok() {}
+                publish_current(&ctx);
             }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => publish_current(&ctx),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        thread::sleep(Duration::from_millis(1000));
     }
 }
