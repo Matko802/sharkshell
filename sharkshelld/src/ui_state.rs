@@ -184,10 +184,23 @@ pub fn set_overview(ctx: &Ctx, open: bool) {
     }
 }
 
-fn close_launcher(state: &mut UiState) {
+fn close_launcher(state: &mut UiState, timer: &mut Option<u64>) {
+    if !state.launcher_open {
+        return;
+    }
     state.launcher_seq = state.launcher_seq.wrapping_add(1);
     state.launcher_open = false;
-    state.launcher_close_pending = false;
+    state.launcher_close_pending = true;
+    *timer = Some(state.launcher_seq);
+}
+
+fn close_power(state: &mut UiState) {
+    if !state.power_open && !state.power_close_pending {
+        return;
+    }
+    state.power_seq = state.power_seq.wrapping_add(1);
+    state.power_open = false;
+    state.power_close_pending = false;
 }
 
 pub fn handle(ctx: &Ctx, message: &Value) -> bool {
@@ -249,12 +262,14 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
                 state.clock_open = true;
                 state.control_open = false;
                 state.settings_open = false;
-                close_launcher(&mut state);
+                close_launcher(&mut state, &mut launcher_close_timer);
+                close_power(&mut state);
             }
         }
         "ui.clock.open" => {
             state.clock_open = true;
-            close_launcher(&mut state);
+            close_launcher(&mut state, &mut launcher_close_timer);
+            close_power(&mut state);
         }
         "ui.clock.close" => {
             state.clock_open = false;
@@ -271,7 +286,8 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
                 state.control_open = true;
                 state.clock_open = false;
                 state.settings_open = false;
-                close_launcher(&mut state);
+                close_launcher(&mut state, &mut launcher_close_timer);
+                close_power(&mut state);
             }
         }
         "ui.control.close" => {
@@ -292,7 +308,8 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
                 state.settings_open = true;
                 state.control_open = false;
                 state.clock_open = false;
-                close_launcher(&mut state);
+                close_launcher(&mut state, &mut launcher_close_timer);
+                close_power(&mut state);
             }
         }
         "ui.settings.openTab" => {
@@ -302,7 +319,8 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
             state.settings_open = true;
             state.control_open = false;
             state.clock_open = false;
-            close_launcher(&mut state);
+            close_launcher(&mut state, &mut launcher_close_timer);
+            close_power(&mut state);
         }
         "ui.settings.openFromClock" => {
             state.settings_screen = screen_key(message);
@@ -311,7 +329,8 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
             state.settings_open = true;
             state.control_open = false;
             state.clock_open = false;
-            close_launcher(&mut state);
+            close_launcher(&mut state, &mut launcher_close_timer);
+            close_power(&mut state);
         }
         "ui.settings.close" => {
             state.settings_open = false;
@@ -329,7 +348,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
                 state.clock_open = false;
                 state.control_open = false;
                 state.settings_open = false;
-                close_launcher(&mut state);
+                close_launcher(&mut state, &mut launcher_close_timer);
             }
         }
         "ui.power.requestClose" => {
@@ -349,6 +368,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
             state.launcher_seq = state.launcher_seq.wrapping_add(1);
             state.launcher_open = true;
             state.launcher_close_pending = false;
+            close_power(&mut state);
         }
         "ui.launcher.toggle" => {
             if state.launcher_open {
@@ -360,6 +380,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
                 state.launcher_seq = state.launcher_seq.wrapping_add(1);
                 state.launcher_open = true;
                 state.launcher_close_pending = false;
+                close_power(&mut state);
             }
         }
         "ui.launcher.close" => {
@@ -386,7 +407,8 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
             };
             state.settings_open = open;
             if open {
-                close_launcher(&mut state);
+                close_launcher(&mut state, &mut launcher_close_timer);
+                close_power(&mut state);
             }
             if let Some(tab) = message.get("tab").and_then(Value::as_i64) {
                 state.settings_start_tab = tab;
@@ -507,13 +529,14 @@ mod tests {
         let state = ctx.ui.lock().unwrap();
         assert!(state.clock_open);
         assert!(!state.launcher_open);
-        assert!(!state.launcher_close_pending);
+        assert!(state.launcher_close_pending);
         drop(state);
         handle(&ctx, &json!({"op": "ui.launcher.open"}));
         handle(&ctx, &json!({"op": "ui.settings.openTab", "tab": 2, "screen": ""}));
         let state = ctx.ui.lock().unwrap();
         assert!(state.settings_open);
         assert!(!state.launcher_open);
+        assert!(state.launcher_close_pending);
         drop(state);
         handle(&ctx, &json!({"op": "ui.launcher.open"}));
         handle(&ctx, &json!({"op": "ui.power.toggle"}));
@@ -523,7 +546,26 @@ mod tests {
         assert!(!state.control_open);
         assert!(!state.settings_open);
         assert!(!state.launcher_open);
-        assert!(!state.launcher_close_pending);
+        assert!(state.launcher_close_pending);
+    }
+
+    #[test]
+    fn opening_other_menus_closes_power() {
+        for message in [
+            json!({"op": "ui.clock.toggle", "screen": ""}),
+            json!({"op": "ui.control.toggle", "screen": ""}),
+            json!({"op": "ui.settings.toggle", "screen": ""}),
+            json!({"op": "ui.launcher.open"}),
+        ] {
+            let ctx = test_ctx();
+            publish_initial(&ctx);
+            handle(&ctx, &json!({"op": "ui.power.toggle"}));
+            assert!(ctx.ui.lock().unwrap().power_open);
+            handle(&ctx, &message);
+            let state = ctx.ui.lock().unwrap();
+            assert!(!state.power_open);
+            assert!(!state.power_close_pending);
+        }
     }
 
     #[test]

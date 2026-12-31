@@ -1541,7 +1541,6 @@ impl App {
         let Some(output) = self.pick_settings_output(screen) else {
             return;
         };
-        self.force_close_launcher_for_panel();
         if !self.toasts.cards().is_empty()
             || !self.toast_surfaces.is_empty()
             || !self.state.notif_popups.is_empty()
@@ -2432,7 +2431,6 @@ impl App {
         let Some(output) = self.pick_settings_output(screen) else {
             return;
         };
-        self.force_close_launcher_for_panel();
         let tab = tab.min(2);
         let now = Instant::now();
         if let Some(surface) = self.clock_surface.as_ref() {
@@ -3168,7 +3166,6 @@ impl App {
         let Some(output) = self.pick_settings_output(screen) else {
             return;
         };
-        self.force_close_launcher_for_panel();
         if self.control_surface.is_some() || self.control_backdrop.is_some() {
             self.finish_close_control_center();
         }
@@ -3439,7 +3436,6 @@ impl App {
         let Some(output) = self.pick_settings_output(None) else {
             return;
         };
-        self.force_close_launcher_for_panel();
         if self.control_surface.is_some() || self.control_backdrop.is_some() {
             self.finish_close_control_center();
         }
