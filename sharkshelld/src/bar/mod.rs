@@ -4747,7 +4747,6 @@ impl App {
         let wanted = self.vis.visualizer_available
             && self.audio.has_streams
             && !self.state.locked
-            && !self.state.ui.overview
             && (topbar_wanted || media_menu_open);
         if wanted != self.vis.wanted {
             self.vis.wanted = wanted;
@@ -5751,9 +5750,6 @@ impl App {
     }
 
     fn redraw_vis_surfaces(&mut self) {
-        if self.state.ui.overview {
-            return;
-        }
         let media_menu_open = self.state.ui.clock_open && self.state.ui.clock_tab == 2;
         let vis_visible = self.vis.topbar_visible(self.state.locked, media_menu_open);
         if !self.state.ui.bar_shown || !vis_visible {
@@ -5947,10 +5943,9 @@ impl App {
             return;
         }
         let media_menu_open = self.state.ui.clock_open && self.state.ui.clock_tab == 2;
-        let vis_visible = !self.state.ui.overview
-            && self
-                .vis
-                .topbar_visible(self.state.locked, media_menu_open);
+        let vis_visible = self
+            .vis
+            .topbar_visible(self.state.locked, media_menu_open);
         let visible = self.state.ui.bar_shown;
         self.update_surface_blur(index, visible);
         let (width, height, scale, px_w, px_h) = {

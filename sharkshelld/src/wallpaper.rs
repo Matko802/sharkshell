@@ -329,7 +329,7 @@ impl App {
     }
 
     fn paused(&self) -> bool {
-        if self.ui.gaming || self.ui.locked || self.ui.overview {
+        if self.ui.gaming || self.ui.locked {
             return true;
         }
         match self.settings.pause_mode.as_str() {
@@ -834,7 +834,12 @@ impl App {
         } else {
             None
         };
-        let overview_media = if overview && liquid_frame.is_none() {
+        let live_media = matches!(
+            self.media.as_ref().map(|media| &media.kind),
+            Some(MediaKind::Animated { .. } | MediaKind::Video { .. })
+        );
+        let live_overview = overview && (liquid_frame.is_some() || live_media);
+        let overview_media = if overview && !live_overview {
             self.overview_media()
         } else {
             None
@@ -851,7 +856,7 @@ impl App {
         let scale = surface.render_scale();
         let full_w = ((surface.width.max(1) as f32) * scale).round().max(1.0) as u32;
         let full_h = ((surface.height.max(1) as f32) * scale).round().max(1.0) as u32;
-        let small_overview = overview && surface.viewport.is_some() && liquid_frame.is_none();
+        let small_overview = overview && surface.viewport.is_some();
         let (px_w, px_h, use_overview_buffers) = if small_overview {
             let (overview_w, overview_h) = overview_buffer_size(full_w, full_h);
             (overview_w, overview_h, true)
@@ -883,11 +888,16 @@ impl App {
             index_buf
         };
         let (media, fade) = if overview {
-            (overview_media.as_ref(), None)
+            if live_overview {
+                (self.media.as_ref(), None)
+            } else {
+                (overview_media.as_ref(), None)
+            }
         } else {
             (self.media.as_ref(), self.fade.as_ref())
         };
-        let wrote = if small_overview {
+        let use_gpu = gpu::active() || liquid_frame.is_some();
+        let wrote = if small_overview && !use_gpu {
             let bg = self.bg;
             let pos_x = self.settings.pos_x;
             let pos_y = self.settings.pos_y;
@@ -912,7 +922,7 @@ impl App {
                 }
                 None => false,
             }
-        } else if gpu::active() || liquid_frame.is_some() {
+        } else if use_gpu {
             let scratch = surface.scratch.take();
             let pixmap = render_pixmap(
                 media,

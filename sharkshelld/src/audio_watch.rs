@@ -1058,7 +1058,7 @@ fn volume_and_mute(watcher: &Watcher, id: Option<u32>) -> (i32, bool) {
     let volume = match level {
         Some(level) if level.is_finite() => {
             if level > 0.0 {
-                (level.cbrt() * 100.0).round() as i32
+                (level.cbrt() * 100.0).round().clamp(0.0, 100.0) as i32
             } else {
                 0
             }
@@ -1106,7 +1106,7 @@ fn build_snapshot(watcher: &Watcher) -> AudioSnapshot {
         if (node.state == 2 || node.state == 3) && !node.corked && node.id != 0 {
             let level = match props.level() {
                 Some(level) if level.is_finite() && level > 0.0 => {
-                    level.cbrt().min(1.0)
+                    level.cbrt().clamp(0.0, 1.0)
                 }
                 _ => 0.0,
             };

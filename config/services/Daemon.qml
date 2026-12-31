@@ -967,7 +967,8 @@ Singleton {
   }
 
   function applyAudioVol(value, seq) {
-    const n = Number(value)
+    const raw = Number(value)
+    const n = raw < 0 ? -1 : Math.max(0, Math.min(100, Math.round(raw)))
     if (root.audioVolTarget >= 0) {
       if (typeof seq === "number") {
         if (seq >= root.audioVolSeq) {
@@ -1025,7 +1026,8 @@ Singleton {
   }
 
   function applyAudioMicVol(value, seq) {
-    const n = Number(value)
+    const raw = Number(value)
+    const n = raw < 0 ? -1 : Math.max(0, Math.min(100, Math.round(raw)))
     if (root.audioMicVolTarget >= 0) {
       if (typeof seq === "number") {
         if (seq >= root.audioMicVolSeq) {

@@ -26,8 +26,6 @@ pub struct Dsp {
     sens_step: u32,
     any_signal: bool,
 
-    raw_peak: f64,
-
     input_buffer: Vec<f64>,
     lower_cut_off: Vec<usize>,
     upper_cut_off: Vec<usize>,
@@ -49,20 +47,6 @@ pub struct Dsp {
 impl Dsp {
     pub fn render_frame_size(&self) -> usize {
         self.input_buffer_size
-    }
-
-    pub fn raw_peak(&self) -> f64 {
-        self.raw_peak
-    }
-
-    pub fn flush(&mut self) {
-        self.input_buffer.fill(0.0);
-        self.cava_mem.fill(0.0);
-        self.cava_peak.fill(0.0);
-        self.cava_fall.fill(0.0);
-        self.prev_cava_out.fill(0.0);
-        self.raw_peak = 0.0;
-        self.any_signal = false;
     }
 
     fn pick_fft_size(rate: u32) -> usize {
@@ -208,7 +192,6 @@ impl Dsp {
             fft_interval: std::time::Duration::from_nanos(FFT_INTERVAL_NS),
             sens_step: 0,
             any_signal: false,
-            raw_peak: 0.0,
             input_buffer: vec![0.0; input_buffer_size],
             lower_cut_off: lower,
             upper_cut_off: upper,
@@ -273,14 +256,6 @@ impl Dsp {
             temp *= self.eq[n];
             cava_out[n] = temp;
         }
-
-        let mut peak = 0.0;
-        for n in 0..self.number_of_bars {
-            if cava_out[n] > peak {
-                peak = cava_out[n];
-            }
-        }
-        self.raw_peak = peak;
 
         if self.autosens {
             for n in 0..self.number_of_bars {

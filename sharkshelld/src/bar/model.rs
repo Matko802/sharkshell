@@ -1094,13 +1094,17 @@ impl DaemonState {
             }
             "audio" => {
                 if let Some(vol) = msg.get("vol").and_then(Value::as_i64) {
-                    self.audio.vol = vol as i32;
+                    self.audio.vol = if vol < 0 { -1 } else { vol.clamp(0, 100) as i32 };
                 }
                 if let Some(muted) = msg.get("muted").and_then(Value::as_bool) {
                     self.audio.muted = muted;
                 }
                 if let Some(mic_vol) = msg.get("mic_vol").and_then(Value::as_i64) {
-                    self.audio.mic_vol = mic_vol as i32;
+                    self.audio.mic_vol = if mic_vol < 0 {
+                        -1
+                    } else {
+                        mic_vol.clamp(0, 100) as i32
+                    };
                 }
                 if let Some(mic_muted) = msg.get("mic_muted").and_then(Value::as_bool) {
                     self.audio.mic_muted = mic_muted;
@@ -1117,7 +1121,11 @@ impl DaemonState {
                                     .and_then(Value::as_str)
                                     .unwrap_or("")
                                     .to_string(),
-                                level: item.get("level").and_then(Value::as_f64).unwrap_or(0.0),
+                                level: item
+                                    .get("level")
+                                    .and_then(Value::as_f64)
+                                    .unwrap_or(0.0)
+                                    .clamp(0.0, 1.0),
                                 muted: item
                                     .get("muted")
                                     .and_then(Value::as_bool)
@@ -1950,6 +1958,30 @@ mod tests {
             "control_slider_drags": 0
         })));
         assert_eq!(state.control_slider_drags, 0);
+    }
+
+    #[test]
+    fn audio_snapshot_clamps_volume_to_100() {
+        let mut state = DaemonState::default();
+        assert!(state.apply_message(&json!({
+            "type": "audio",
+            "vol": 120,
+            "mic_vol": 150,
+            "streams": [
+                {"id": 3, "name": "Firefox", "level": 1.7, "muted": false}
+            ]
+        })));
+        assert_eq!(state.audio.vol, 100);
+        assert_eq!(state.audio.mic_vol, 100);
+        assert_eq!(state.audio.streams[0].level, 1.0);
+
+        assert!(state.apply_message(&json!({
+            "type": "audio",
+            "vol": -1,
+            "mic_vol": -1
+        })));
+        assert_eq!(state.audio.vol, -1);
+        assert_eq!(state.audio.mic_vol, -1);
     }
 
     #[test]
