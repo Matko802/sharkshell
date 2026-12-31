@@ -60,10 +60,6 @@ impl TextEditor {
         self.text.get(start..end)
     }
 
-    pub fn has_selection(&self) -> bool {
-        self.selection().is_some()
-    }
-
     pub fn set_cursor(&mut self, index: usize, extend_selection: bool) {
         let index = self.clamp_boundary(index);
         if extend_selection {
@@ -381,10 +377,6 @@ impl LauncherState {
         }
     }
 
-    pub fn list_viewport_height(&self, now: Instant) -> f32 {
-        self.current_list_height(now)
-    }
-
     pub fn current_list_height(&self, now: Instant) -> f32 {
         self.list_height_anim
             .map(|anim| anim.value(now).max(0.0))
@@ -513,6 +505,7 @@ impl LauncherState {
         self.follow_selection();
     }
 
+    #[cfg(test)]
     pub fn set_query(&mut self, query: impl Into<String>, now: Instant) {
         let query = query.into();
         if self.editor.text == query {
@@ -703,22 +696,6 @@ impl LauncherState {
         changed
     }
 
-    pub fn hover_row_at(&self, y_in_viewport: f32) -> Option<usize> {
-        if self.results.is_empty() || y_in_viewport < 0.0 {
-            return None;
-        }
-        let viewport = self.target_list_height();
-        if y_in_viewport >= viewport {
-            return None;
-        }
-        let index = ((self.scroll + y_in_viewport) / ROW_HEIGHT).floor() as usize;
-        if index < self.results.len() {
-            Some(index)
-        } else {
-            None
-        }
-    }
-
     pub fn entry_id(result: &LauncherResult) -> &str {
         if !result.id.is_empty() {
             &result.id
@@ -734,12 +711,14 @@ impl LauncherState {
         !id.is_empty() && self.pinned_ids.iter().any(|pinned| pinned == id)
     }
 
+    #[cfg(test)]
     pub fn result_pinned(&self, index: usize) -> bool {
         self.results
             .get(index)
             .is_some_and(|result| self.is_pinned(result))
     }
 
+    #[cfg(test)]
     pub fn toggle_pin_target(&self, index: usize) -> Option<String> {
         let id = Self::entry_id(self.results.get(index)?);
         if id.is_empty() {
@@ -872,14 +851,6 @@ impl LauncherState {
         }
     }
 
-    pub fn launch_action(&self, index: usize) -> Option<LauncherAction> {
-        let result = self.results.get(index)?;
-        Some(LauncherAction::Launch {
-            index,
-            id: Self::entry_id(result).to_string(),
-        })
-    }
-
     pub fn hold_progress(&self, now: Instant) -> f32 {
         self.hold
             .as_ref()
@@ -901,6 +872,7 @@ impl LauncherState {
         self.hold.as_ref().and_then(|hold| hold.index)
     }
 
+    #[cfg(test)]
     pub fn hold_fired(&self) -> bool {
         self.hold.as_ref().is_some_and(|hold| hold.fired)
     }
@@ -977,6 +949,7 @@ impl LauncherState {
             || self.highlight_anim.is_some_and(|anim| anim.active(now))
     }
 
+    #[cfg(test)]
     pub fn cleanup_animations(&mut self, now: Instant) {
         if self.list_height_anim.is_some_and(|anim| !anim.active(now)) {
             self.list_height = self

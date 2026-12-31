@@ -372,6 +372,7 @@ impl LauncherRuntime {
             .unwrap_or(true)
     }
 
+    #[cfg(test)]
     pub fn animating(&self, now: Instant) -> bool {
         self.open_pending
             || self.card_animating(now)

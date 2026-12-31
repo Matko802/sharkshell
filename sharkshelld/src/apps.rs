@@ -1476,7 +1476,7 @@ fn is_boundary_char(ch: Option<char>) -> bool {
     }
 }
 
-fn match_token(q: &[char], t: &[char]) -> Option<(f64, Vec<usize>)> {
+pub(crate) fn match_token(q: &[char], t: &[char]) -> Option<(f64, Vec<usize>)> {
     let m = q.len();
     if m == 0 {
         return None;

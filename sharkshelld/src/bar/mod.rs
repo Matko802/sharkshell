@@ -633,10 +633,9 @@ struct LauncherSurface {
     configured: bool,
     layout: launcher::render::LauncherLayout,
     card_cache: Option<Pixmap>,
-    cache_clean: bool,
     pointer: (f32, f32),
     hover: Option<launcher::render::LauncherHit>,
-    applied_input: Option<(u32, u32)>,
+    applied_input: Option<(bool, i32, i32, i32, i32, u32, u32)>,
     keyboard_focused: bool,
 }
 
@@ -1245,6 +1244,7 @@ struct App {
     power_anim_active_last: bool,
     launcher: launcher::LauncherRuntime,
     launcher_surface: Option<LauncherSurface>,
+    launcher_backdrop: Option<TrayMenuBackdrop>,
     launcher_clipboard_gen: u64,
     lock: lock::LockRuntime,
     volume_osd: VolumeOsd,
@@ -1331,6 +1331,7 @@ impl App {
             power_anim_active_last: false,
             launcher: launcher::LauncherRuntime::new(),
             launcher_surface: None,
+            launcher_backdrop: None,
             launcher_clipboard_gen: 0,
             lock: lock::LockRuntime::new(session_lock_manager),
             volume_osd: VolumeOsd::new(Instant::now()),
@@ -3430,6 +3431,18 @@ impl App {
             return;
         };
         self.force_close_launcher_for_panel();
+        if self.control_surface.is_some() || self.control_backdrop.is_some() {
+            self.finish_close_control_center();
+        }
+        if !self.toasts.cards().is_empty()
+            || !self.toast_surfaces.is_empty()
+            || !self.state.notif_popups.is_empty()
+        {
+            self.hide_toasts(true);
+        }
+        self.close_clock_menu(false);
+        self.close_settings_menu(false);
+        self.close_tray_menu();
         let info = self.output_state.info(&output);
         let output_scale = info.as_ref().map(|i| i.scale_factor).unwrap_or(1).max(1);
         let screen_w = info
@@ -4215,6 +4228,7 @@ impl App {
 
     fn finish_close_launcher(&mut self) {
         self.launcher_surface = None;
+        self.launcher_backdrop = None;
         self.launcher = launcher::LauncherRuntime::new();
         self.launcher_clipboard_gen = self.launcher_clipboard_gen.wrapping_add(1);
         self.cursor_icon = CursorIcon::Default;
@@ -4225,6 +4239,7 @@ impl App {
 
     fn force_close_launcher_for_panel(&mut self) {
         let active = self.launcher_surface.is_some()
+            || self.launcher_backdrop.is_some()
             || self.state.ui.launcher_open
             || self.state.ui.launcher_close_pending;
         if !active {
@@ -4529,6 +4544,37 @@ impl App {
             .map(|i| i.scale_factor)
             .unwrap_or(1)
             .max(1);
+        let backdrop_surface = self.compositor_state.create_surface(qh);
+        let backdrop_viewport = self
+            .viewporter
+            .as_ref()
+            .map(|viewporter| viewporter.get_viewport(&backdrop_surface, qh, ()));
+        backdrop_surface.set_buffer_scale(1);
+        let backdrop_layer = self.layer_shell.create_layer_surface(
+            qh,
+            backdrop_surface,
+            Layer::Top,
+            Some("sharkshell-launcher-backdrop"),
+            Some(&output),
+        );
+        backdrop_layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        backdrop_layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        backdrop_layer.set_exclusive_zone(-1);
+        backdrop_layer.set_size(0, 0);
+        backdrop_layer.commit();
+        let Ok(backdrop_pool) = SlotPool::new(64, &self.shm) else {
+            return false;
+        };
+        self.launcher_backdrop = Some(TrayMenuBackdrop {
+            output: output.clone(),
+            layer: backdrop_layer,
+            pool: backdrop_pool,
+            buffers: SurfaceBuffers::new(),
+            viewport: backdrop_viewport,
+            width: 0,
+            height: 0,
+            configured: false,
+        });
         let surface = self.compositor_state.create_surface(qh);
         let scale = self.create_scale_state(&surface, qh, output_scale);
         let background = self.background_effect.get_background_effect(&surface, qh).ok();
@@ -4545,6 +4591,7 @@ impl App {
         layer.set_size(0, 0);
         layer.commit();
         let Ok(pool) = SlotPool::new(256, &self.shm) else {
+            self.launcher_backdrop = None;
             return false;
         };
         self.launcher_surface = Some(LauncherSurface {
@@ -4562,13 +4609,48 @@ impl App {
             configured: false,
             layout: launcher::render::LauncherLayout::default(),
             card_cache: None,
-            cache_clean: false,
             pointer: (-1.0, -1.0),
             hover: None,
             applied_input: None,
             keyboard_focused: false,
         });
         true
+    }
+
+    fn redraw_launcher_backdrop(&mut self) {
+        let Some(backdrop) = self.launcher_backdrop.as_mut() else {
+            return;
+        };
+        if !backdrop.configured {
+            return;
+        }
+        let width = backdrop.width.max(1);
+        let height = backdrop.height.max(1);
+        let (px_w, px_h) = if backdrop.viewport.is_some() {
+            (1, 1)
+        } else {
+            (width, height)
+        };
+        let Some(index) = backdrop.buffers.acquire(&mut backdrop.pool, px_w, px_h) else {
+            return;
+        };
+        {
+            let TrayMenuBackdrop { buffers, pool, .. } = backdrop;
+            let Some(canvas) = buffers.canvas(index, pool) else {
+                return;
+            };
+            canvas.fill(0);
+        }
+        let wl = backdrop.layer.wl_surface();
+        if let Some(viewport) = &backdrop.viewport {
+            viewport.set_destination(width as i32, height as i32);
+        }
+        wl.set_buffer_scale(1);
+        wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
+        if !backdrop.buffers.attach(index, &wl) {
+            return;
+        }
+        backdrop.layer.commit();
     }
 
     fn update_launcher_blur(&mut self, shape: Option<BlurShape>) {
@@ -4703,7 +4785,22 @@ impl App {
                 (None, None) => None,
             }
         };
-        let input_key = (surface.width, surface.height);
+        let card = surface.layout.card;
+        let input_x0 = card.x.round().clamp(0.0, surface_w) as i32;
+        let input_y0 = card.y.round().clamp(0.0, surface_h) as i32;
+        let input_x1 = (card.x + card.w).round().clamp(0.0, surface_w) as i32;
+        let input_y1 = (card.y + card.h).round().clamp(0.0, surface_h) as i32;
+        let input_visible =
+            card.w > 0.0 && card.h > 0.0 && input_x1 > input_x0 && input_y1 > input_y0;
+        let input_key = (
+            input_visible,
+            input_x0,
+            input_y0,
+            (input_x1 - input_x0).max(0),
+            (input_y1 - input_y0).max(0),
+            surface.width,
+            surface.height,
+        );
         let wl = surface.layer.wl_surface();
         if let Some(viewport) = &surface.scale.viewport {
             viewport.set_destination(surface.width.max(1) as i32, surface.height.max(1) as i32);
@@ -4713,12 +4810,14 @@ impl App {
         }
         if surface.applied_input != Some(input_key) {
             if let Ok(region) = Region::new(&self.compositor_state) {
-                region.add(
-                    0,
-                    0,
-                    surface.width.max(1) as i32,
-                    surface.height.max(1) as i32,
-                );
+                if input_visible {
+                    region.add(
+                        input_x0,
+                        input_y0,
+                        input_x1 - input_x0,
+                        input_y1 - input_y0,
+                    );
+                }
                 wl.set_input_region(Some(region.wl_region()));
                 surface.applied_input = Some(input_key);
             }
@@ -4748,7 +4847,10 @@ impl App {
             return;
         }
         if !open && !pending {
-            if self.launcher_surface.is_some() || self.launcher.closing {
+            if self.launcher_surface.is_some()
+                || self.launcher_backdrop.is_some()
+                || self.launcher.closing
+            {
                 self.finish_close_launcher();
             }
             return;
@@ -5502,6 +5604,7 @@ impl App {
         item: &TrayItem,
         anchor_x: f32,
     ) {
+        self.force_close_launcher_for_panel();
         self.close_tray_menu();
         self.close_control_center(false);
         if item.menu_path.is_empty() {
@@ -7850,6 +7953,21 @@ impl App {
         }
     }
 
+    fn handle_launcher_backdrop_pointer(&mut self, conn: &Connection, event: &PointerEvent) {
+        match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                let force = matches!(event.kind, PointerEventKind::Enter { .. });
+                self.set_cursor_icon(conn, CursorIcon::Default, force);
+            }
+            PointerEventKind::Press { button, .. } => {
+                if button == 272 {
+                    send_daemon(serde_json::json!({"op": "ui.launcher.close"}));
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn handle_osd_pointer(
         &mut self,
         conn: &Connection,
@@ -8692,6 +8810,25 @@ impl OutputHandler for App {
                     }
                 }
             }
+            if self
+                .launcher_backdrop
+                .as_ref()
+                .map_or(false, |b| b.output == output)
+            {
+                if let Some(backdrop) = self.launcher_backdrop.as_mut() {
+                    if backdrop.configured {
+                        let logical_w = info.logical_size.map(|(w, _)| w as u32).unwrap_or(1280);
+                        let logical_h = info.logical_size.map(|(_, h)| h as u32).unwrap_or(720);
+                        if backdrop.width != logical_w.max(1)
+                            || backdrop.height != logical_h.max(1)
+                        {
+                            backdrop.width = logical_w.max(1);
+                            backdrop.height = logical_h.max(1);
+                            changed = true;
+                        }
+                    }
+                }
+            }
             for s in &mut self.toast_surfaces {
                 if s.output == output {
                     if s.scale.set_output_scale(info.scale_factor) {
@@ -8868,6 +9005,7 @@ impl OutputHandler for App {
                 self.redraw_clock_backdrop();
                 self.redraw_control_backdrop();
                 self.redraw_power_backdrop();
+                self.redraw_launcher_backdrop();
                 self.redraw_all();
                 if self.menu.is_some() {
                     self.redraw_menu_and_refresh();
@@ -8998,6 +9136,10 @@ impl OutputHandler for App {
             .launcher_surface
             .as_ref()
             .map_or(false, |s| s.output == output)
+            || self
+                .launcher_backdrop
+                .as_ref()
+                .map_or(false, |b| b.output == output)
         {
             self.finish_close_launcher();
             if !self.state.locked
@@ -9015,6 +9157,10 @@ impl LayerShellHandler for App {
             .launcher_surface
             .as_ref()
             .map_or(false, |s| s.layer.wl_surface() == layer.wl_surface())
+            || self
+                .launcher_backdrop
+                .as_ref()
+                .map_or(false, |b| b.layer.wl_surface() == layer.wl_surface())
         {
             self.finish_close_launcher();
             if self.state.ui.launcher_open || self.state.ui.launcher_close_pending {
@@ -9150,6 +9296,36 @@ impl LayerShellHandler for App {
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
+        if self
+            .launcher_backdrop
+            .as_ref()
+            .map_or(false, |b| b.layer.wl_surface() == layer.wl_surface())
+        {
+            let info = self
+                .launcher_backdrop
+                .as_ref()
+                .and_then(|b| self.output_state.info(&b.output));
+            let logical = info.as_ref().and_then(|i| i.logical_size);
+            let default_w = logical.map(|(w, _)| w as u32).unwrap_or(1280);
+            let default_h = logical.map(|(_, h)| h as u32).unwrap_or(720);
+            let new_w = if configure.new_size.0 > 0 {
+                configure.new_size.0
+            } else {
+                default_w
+            };
+            let new_h = if configure.new_size.1 > 0 {
+                configure.new_size.1
+            } else {
+                default_h
+            };
+            if let Some(backdrop) = self.launcher_backdrop.as_mut() {
+                backdrop.width = new_w.max(1);
+                backdrop.height = new_h.max(1);
+                backdrop.configured = true;
+            }
+            self.redraw_launcher_backdrop();
+            return;
+        }
         if self
             .launcher_surface
             .as_ref()
@@ -9770,6 +9946,14 @@ impl PointerHandler for App {
         events: &[PointerEvent],
     ) {
         for event in events {
+            let is_launcher_backdrop = self
+                .launcher_backdrop
+                .as_ref()
+                .map_or(false, |b| b.layer.wl_surface() == &event.surface);
+            if is_launcher_backdrop {
+                self.handle_launcher_backdrop_pointer(conn, event);
+                continue;
+            }
             let is_launcher_surface = self
                 .launcher_surface
                 .as_ref()

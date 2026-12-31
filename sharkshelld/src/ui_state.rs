@@ -184,6 +184,12 @@ pub fn set_overview(ctx: &Ctx, open: bool) {
     }
 }
 
+fn close_launcher(state: &mut UiState) {
+    state.launcher_seq = state.launcher_seq.wrapping_add(1);
+    state.launcher_open = false;
+    state.launcher_close_pending = false;
+}
+
 pub fn handle(ctx: &Ctx, message: &Value) -> bool {
     let op = message.get("op").and_then(Value::as_str).unwrap_or("");
     if !matches!(
@@ -243,10 +249,12 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
                 state.clock_open = true;
                 state.control_open = false;
                 state.settings_open = false;
+                close_launcher(&mut state);
             }
         }
         "ui.clock.open" => {
             state.clock_open = true;
+            close_launcher(&mut state);
         }
         "ui.clock.close" => {
             state.clock_open = false;
@@ -263,6 +271,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
                 state.control_open = true;
                 state.clock_open = false;
                 state.settings_open = false;
+                close_launcher(&mut state);
             }
         }
         "ui.control.close" => {
@@ -283,6 +292,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
                 state.settings_open = true;
                 state.control_open = false;
                 state.clock_open = false;
+                close_launcher(&mut state);
             }
         }
         "ui.settings.openTab" => {
@@ -292,6 +302,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
             state.settings_open = true;
             state.control_open = false;
             state.clock_open = false;
+            close_launcher(&mut state);
         }
         "ui.settings.openFromClock" => {
             state.settings_screen = screen_key(message);
@@ -300,6 +311,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
             state.settings_open = true;
             state.control_open = false;
             state.clock_open = false;
+            close_launcher(&mut state);
         }
         "ui.settings.close" => {
             state.settings_open = false;
@@ -314,6 +326,10 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
                 state.power_seq = state.power_seq.wrapping_add(1);
                 state.power_close_pending = false;
                 state.power_open = true;
+                state.clock_open = false;
+                state.control_open = false;
+                state.settings_open = false;
+                close_launcher(&mut state);
             }
         }
         "ui.power.requestClose" => {
@@ -369,6 +385,9 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
                     .unwrap_or(state.settings_open),
             };
             state.settings_open = open;
+            if open {
+                close_launcher(&mut state);
+            }
             if let Some(tab) = message.get("tab").and_then(Value::as_i64) {
                 state.settings_start_tab = tab;
             }
@@ -477,6 +496,34 @@ mod tests {
             );
         }
         assert!(ctx.ui.lock().unwrap().notif_panels_open());
+    }
+
+    #[test]
+    fn opening_menus_closes_launcher_and_power_closes_other_menus() {
+        let ctx = test_ctx();
+        publish_initial(&ctx);
+        handle(&ctx, &json!({"op": "ui.launcher.open"}));
+        handle(&ctx, &json!({"op": "ui.clock.toggle", "screen": ""}));
+        let state = ctx.ui.lock().unwrap();
+        assert!(state.clock_open);
+        assert!(!state.launcher_open);
+        assert!(!state.launcher_close_pending);
+        drop(state);
+        handle(&ctx, &json!({"op": "ui.launcher.open"}));
+        handle(&ctx, &json!({"op": "ui.settings.openTab", "tab": 2, "screen": ""}));
+        let state = ctx.ui.lock().unwrap();
+        assert!(state.settings_open);
+        assert!(!state.launcher_open);
+        drop(state);
+        handle(&ctx, &json!({"op": "ui.launcher.open"}));
+        handle(&ctx, &json!({"op": "ui.power.toggle"}));
+        let state = ctx.ui.lock().unwrap();
+        assert!(state.power_open);
+        assert!(!state.clock_open);
+        assert!(!state.control_open);
+        assert!(!state.settings_open);
+        assert!(!state.launcher_open);
+        assert!(!state.launcher_close_pending);
     }
 
     #[test]

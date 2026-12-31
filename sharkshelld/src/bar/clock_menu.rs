@@ -1559,6 +1559,12 @@ impl ClockHub {
     }
 }
 
+fn page_card_width(scale: f32) -> f32 {
+    let margin_x = snap(CONTENT_MARGIN_X, scale);
+    let gap = snap(8.0, scale);
+    ((CARD_WIDTH - margin_x * 2.0) - gap) / 2.0
+}
+
 fn snap(v: f32, scale: f32) -> f32 {
     let s = scale.max(0.01);
     (v * s).round() / s
@@ -3029,7 +3035,7 @@ fn draw_calendar_group(
     let margin_bottom = snap(CONTENT_MARGIN_BOTTOM, s);
     let gx = ox + margin_x;
     let gy = CONTENT_Y + margin_top;
-    let gw = 330.0;
+    let gw = page_card_width(s);
     let gh = CARD_HEIGHT - CONTENT_Y - margin_top - margin_bottom;
     let hairline = 1.0 / s;
     painter.stroke_rrect(
@@ -3368,9 +3374,9 @@ fn draw_notifications_group(
     let margin_x = snap(CONTENT_MARGIN_X, s);
     let margin_top = snap(CONTENT_MARGIN_TOP, s);
     let margin_bottom = snap(CONTENT_MARGIN_BOTTOM, s);
-    let gx = ox + CARD_WIDTH - margin_x - 330.0;
+    let gw = page_card_width(s);
+    let gx = ox + CARD_WIDTH - margin_x - gw;
     let gy = CONTENT_Y + margin_top;
-    let gw = 330.0;
     let gh = CARD_HEIGHT - CONTENT_Y - margin_top - margin_bottom;
     let hairline = 1.0 / s;
     painter.stroke_rrect(
@@ -3386,6 +3392,8 @@ fn draw_notifications_group(
     let iy = gy + 10.0;
     let iw = gw - 20.0;
     let ih = gh - 20.0;
+    let card_w = iw;
+    let row_w = card_w - 16.0;
     let header_h = 22.0;
     let total_notifs: usize = groups.iter().map(|g| g.notifs.len()).sum();
     let vis = state.scalar_state(
@@ -3476,7 +3484,7 @@ fn draw_notifications_group(
     let scroll_h = (iy + ih - scroll_y).max(0.0);
     let scroll_rect = (scroll_x, scroll_y, scroll_w, scroll_h);
     layout.notif_rect = Some(scroll_rect);
-    layout.notif_row_width = 294.0;
+    layout.notif_row_width = row_w;
     if groups.is_empty() {
         if let Some(clip) = rect_intersect(page_clip, scroll_rect) {
             apply_clip(painter, scale, clip, theme.shape_extra_large());
@@ -3518,7 +3526,7 @@ fn draw_notifications_group(
             continue;
         };
         let opacity = (1.0 - clear_val).clamp(0.0, 1.0);
-        let shift = clear_val * 310.0;
+        let shift = clear_val * card_w;
         let card_x = ix + shift;
         if opacity <= 0.002 {
             group_y += geom.group_h + 6.0;
@@ -3535,7 +3543,7 @@ fn draw_notifications_group(
             painter.fill_rrect(
                 card_x,
                 group_y,
-                310.0,
+                card_w,
                 geom.group_h,
                 theme.shape_large(),
                 bg,
@@ -3587,7 +3595,7 @@ fn draw_notifications_group(
             let pill_w = count_w + 29.0;
             let pill_h = 22.0;
             let col_x = hx + 34.0 + 8.0;
-            let col_w = (294.0 - 34.0 - 24.0 - time_w - pill_w).max(0.0);
+            let col_w = (row_w - 34.0 - 24.0 - time_w - pill_w).max(0.0);
             let summary_text = group
                 .notifs
                 .first()
@@ -3629,7 +3637,7 @@ fn draw_notifications_group(
                     col_w,
                 );
             }
-            let pill_x = hx + 294.0 - pill_w;
+            let pill_x = hx + row_w - pill_w;
             let pill_y = hy;
             if !time_text.is_empty() {
                 painter.draw_text_left(
@@ -3699,7 +3707,7 @@ fn draw_notifications_group(
             if expanded_h > 0.01 && geom.expand_o > 0.001 {
                 let exp_x = card_x + 8.0;
                 let exp_y = hy + geom.header_h + 4.0;
-                let exp_w = 294.0;
+                let exp_w = row_w;
                 let exp_rect = (exp_x, exp_y, exp_w, expanded_h);
                 if let Some(outer_clip) = rect_intersect(scroll_clip, exp_rect) {
                     let mut row_y = exp_y;
@@ -3736,9 +3744,9 @@ fn draw_notifications_group(
                                             now.saturating_duration_since(anim.start).as_secs_f32()
                                         });
                                     let target = if anim.dir >= 0 {
-                                        294.0 + 24.0
+                                        row_w + 24.0
                                     } else {
-                                        -(294.0 + 24.0)
+                                        -(row_w + 24.0)
                                     };
                                     let p = (elapsed / 0.22).clamp(0.0, 1.0);
                                     anim.from_shift + (target - anim.from_shift) * out_cubic(p)
@@ -3760,9 +3768,9 @@ fn draw_notifications_group(
                                     )
                                 };
                                 let row_x = exp_x + row_shift;
-                                let scaled_w = 294.0 * scale_fac;
+                                let scaled_w = row_w * scale_fac;
                                 let scaled_h = row_h * scale_fac;
-                                let sx = row_x + (294.0 - scaled_w) / 2.0;
+                                let sx = row_x + (row_w - scaled_w) / 2.0;
                                 let sy = row_y + (row_h - scaled_h) / 2.0;
                                 let visual = (sx, sy, scaled_w, scaled_h);
                                 if let Some(clip) = rect_intersect(outer_clip, visual) {
@@ -3821,7 +3829,7 @@ fn draw_notifications_group(
                                             body_color,
                                         );
                                     }
-                                    let close_x = row_x + 294.0 - 6.0 - 16.0;
+                                    let close_x = row_x + row_w - 6.0 - 16.0;
                                     let close_y = row_y + 6.0;
                                     if state.hover
                                         == Some(ClockHit::NotifDismiss(notif.notif_id))
@@ -3853,11 +3861,11 @@ fn draw_notifications_group(
                                         outer_clip,
                                         row_x,
                                         row_y,
-                                        294.0,
+                                        row_w,
                                         row_h,
                                         ClockHit::NotifRow(notif.notif_id),
                                     );
-                                    let close_x = row_x + 294.0 - 6.0 - 16.0;
+                                    let close_x = row_x + row_w - 6.0 - 16.0;
                                     let close_y = row_y + 6.0;
                                     layout.push_clipped_hit(
                                         outer_clip,
@@ -4074,6 +4082,19 @@ fn flip_toggle(daemon: &mut DaemonState, hit: &ClockHit) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_and_notifications_use_system_card_gap() {
+        for scale in [1.0f32, 1.25, 1.5] {
+            let s = scale.max(0.01);
+            let margin_x = snap(CONTENT_MARGIN_X, s);
+            let gap = snap(8.0, s);
+            let card_w = page_card_width(s);
+            let left_end = margin_x + card_w;
+            let right_start = CARD_WIDTH - margin_x - card_w;
+            assert!((right_start - left_end - gap).abs() < 0.001);
+        }
+    }
 
     #[test]
     fn top_tabs_match_top_button_height() {

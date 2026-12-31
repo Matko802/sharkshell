@@ -97,6 +97,7 @@ impl LauncherLayout {
         LauncherHit::InsideCard
     }
 
+    #[cfg(test)]
     pub fn row_at(&self, x: f32, y: f32) -> Option<usize> {
         match self.hit(x, y) {
             LauncherHit::Row(index) => Some(index),
@@ -233,9 +234,26 @@ pub fn search_text_scroll(
     scroll
 }
 
+fn query_positions(name: &str, query: &str) -> Vec<usize> {
+    let raw_len = name.chars().count();
+    let lower: Vec<char> = name.to_lowercase().chars().collect();
+    let mut positions = Vec::new();
+    for token in query.split_whitespace() {
+        let token_chars: Vec<char> = token.to_lowercase().chars().collect();
+        if token_chars.is_empty() {
+            continue;
+        }
+        if let Some((_, matched)) = crate::apps::match_token(&token_chars, &lower) {
+            positions.extend(matched.into_iter().filter(|position| *position < raw_len));
+        }
+    }
+    positions
+}
+
 pub fn format_name(
     result: &LauncherResult,
     max_chars: usize,
+    query: &str,
 ) -> (String, Vec<(usize, usize)>) {
     let raw = if !result.name.is_empty() {
         result.name.as_str()
@@ -244,7 +262,8 @@ pub fn format_name(
     };
     let fitted = fit_name(raw, max_chars);
     let char_len = fitted.chars().count();
-    let ranges = highlight_ranges(&result.positions, char_len);
+    let positions = query_positions(raw, query);
+    let ranges = highlight_ranges(&positions, char_len);
     (fitted, ranges)
 }
 
@@ -721,7 +740,7 @@ fn draw_list(
         }
         let pinned = state.is_pinned(result);
         let text_x = rect.x + ROW_ICON_SIZE + ROW_ICON_TEXT_GAP;
-        let (name, ranges) = format_name(result, layout.max_name_chars);
+        let (name, ranges) = format_name(result, layout.max_name_chars, state.query());
         let base_color = fade(row_text_color(theme, selected), opacity);
         let match_color = fade(row_match_color(theme, selected), opacity);
         draw_highlighted_text(
@@ -962,11 +981,14 @@ mod tests {
         assert!(fitted.ends_with('…'));
         let ranges = highlight_ranges(&[5, 1, 2, 2, 3, 9, 100], 8);
         assert_eq!(ranges, vec![(1, 3), (5, 5)]);
-        let mut item = result("app", "Application");
-        item.positions = vec![0, 1, 2, 7, 8, 99];
-        let (name, ranges) = format_name(&item, 8);
+        let item = result("app", "Application");
+        let (name, ranges) = format_name(&item, 8, "app cat");
         assert_eq!(name, "Applica…");
-        assert_eq!(ranges, vec![(0, 2), (7, 7)]);
+        assert_eq!(ranges, vec![(0, 2), (5, 7)]);
+        let item = result("app", "Firefox Nightly");
+        let (name, ranges) = format_name(&item, 30, "fire night");
+        assert_eq!(name, "Firefox Nightly");
+        assert_eq!(ranges, vec![(0, 3), (8, 12)]);
     }
 
     #[test]
