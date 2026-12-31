@@ -5791,7 +5791,6 @@ impl App {
         }
         let region_w = x1 - x0;
         let vis_reuse = self.surfaces[index].vis_scratch.take();
-        let screen = self.surfaces[index].name.clone();
         let data = BarData {
             state: &self.state,
             audio: &self.audio,
@@ -5802,7 +5801,6 @@ impl App {
             vis_wave: &self.vis.wave_history,
             tray: &self.tray_views,
             clock_text: &self.clock_text,
-            screen: screen.as_deref(),
         };
         let vis_pix = draw_visualizer_region(
             &data,
@@ -5975,7 +5973,6 @@ impl App {
             }
         }
         let hover = surface.hover.clone();
-        let screen = surface.name.clone();
         let data = BarData {
             state: &self.state,
             audio: &self.audio,
@@ -5986,7 +5983,6 @@ impl App {
             vis_wave: &self.vis.wave_history,
             tray: &self.tray_views,
             clock_text: &self.clock_text,
-            screen: screen.as_deref(),
         };
         let scratch = surface.scratch.take();
         let (pixmap, layout) = if visible {

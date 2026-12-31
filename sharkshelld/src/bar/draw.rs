@@ -73,7 +73,6 @@ pub struct BarData<'a> {
     pub vis_wave: &'a [f64],
     pub tray: &'a [TrayEntry],
     pub clock_text: &'a str,
-    pub screen: Option<&'a str>,
 }
 
 pub struct Painter<'a> {
@@ -1375,7 +1374,6 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
     let mut layout = Layout::default();
     let state = data.state;
     let theme = &state.theme;
-    let menu_open = state.ui.menu_on_screen(data.screen);
     let mut painter = Painter::new(pixmap, scale, fonts, icons);
     painter.fill_rect(0.0, 0.0, width, height, theme.bar_bg());
 
@@ -1502,7 +1500,7 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
     });
 
     let language = state.language_label();
-    let lang_w = painter.text_width(&language, 12.0);
+    let lang_w = painter.text_width(&language, 12.0) + 14.0;
     let audio_w = 18.0f32;
     let net_w = 18.0f32;
     let bat_name = data.battery.icon();
@@ -1530,24 +1528,24 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
     if !data.tray.is_empty() {
         tray_w = data.tray.len() as f32 * 18.0 + (data.tray.len() as f32 - 1.0) * 8.0;
     }
-    let mut right_items: Vec<(f32, u8)> = Vec::new();
+    let mut right_items: Vec<(f32, u8, f32)> = Vec::new();
     if data.vis_visible {
-        right_items.push((vis_w, 0));
+        right_items.push((vis_w, 0, 8.0));
     }
-    right_items.push((tray_w, 1));
-    right_items.push((lang_w, 2));
-    right_items.push((qs_w, 3));
+    right_items.push((tray_w, 1, 8.0));
+    right_items.push((lang_w, 2, 8.0));
+    right_items.push((qs_w, 3, 2.0));
     let mut total_w = 0.0f32;
-    for (i, (w, _)) in right_items.iter().enumerate() {
+    for (i, (w, _, gap)) in right_items.iter().enumerate() {
         if i > 0 {
-            total_w += 8.0;
+            total_w += *gap;
         }
         total_w += *w;
     }
     let mut rx = width - total_w;
-    for (idx, (item_w, kind)) in right_items.iter().enumerate() {
+    for (idx, (item_w, kind, gap)) in right_items.iter().enumerate() {
         if idx > 0 {
-            rx += 8.0;
+            rx += *gap;
         }
         if *kind == 0 {
             draw_visualizer(
@@ -1592,16 +1590,34 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
                 tx += 18.0 + 8.0;
             }
         } else if *kind == 2 {
-            painter.draw_text_centered(&language, rx + *item_w / 2.0, tile_cy, 12.0, theme.fg);
+            let lang_hover = hover == Some(&HitKind::Language);
+            if lang_hover {
+                painter.fill_rrect(
+                    rx,
+                    pill_y,
+                    *item_w,
+                    pill_h,
+                    theme.shape_full(),
+                    theme.fg,
+                );
+            }
+            let lang_color = if lang_hover { theme.bg } else { theme.fg };
+            painter.draw_text_centered(
+                &language,
+                rx + *item_w / 2.0,
+                tile_cy,
+                12.0,
+                lang_color,
+            );
             layout.hits.push(HitBox {
                 kind: HitKind::Language,
                 x: rx,
-                y: 6.0,
+                y: pill_y,
                 w: *item_w,
-                h: 18.0,
+                h: pill_h,
             });
         } else {
-            let qs_hover = hover == Some(&HitKind::Quick) && !menu_open;
+            let qs_hover = hover == Some(&HitKind::Quick);
             let y = pill_y;
             let h = pill_h;
             if qs_hover {

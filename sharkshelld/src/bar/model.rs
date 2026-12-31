@@ -196,18 +196,6 @@ impl Default for BarUi {
     }
 }
 
-impl BarUi {
-    pub fn menu_on_screen(&self, screen: Option<&str>) -> bool {
-        let matches = |target: &Option<String>| match (target.as_deref(), screen) {
-            (None, _) | (_, None) => true,
-            (Some(a), Some(b)) => a == b,
-        };
-        (self.clock_open && matches(&self.clock_screen))
-            || (self.control_open && matches(&self.control_screen))
-            || (self.settings_open && matches(&self.settings_screen))
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Workspace {
     pub idx: i64,
