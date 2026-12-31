@@ -16,7 +16,7 @@ ShellRoot {
   readonly property var activeTop: ToplevelManager.activeToplevel
   readonly property bool fsActive: root.activeTop != null && root.activeTop.fullscreen
   readonly property bool barShown: barEnabled && (!root.fsActive
-    || launcher.open || Daemon.controlOpen || Daemon.clockOpen || Daemon.settingsOpen
+    || Daemon.launcherOpen || Daemon.controlOpen || Daemon.clockOpen || Daemon.settingsOpen
     || emojiPicker.open || clipboard.open)
 
   function screenName(s) {
@@ -50,6 +50,13 @@ ShellRoot {
     function onLockedChanged() {
       Daemon.notifSetDnd(Daemon.locked)
     }
+    function onLauncherOpenChanged() {
+      root.sendBarUi()
+      if (Daemon.launcherOpen) {
+        emojiPicker.requestClose()
+        clipboard.requestClose()
+      }
+    }
     function onMessage(msg) {
       if (!msg || msg.type !== "ipc")
         return
@@ -63,11 +70,6 @@ ShellRoot {
           root.barEnabled = true
         else if (action === "hide")
           root.barEnabled = false
-      } else if (target === "launcher") {
-        if (action === "toggle")
-          launcher.toggle()
-        else if (action === "close")
-          launcher.forceClose()
       } else if (target === "emoji") {
         if (action === "toggle")
           emojiPicker.toggle()
@@ -113,11 +115,6 @@ ShellRoot {
   }
 
   Connections {
-    target: launcher
-    function onOpenChanged() { root.sendBarUi() }
-  }
-
-  Connections {
     target: emojiPicker
     function onOpenChanged() { root.sendBarUi() }
   }
@@ -142,8 +139,7 @@ ShellRoot {
       Loader {
         id: backdropLoader
         required property var modelData
-        active: (launcher.open || launcher.closePending)
-          || (emojiPicker.open || emojiPicker.closePending)
+        active: (emojiPicker.open || emojiPicker.closePending)
           || (clipboard.open || clipboard.closePending)
           || (wallpaperPicker.opened || wallpaperPicker.closePending)
           || (avatarPicker.opened || avatarPicker.closePending)
@@ -165,7 +161,7 @@ ShellRoot {
             MouseArea {
               anchors.fill: parent
               onClicked: {
-                launcher.requestClose()
+                Daemon.send({ op: "ui.launcher.close" })
                 emojiPicker.requestClose()
                 clipboard.requestClose()
                 Daemon.send({ op: "ui.power.requestClose" })
@@ -181,17 +177,13 @@ ShellRoot {
       }
     }
   }
-  Launcher {
-    id: launcher
-    onOpenChanged: if (open) { emojiPicker.requestClose(); clipboard.requestClose() }
-  }
   EmojiPicker {
     id: emojiPicker
-    onOpenChanged: if (open) { launcher.requestClose(); clipboard.requestClose() }
+    onOpenChanged: if (open) { Daemon.send({ op: "ui.launcher.close" }); clipboard.requestClose() }
   }
   Clipboard {
     id: clipboard
-    onOpenChanged: if (open) { launcher.requestClose(); emojiPicker.requestClose() }
+    onOpenChanged: if (open) { Daemon.send({ op: "ui.launcher.close" }); emojiPicker.requestClose() }
   }
   WallpaperPicker {
     id: wallpaperPicker
@@ -202,7 +194,7 @@ ShellRoot {
   ColorPicker {
     id: colorPicker
     onPreparing: {
-      launcher.forceClose()
+      Daemon.send({ op: "ui.launcher.forceClose" })
       emojiPicker.forceClose()
       clipboard.forceClose()
       Daemon.send({ op: "ui.power.forceClose" })

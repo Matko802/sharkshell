@@ -59,6 +59,7 @@ Singleton {
   property string controlScreen: ""
   property int controlSliderDrags: 0
   property bool settingsOpen: false
+  property bool launcherOpen: false
   property string settingsScreen: ""
   property int settingsStartTab: 0
   property bool settingsEnterFromRight: false
@@ -110,8 +111,6 @@ Singleton {
       return root.netSigIcon(root.netSig)
     return "wifi-off"
   }
-  property var launcherPinnedIds: []
-  property var launcherResults: []
   property var clipboardEntries: []
   property var clipboardThumbs: ({})
   property var appsEntries: []
@@ -1313,11 +1312,6 @@ Singleton {
           root.perfDegraded = !!msg.degraded
         return
       }
-      if (msg.type === "launcher") {
-        root.launcherPinnedIds = msg.pinnedIds ? Array.prototype.slice.call(msg.pinnedIds) : []
-        root.launcherResults = msg.results ? Array.prototype.slice.call(msg.results) : []
-        return
-      }
       if (msg.type === "clipboard") {
         root.clipboardEntries = msg.entries ? Array.prototype.slice.call(msg.entries) : []
         root.clipboardThumbs = msg.thumbs || ({})
@@ -1436,6 +1430,8 @@ Singleton {
           root.controlSliderDrags = Number(msg.control_slider_drags) || 0
         if (msg.settings_open !== undefined)
           root.settingsOpen = !!msg.settings_open
+        if (msg.launcher_open !== undefined)
+          root.launcherOpen = !!msg.launcher_open
         if (msg.settings_screen !== undefined)
           root.settingsScreen = String(msg.settings_screen)
         if (msg.settings_start_tab !== undefined)

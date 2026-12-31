@@ -22,6 +22,9 @@ pub struct UiState {
     power_open: bool,
     power_close_pending: bool,
     power_seq: u64,
+    launcher_open: bool,
+    launcher_close_pending: bool,
+    launcher_seq: u64,
     overview_open: bool,
     last_ui: Option<Value>,
     last_bar: Option<Value>,
@@ -48,6 +51,9 @@ impl Default for UiState {
             power_open: false,
             power_close_pending: false,
             power_seq: 0,
+            launcher_open: false,
+            launcher_close_pending: false,
+            launcher_seq: 0,
             overview_open: false,
             last_ui: None,
             last_bar: None,
@@ -63,7 +69,10 @@ impl UiState {
     }
 
     pub fn notif_panels_open(&self) -> bool {
-        self.control_open || self.clock_open || self.settings_open
+        self.control_open
+            || self.clock_open
+            || self.settings_open
+            || self.launcher_open
     }
 
     fn ui_message(&self) -> Value {
@@ -82,6 +91,8 @@ impl UiState {
             "settings_enter_from_right": self.settings_enter_from_right,
             "power_open": self.power_open,
             "power_close_pending": self.power_close_pending,
+            "launcher_open": self.launcher_open,
+            "launcher_close_pending": self.launcher_close_pending,
             "overview_open": self.overview_open,
         })
     }
@@ -100,6 +111,8 @@ impl UiState {
             "settings_open": self.settings_open,
             "settings_screen": self.settings_screen,
             "menu_open": self.clock_open || self.settings_open,
+            "launcher_open": self.launcher_open,
+            "launcher_close_pending": self.launcher_close_pending,
         })
     }
 
@@ -191,6 +204,10 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
             | "ui.power.toggle"
             | "ui.power.requestClose"
             | "ui.power.forceClose"
+            | "ui.launcher.open"
+            | "ui.launcher.toggle"
+            | "ui.launcher.close"
+            | "ui.launcher.forceClose"
             | "settings.set"
             | "settings.open"
             | "settings.close"
@@ -200,6 +217,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
 
     let mut state = ctx.ui.lock().unwrap();
     let mut close_timer: Option<u64> = None;
+    let mut launcher_close_timer: Option<u64> = None;
 
     match op {
         "ui.lock" => {
@@ -311,6 +329,36 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
             state.power_open = false;
             state.power_close_pending = false;
         }
+        "ui.launcher.open" => {
+            state.launcher_seq = state.launcher_seq.wrapping_add(1);
+            state.launcher_open = true;
+            state.launcher_close_pending = false;
+        }
+        "ui.launcher.toggle" => {
+            if state.launcher_open {
+                state.launcher_seq = state.launcher_seq.wrapping_add(1);
+                state.launcher_open = false;
+                state.launcher_close_pending = true;
+                launcher_close_timer = Some(state.launcher_seq);
+            } else {
+                state.launcher_seq = state.launcher_seq.wrapping_add(1);
+                state.launcher_open = true;
+                state.launcher_close_pending = false;
+            }
+        }
+        "ui.launcher.close" => {
+            if state.launcher_open || !state.launcher_close_pending {
+                state.launcher_seq = state.launcher_seq.wrapping_add(1);
+                state.launcher_open = false;
+                state.launcher_close_pending = true;
+                launcher_close_timer = Some(state.launcher_seq);
+            }
+        }
+        "ui.launcher.forceClose" => {
+            state.launcher_seq = state.launcher_seq.wrapping_add(1);
+            state.launcher_open = false;
+            state.launcher_close_pending = false;
+        }
         "settings.set" | "settings.open" | "settings.close" => {
             let open = match op {
                 "settings.open" => true,
@@ -341,6 +389,17 @@ pub fn handle(ctx: &Ctx, message: &Value) -> bool {
             let mut state = ctx.ui.lock().unwrap();
             if state.power_close_pending && state.power_seq == seq {
                 state.power_close_pending = false;
+                state.publish_changed(&ctx);
+            }
+        });
+    }
+    if let Some(seq) = launcher_close_timer {
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(560));
+            let mut state = ctx.ui.lock().unwrap();
+            if state.launcher_close_pending && state.launcher_seq == seq {
+                state.launcher_close_pending = false;
                 state.publish_changed(&ctx);
             }
         });
@@ -392,5 +451,103 @@ mod tests {
         assert!(ctx.ui.lock().unwrap().is_locked());
         assert!(handle(&ctx, &json!({"op": "ui.lock", "locked": false})));
         assert!(!ctx.ui.lock().unwrap().is_locked());
+    }
+
+    fn snapshot(ctx: &Ctx, kind: &str) -> Value {
+        ctx.state
+            .lock()
+            .unwrap()
+            .snapshots
+            .get(kind)
+            .cloned()
+            .unwrap()
+    }
+
+    #[test]
+    fn launcher_open_publishes_ui_and_bar_state() {
+        let ctx = test_ctx();
+        publish_initial(&ctx);
+        assert!(handle(&ctx, &json!({"op": "ui.launcher.open"})));
+        for kind in ["ui_state", "bar_ui"] {
+            let message = snapshot(&ctx, kind);
+            assert_eq!(message.get("launcher_open").and_then(Value::as_bool), Some(true));
+            assert_eq!(
+                message.get("launcher_close_pending").and_then(Value::as_bool),
+                Some(false)
+            );
+        }
+        assert!(ctx.ui.lock().unwrap().notif_panels_open());
+    }
+
+    #[test]
+    fn launcher_close_sets_pending_and_force_close_clears_it() {
+        let ctx = test_ctx();
+        publish_initial(&ctx);
+        handle(&ctx, &json!({"op": "ui.launcher.open"}));
+        assert!(handle(&ctx, &json!({"op": "ui.launcher.close"})));
+        for kind in ["ui_state", "bar_ui"] {
+            let message = snapshot(&ctx, kind);
+            assert_eq!(message.get("launcher_open").and_then(Value::as_bool), Some(false));
+            assert_eq!(
+                message.get("launcher_close_pending").and_then(Value::as_bool),
+                Some(true)
+            );
+        }
+        handle(&ctx, &json!({"op": "ui.launcher.close"}));
+        assert!(ctx.ui.lock().unwrap().launcher_close_pending);
+        handle(&ctx, &json!({"op": "ui.launcher.forceClose"}));
+        let message = snapshot(&ctx, "ui_state");
+        assert_eq!(message.get("launcher_open").and_then(Value::as_bool), Some(false));
+        assert_eq!(
+            message.get("launcher_close_pending").and_then(Value::as_bool),
+            Some(false)
+        );
+        handle(&ctx, &json!({"op": "ui.launcher.forceClose"}));
+        assert!(!ctx.ui.lock().unwrap().notif_panels_open());
+        assert!(!ctx.ui.lock().unwrap().launcher_close_pending);
+    }
+
+    #[test]
+    fn launcher_toggle_covers_open_pending_and_closed_states() {
+        let ctx = test_ctx();
+        publish_initial(&ctx);
+        assert!(handle(&ctx, &json!({"op": "ui.launcher.toggle"})));
+        let state = ctx.ui.lock().unwrap();
+        assert!(state.launcher_open);
+        assert!(!state.launcher_close_pending);
+        drop(state);
+        assert!(handle(&ctx, &json!({"op": "ui.launcher.toggle"})));
+        let state = ctx.ui.lock().unwrap();
+        assert!(!state.launcher_open);
+        assert!(state.launcher_close_pending);
+        drop(state);
+        assert!(handle(&ctx, &json!({"op": "ui.launcher.toggle"})));
+        let state = ctx.ui.lock().unwrap();
+        assert!(state.launcher_open);
+        assert!(!state.launcher_close_pending);
+        drop(state);
+        assert!(handle(&ctx, &json!({"op": "ui.launcher.forceClose"})));
+        assert!(handle(&ctx, &json!({"op": "ui.launcher.toggle"})));
+        let state = ctx.ui.lock().unwrap();
+        assert!(state.launcher_open);
+        assert!(!state.launcher_close_pending);
+    }
+
+    #[test]
+    fn launcher_close_timer_clears_pending_only_for_current_sequence() {
+        let ctx = test_ctx();
+        publish_initial(&ctx);
+        handle(&ctx, &json!({"op": "ui.launcher.open"}));
+        handle(&ctx, &json!({"op": "ui.launcher.close"}));
+        thread::sleep(Duration::from_millis(650));
+        assert!(!ctx.ui.lock().unwrap().launcher_close_pending);
+
+        handle(&ctx, &json!({"op": "ui.launcher.open"}));
+        handle(&ctx, &json!({"op": "ui.launcher.close"}));
+        handle(&ctx, &json!({"op": "ui.launcher.open"}));
+        thread::sleep(Duration::from_millis(650));
+        let state = ctx.ui.lock().unwrap();
+        assert!(state.launcher_open);
+        assert!(!state.launcher_close_pending);
     }
 }

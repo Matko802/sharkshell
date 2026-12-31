@@ -467,9 +467,13 @@ fn resolve(request: &IpcRequest) -> Result<Mapped, String> {
             expect_args(request, 0)?;
             Mapped::Op(json!({"op": "ui.power.forceClose"}))
         }
-        ("launcher", "toggle") | ("launcher", "close") => {
+        ("launcher", "toggle") => {
             expect_args(request, 0)?;
-            bridge(target, action, Vec::new())
+            Mapped::Op(json!({"op": "ui.launcher.toggle"}))
+        }
+        ("launcher", "close") => {
+            expect_args(request, 0)?;
+            Mapped::Op(json!({"op": "ui.launcher.forceClose"}))
         }
         ("emoji", "toggle") | ("emoji", "close") | ("emoji", "update") => {
             expect_args(request, 0)?;
@@ -924,6 +928,16 @@ mod tests {
             resolve(&request("media", "playPause", &[])).unwrap(),
             Mapped::Op(json!({"op": "media.playPause"}))
         );
+        assert_eq!(
+            resolve(&request("launcher", "toggle", &[])).unwrap(),
+            Mapped::Op(json!({"op": "ui.launcher.toggle"}))
+        );
+        assert_eq!(
+            resolve(&request("launcher", "close", &[])).unwrap(),
+            Mapped::Op(json!({"op": "ui.launcher.forceClose"}))
+        );
+        assert!(resolve(&request("launcher", "toggle", &["extra"])).is_err());
+        assert!(resolve(&request("launcher", "close", &["extra"])).is_err());
     }
 
     #[test]

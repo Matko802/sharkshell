@@ -2,6 +2,7 @@ mod clock_menu;
 mod control_center;
 mod draw;
 mod icons;
+mod launcher;
 mod lock;
 mod model;
 mod osd;
@@ -17,7 +18,7 @@ pub(crate) use lock::background::{
 use std::collections::HashSet;
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -236,6 +237,7 @@ pub(crate) enum AppEvent {
     LockVideoExit(u64),
     LockCoverLoaded(u64, String, Result<Pixmap, String>),
     LockAvatarLoaded(u64, (String, u32), Option<Pixmap>),
+    LauncherClipboard(u64, Option<String>),
 }
 
 struct ScaleState {
@@ -616,6 +618,28 @@ impl PowerSurface {
     }
 }
 
+struct LauncherSurface {
+    output: wl_output::WlOutput,
+    layer: LayerSurface,
+    background: Option<ExtBackgroundEffectSurfaceV1>,
+    blur_applied: bool,
+    blur_shape: Option<BlurShape>,
+    pool: SlotPool,
+    buffers: SurfaceBuffers,
+    buffer_dirty: [Option<(i32, i32, i32, i32)>; 2],
+    width: u32,
+    height: u32,
+    scale: ScaleState,
+    configured: bool,
+    layout: launcher::render::LauncherLayout,
+    card_cache: Option<Pixmap>,
+    cache_clean: bool,
+    pointer: (f32, f32),
+    hover: Option<launcher::render::LauncherHit>,
+    applied_input: Option<(u32, u32)>,
+    keyboard_focused: bool,
+}
+
 struct OsdSurface {
     output: wl_output::WlOutput,
     layer: LayerSurface,
@@ -765,6 +789,27 @@ fn clear_shm_rect(canvas: &mut [u8], width: u32, height: u32, rect: (i32, i32, i
         if end <= canvas.len() {
             canvas[start..end].fill(0);
         }
+    }
+}
+
+fn launcher_card_pixel_rect(
+    layout: &launcher::render::LauncherLayout,
+    scale: f32,
+    width: u32,
+    height: u32,
+) -> Option<(i32, i32, i32, i32)> {
+    let card = layout.card;
+    if card.w <= 0.0 || card.h <= 0.0 || !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let x0 = ((card.x * scale).floor() as i32 - 1).max(0);
+    let y0 = ((card.y * scale).floor() as i32 - 1).max(0);
+    let x1 = ((card.x * scale + card.w * scale).ceil() as i32 + 1).min(width as i32);
+    let y1 = ((card.y * scale + card.h * scale).ceil() as i32 + 1).min(height as i32);
+    if x0 >= x1 || y0 >= y1 {
+        None
+    } else {
+        Some((x0, y0, x1, y1))
     }
 }
 
@@ -1154,6 +1199,7 @@ struct PendingRedraws {
     control: bool,
     settings: bool,
     power: bool,
+    launcher: bool,
     menu: bool,
     lock: bool,
     volume_osd: bool,
@@ -1197,6 +1243,9 @@ struct App {
     power_backdrop: Option<TrayMenuBackdrop>,
     power_pressed: Option<usize>,
     power_anim_active_last: bool,
+    launcher: launcher::LauncherRuntime,
+    launcher_surface: Option<LauncherSurface>,
+    launcher_clipboard_gen: u64,
     lock: lock::LockRuntime,
     volume_osd: VolumeOsd,
     volume_surfaces: Vec<OsdSurface>,
@@ -1280,6 +1329,9 @@ impl App {
             power_backdrop: None,
             power_pressed: None,
             power_anim_active_last: false,
+            launcher: launcher::LauncherRuntime::new(),
+            launcher_surface: None,
+            launcher_clipboard_gen: 0,
             lock: lock::LockRuntime::new(session_lock_manager),
             volume_osd: VolumeOsd::new(Instant::now()),
             volume_surfaces: Vec::new(),
@@ -1395,6 +1447,9 @@ impl App {
         if self.power_surface.is_some() {
             self.redraw_power();
         }
+        if self.launcher_surface.is_some() {
+            self.redraw_launcher();
+        }
         if !self.volume_surfaces.is_empty() {
             self.redraw_osd_surfaces(OsdKind::Volume);
         }
@@ -1476,6 +1531,7 @@ impl App {
         let Some(output) = self.pick_settings_output(screen) else {
             return;
         };
+        self.force_close_launcher_for_panel();
         if !self.toasts.cards().is_empty()
             || !self.toast_surfaces.is_empty()
             || !self.state.notif_popups.is_empty()
@@ -2026,6 +2082,8 @@ impl App {
         self.state.ui.control_open
             || self.state.ui.clock_open
             || self.state.ui.settings_open
+            || self.state.ui.launcher_open
+            || self.state.ui.launcher_close_pending
     }
 
     fn hide_toasts(&mut self, notify: bool) {
@@ -2364,6 +2422,7 @@ impl App {
         let Some(output) = self.pick_settings_output(screen) else {
             return;
         };
+        self.force_close_launcher_for_panel();
         let tab = tab.min(2);
         let now = Instant::now();
         if let Some(surface) = self.clock_surface.as_ref() {
@@ -3103,6 +3162,7 @@ impl App {
         let Some(output) = self.pick_settings_output(screen) else {
             return;
         };
+        self.force_close_launcher_for_panel();
         if self.control_surface.is_some() || self.control_backdrop.is_some() {
             self.finish_close_control_center();
         }
@@ -3373,6 +3433,7 @@ impl App {
         let Some(output) = self.pick_settings_output(None) else {
             return;
         };
+        self.force_close_launcher_for_panel();
         let info = self.output_state.info(&output);
         let output_scale = info.as_ref().map(|i| i.scale_factor).unwrap_or(1).max(1);
         let screen_w = info
@@ -4162,6 +4223,657 @@ impl App {
         surface.card_x = card_x;
         surface.card_y = card_y;
         true
+    }
+
+    fn finish_close_launcher(&mut self) {
+        self.launcher_surface = None;
+        self.launcher = launcher::LauncherRuntime::new();
+        self.launcher_clipboard_gen = self.launcher_clipboard_gen.wrapping_add(1);
+        self.cursor_icon = CursorIcon::Default;
+        unsafe {
+            libc::malloc_trim(0);
+        }
+    }
+
+    fn force_close_launcher_for_panel(&mut self) {
+        let active = self.launcher_surface.is_some()
+            || self.state.ui.launcher_open
+            || self.state.ui.launcher_close_pending;
+        if !active {
+            return;
+        }
+        self.state.ui.launcher_open = false;
+        self.state.ui.launcher_close_pending = false;
+        self.finish_close_launcher();
+        send_daemon(launcher::LauncherCommand::ForceClose.message());
+    }
+
+    fn launcher_input_open(&self) -> bool {
+        self.state.ui.launcher_open
+            && !self.state.locked
+            && !self.launcher.closing
+            && !self.launcher.state.closing
+            && self.launcher_surface.is_some()
+    }
+
+    fn launcher_keyboard_active(&self) -> bool {
+        self.launcher_input_open()
+            && self
+                .launcher_surface
+                .as_ref()
+                .is_some_and(|surface| surface.keyboard_focused && surface.configured)
+    }
+
+    fn launcher_copy_clipboard(&mut self, text: String) {
+        thread::spawn(move || {
+            let mut command = Command::new("wl-copy");
+            let command = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let Ok(mut child) = command.spawn() else {
+                return;
+            };
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+        });
+    }
+
+    fn launcher_request_paste(&mut self) {
+        self.launcher_clipboard_gen = self.launcher_clipboard_gen.wrapping_add(1);
+        let generation = self.launcher_clipboard_gen;
+        let tx = self.event_tx.clone();
+        thread::spawn(move || {
+            let output = Command::new("wl-paste")
+                .arg("--no-newline")
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output();
+            let text = output.ok().filter(|result| result.status.success()).map(|result| {
+                String::from_utf8_lossy(&result.stdout).into_owned()
+            });
+            let _ = tx.send(AppEvent::LauncherClipboard(generation, text));
+        });
+    }
+
+    fn apply_launcher_key_outcome(&mut self, outcome: launcher::KeyOutcome) {
+        if let Some(text) = outcome.clipboard_copy {
+            self.launcher_copy_clipboard(text);
+        }
+        if outcome.clipboard_paste {
+            self.launcher_request_paste();
+        }
+        for command in outcome.commands {
+            send_daemon(command.message());
+        }
+        if outcome.redraw {
+            self.redraw_launcher();
+        }
+    }
+
+    fn apply_launcher_pointer_outcome(&mut self, outcome: launcher::PointerOutcome) {
+        for command in outcome.commands {
+            send_daemon(command.message());
+        }
+        if outcome.redraw {
+            self.redraw_launcher();
+        }
+    }
+
+    fn handle_launcher_key(&mut self, event: &KeyEvent, repeat: bool) {
+        let modifiers = launcher::KeyModifiers {
+            ctrl: self.modifiers.ctrl,
+            shift: self.modifiers.shift,
+            alt: self.modifiers.alt,
+            logo: self.modifiers.logo,
+        };
+        let key = launcher::classify_key(event.keysym, modifiers, event.utf8.as_deref());
+        let now = Instant::now();
+        let outcome = if repeat {
+            self.launcher.repeat_key(key, modifiers.shift, now)
+        } else {
+            self.launcher.press_key(key, modifiers.shift, now)
+        };
+        self.apply_launcher_key_outcome(outcome);
+    }
+
+    fn handle_launcher_key_release(&mut self, event: &KeyEvent) {
+        if event.keysym == Keysym::Return || event.keysym == Keysym::KP_Enter {
+            let outcome = self.launcher.release_enter();
+            self.apply_launcher_key_outcome(outcome);
+        }
+    }
+
+    fn handle_launcher_pointer(&mut self, conn: &Connection, event: &PointerEvent) {
+        let x = event.position.0 as f32;
+        let y = event.position.1 as f32;
+        let Some(layout) = self
+            .launcher_surface
+            .as_ref()
+            .map(|surface| surface.layout.clone())
+        else {
+            return;
+        };
+        let closing = self.launcher.closing || self.launcher.state.closing;
+        if closing {
+            if matches!(event.kind, PointerEventKind::Leave { .. }) {
+                if let Some(surface) = self.launcher_surface.as_mut() {
+                    surface.pointer = (-1.0, -1.0);
+                    surface.hover = None;
+                }
+                self.set_cursor_icon(conn, CursorIcon::Default, true);
+            }
+            return;
+        }
+        match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                let force = matches!(event.kind, PointerEventKind::Enter { .. });
+                if let Some(surface) = self.launcher_surface.as_mut() {
+                    surface.pointer = (x, y);
+                }
+                let hit = layout.hit(x, y);
+                let hover_changed = self.launcher.hover_hit(hit);
+                let surface_changed = self.launcher_surface.as_mut().map_or(false, |surface| {
+                    let changed = surface.hover != Some(hit);
+                    surface.hover = Some(hit);
+                    changed
+                });
+                if hover_changed || surface_changed {
+                    self.redraw_launcher();
+                }
+                let cursor = if launcher::hit_uses_pointer(hit) {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                };
+                self.set_cursor_icon(conn, cursor, force);
+            }
+            PointerEventKind::Leave { .. } => {
+                let had_mouse_hold = self
+                    .launcher
+                    .state
+                    .hold
+                    .as_ref()
+                    .is_some_and(|hold| hold.source == launcher::state::HoldSource::Mouse);
+                let hover_changed = self.launcher.state.clear_hover();
+                let surface_changed = self.launcher_surface.as_mut().map_or(false, |surface| {
+                    let changed = surface.hover.is_some() || surface.pointer != (-1.0, -1.0);
+                    surface.pointer = (-1.0, -1.0);
+                    surface.hover = None;
+                    changed
+                });
+                if hover_changed || had_mouse_hold || surface_changed {
+                    self.redraw_launcher();
+                }
+                self.set_cursor_icon(conn, CursorIcon::Default, true);
+            }
+            PointerEventKind::Press { button, .. } => {
+                if button != 272 {
+                    return;
+                }
+                if let Some(surface) = self.launcher_surface.as_mut() {
+                    surface.pointer = (x, y);
+                }
+                let hit = layout.hit(x, y);
+                if hit == launcher::render::LauncherHit::Search {
+                    let scale = self
+                        .launcher_surface
+                        .as_ref()
+                        .map(|surface| surface.scale.render_scale())
+                        .unwrap_or(1.0);
+                    let text_rect = layout.search_text;
+                    let scroll = launcher::render::search_text_scroll(
+                        &self.fonts,
+                        scale,
+                        &self.launcher.state,
+                        text_rect.w,
+                    );
+                    let local_x = x - text_rect.x + scroll;
+                    let scale = if scale.is_finite() && scale > 0.0 {
+                        scale
+                    } else {
+                        1.0
+                    };
+                    let changed = {
+                        let fonts = &self.fonts;
+                        self.launcher.state.set_cursor_from_x(local_x, |ch| {
+                            launcher::render::text_char_advance(fonts, scale, ch)
+                        })
+                    };
+                    if changed {
+                        self.redraw_launcher();
+                    }
+                }
+                let outcome = self.launcher.press_hit(hit, Instant::now());
+                self.apply_launcher_pointer_outcome(outcome);
+            }
+            PointerEventKind::Release { button, .. } => {
+                if button != 272 {
+                    return;
+                }
+                let hit = layout.hit(x, y);
+                let outcome = self.launcher.release_hit(hit);
+                self.apply_launcher_pointer_outcome(outcome);
+            }
+            PointerEventKind::Axis { vertical, .. } => {
+                if vertical.is_none() || !layout.list.contains(x, y) {
+                    return;
+                }
+                let notches = if vertical.value120 != 0 {
+                    vertical.value120 as f32 / 120.0
+                } else if vertical.discrete != 0 {
+                    vertical.discrete as f32
+                } else if vertical.absolute != 0.0 {
+                    vertical.absolute as f32 / 10.0
+                } else {
+                    0.0
+                };
+                let delta = notches * 40.0;
+                if delta == 0.0 {
+                    return;
+                }
+                let now = Instant::now();
+                if !self.launcher.wheel_scroll(delta, now) {
+                    return;
+                }
+                self.redraw_launcher();
+                let layout = self
+                    .launcher_surface
+                    .as_ref()
+                    .map(|surface| surface.layout.clone())
+                    .unwrap_or_default();
+                let hit = layout.hit(x, y);
+                let hover_changed = self.launcher.hover_hit(hit);
+                if let Some(surface) = self.launcher_surface.as_mut() {
+                    surface.pointer = (x, y);
+                    surface.hover = Some(hit);
+                }
+                if hover_changed {
+                    self.redraw_launcher();
+                }
+                let cursor = if launcher::hit_uses_pointer(hit) {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                };
+                self.set_cursor_icon(conn, cursor, false);
+            }
+        }
+    }
+
+    fn close_other_overlays_for_launcher(&mut self) {
+        if self.clock_surface.is_some() || self.clock_backdrop.is_some() {
+            self.finish_close_clock_menu();
+            send_daemon(serde_json::json!({"op": "ui.clock.close"}));
+        }
+        if self.control_surface.is_some() || self.control_backdrop.is_some() {
+            self.finish_close_control_center();
+            send_daemon(serde_json::json!({"op": "ui.control.close"}));
+        }
+        if self.settings_surface.is_some() || self.settings_backdrop.is_some() {
+            self.finish_close_settings_menu();
+            send_daemon(serde_json::json!({"op": "settings.set", "open": false}));
+        }
+        if self.power_surface.is_some() || self.power_backdrop.is_some() {
+            self.finish_close_power_menu();
+            send_daemon(serde_json::json!({"op": "ui.power.forceClose"}));
+        }
+        if self.menu.is_some() || self.menu_surface.is_some() || self.menu_backdrop.is_some() {
+            self.close_tray_menu();
+        }
+        if !self.toasts.cards().is_empty()
+            || !self.toast_surfaces.is_empty()
+            || !self.state.notif_popups.is_empty()
+        {
+            self.hide_toasts(true);
+        }
+    }
+
+    fn create_launcher_surface(&mut self, qh: &QueueHandle<App>) -> bool {
+        let Some(output) = self.pick_settings_output(None) else {
+            return false;
+        };
+        let info = self.output_state.info(&output);
+        let output_scale = info
+            .as_ref()
+            .map(|i| i.scale_factor)
+            .unwrap_or(1)
+            .max(1);
+        let surface = self.compositor_state.create_surface(qh);
+        let scale = self.create_scale_state(&surface, qh, output_scale);
+        let background = self.background_effect.get_background_effect(&surface, qh).ok();
+        let layer = self.layer_shell.create_layer_surface(
+            qh,
+            surface,
+            Layer::Overlay,
+            Some("sharkshell-launcher"),
+            Some(&output),
+        );
+        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        layer.set_exclusive_zone(-1);
+        layer.set_size(0, 0);
+        layer.commit();
+        let Ok(pool) = SlotPool::new(256, &self.shm) else {
+            return false;
+        };
+        self.launcher_surface = Some(LauncherSurface {
+            output,
+            layer,
+            background,
+            blur_applied: false,
+            blur_shape: None,
+            pool,
+            buffers: SurfaceBuffers::new(),
+            buffer_dirty: [None, None],
+            width: 0,
+            height: 0,
+            scale,
+            configured: false,
+            layout: launcher::render::LauncherLayout::default(),
+            card_cache: None,
+            cache_clean: false,
+            pointer: (-1.0, -1.0),
+            hover: None,
+            applied_input: None,
+            keyboard_focused: false,
+        });
+        true
+    }
+
+    fn update_launcher_blur(&mut self, shape: Option<BlurShape>) {
+        let supported = self
+            .background_effect
+            .capabilities()
+            .map(|caps| caps.contains(BackgroundEffectCapability::Blur))
+            .unwrap_or(false);
+        let Some(surface) = self.launcher_surface.as_ref() else {
+            return;
+        };
+        let shape = if supported { shape } else { None };
+        let want = shape.is_some();
+        if surface.blur_applied == want && surface.blur_shape == shape {
+            return;
+        }
+        let Some(background) = surface.background.clone() else {
+            return;
+        };
+        if want {
+            set_blur_shape(&self.compositor_state, &background, shape);
+        } else {
+            background.set_blur_region(None);
+        }
+        if let Some(surface) = self.launcher_surface.as_mut() {
+            surface.blur_applied = want;
+            surface.blur_shape = if want { shape } else { None };
+        }
+    }
+
+    fn redraw_launcher(&mut self) -> bool {
+        self.redraw_launcher_inner()
+    }
+
+    fn redraw_launcher_animation(&mut self) -> bool {
+        self.redraw_launcher_inner()
+    }
+
+    fn redraw_launcher_inner(&mut self) -> bool {
+        let now = Instant::now();
+        let Some((surface_w, surface_h, scale, full_w, full_h)) =
+            self.launcher_surface.as_ref().and_then(|s| {
+                if !s.configured || s.width == 0 || s.height == 0 {
+                    None
+                } else {
+                    let scale = s.scale.render_scale();
+                    let full_w = (s.width as f32 * scale).round().max(1.0) as u32;
+                    let full_h = (s.height as f32 * scale).round().max(1.0) as u32;
+                    Some((s.width as f32, s.height as f32, scale, full_w, full_h))
+                }
+            })
+        else {
+            return false;
+        };
+        let index = {
+            let Some(surface) = self.launcher_surface.as_mut() else {
+                return false;
+            };
+            match surface.buffers.acquire(&mut surface.pool, full_w, full_h) {
+                Some(index) => index,
+                None => return false,
+            }
+        };
+        if self
+            .launcher_surface
+            .as_ref()
+            .is_some_and(|s| s.configured)
+            && self.launcher.open_pending
+        {
+            self.launcher.surface_ready(now);
+        }
+        let offset = self.launcher.card_offset(now);
+        let reuse = self
+            .launcher_surface
+            .as_mut()
+            .and_then(|s| s.card_cache.take());
+        let focused = !self.launcher.closing && !self.state.locked;
+        let (pixmap, layout) = launcher::render::draw_launcher(
+            &self.launcher.state,
+            &self.state.theme,
+            &self.fonts,
+            &mut self.icons,
+            surface_w,
+            surface_h,
+            scale,
+            now,
+            offset,
+            focused,
+            reuse,
+        );
+        let blur = launcher::launcher_blur(
+            self.state.theme.transparent,
+            self.state.locked,
+            offset,
+            &layout,
+            self.state.theme.shape_extra_large(),
+        )
+        .and_then(|blur| BlurShape::rounded(blur.x, blur.y, blur.w, blur.h, blur.radius));
+        self.update_launcher_blur(blur);
+        let Some(surface) = self.launcher_surface.as_mut() else {
+            return false;
+        };
+        surface.layout = layout;
+        surface.card_cache = Some(pixmap);
+        let old_rect = surface.buffer_dirty[index];
+        let card_rect = launcher_card_pixel_rect(&surface.layout, scale, full_w, full_h);
+        let patch = {
+            let LauncherSurface {
+                buffers,
+                pool,
+                card_cache,
+                ..
+            } = surface;
+            let Some(canvas) = buffers.canvas(index, pool) else {
+                return false;
+            };
+            let Some(frame) = card_cache.as_ref() else {
+                return false;
+            };
+            blit_card_to_shm(canvas, full_w, full_h, frame, 0, 0, 1.0);
+            card_rect
+        };
+        let damage = if old_rect.is_none() {
+            Some((0, 0, full_w as i32, full_h as i32))
+        } else {
+            match (old_rect, patch) {
+                (Some(a), Some(b)) => {
+                    Some((a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+                }
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            }
+        };
+        let input_key = (surface.width, surface.height);
+        let wl = surface.layer.wl_surface();
+        if let Some(viewport) = &surface.scale.viewport {
+            viewport.set_destination(surface.width.max(1) as i32, surface.height.max(1) as i32);
+            wl.set_buffer_scale(1);
+        } else {
+            wl.set_buffer_scale(surface.scale.scale_factor.max(1));
+        }
+        if surface.applied_input != Some(input_key) {
+            if let Ok(region) = Region::new(&self.compositor_state) {
+                region.add(
+                    0,
+                    0,
+                    surface.width.max(1) as i32,
+                    surface.height.max(1) as i32,
+                );
+                wl.set_input_region(Some(region.wl_region()));
+                surface.applied_input = Some(input_key);
+            }
+        }
+        if let Some((x0, y0, x1, y1)) = damage {
+            if x1 > x0 && y1 > y0 {
+                wl.damage_buffer(x0, y0, x1 - x0, y1 - y0);
+            }
+        }
+        if !surface.buffers.attach(index, &wl) {
+            return false;
+        }
+        surface.layer.commit();
+        surface.buffer_dirty[index] = patch;
+        true
+    }
+
+    fn sync_launcher(&mut self, qh: &QueueHandle<App>) {
+        let now = Instant::now();
+        let open = self.state.ui.launcher_open;
+        let pending = self.state.ui.launcher_close_pending;
+        if self.state.locked {
+            self.finish_close_launcher();
+            if open || pending {
+                send_daemon(serde_json::json!({"op": "ui.launcher.forceClose"}));
+            }
+            return;
+        }
+        if !open && !pending {
+            if self.launcher_surface.is_some() || self.launcher.closing {
+                self.finish_close_launcher();
+            }
+            return;
+        }
+        if self.launcher_surface.is_none() {
+            if open {
+                self.close_other_overlays_for_launcher();
+            }
+            if !self.create_launcher_surface(qh) {
+                return;
+            }
+            if open {
+                self.launcher.open_fresh(now);
+                send_daemon(serde_json::json!({"op": "launcher.search", "query": ""}));
+            } else {
+                self.launcher.reset_for_close(now);
+            }
+            if self
+                .launcher_surface
+                .as_ref()
+                .is_some_and(|s| s.configured)
+            {
+                self.launcher.surface_ready(now);
+            }
+            self.redraw_launcher();
+            return;
+        }
+        if open {
+            if self.launcher.closing || self.launcher.state.closing {
+                let ready = self
+                    .launcher_surface
+                    .as_ref()
+                    .is_some_and(|s| s.configured);
+                self.launcher.reopen(now, ready);
+                send_daemon(serde_json::json!({"op": "launcher.search", "query": ""}));
+                self.redraw_launcher();
+            }
+        } else if pending && !self.launcher.closing {
+            self.launcher.request_close(now);
+            self.redraw_launcher();
+        }
+    }
+
+    fn tick_launcher(&mut self, qh: &QueueHandle<App>, now: Instant) -> (bool, Option<Duration>) {
+        let wants_sync = if self.state.locked {
+            self.launcher_surface.is_some()
+        } else {
+            self.state.ui.launcher_open
+                || self.state.ui.launcher_close_pending
+                || self.launcher_surface.is_some()
+        };
+        if wants_sync {
+            self.sync_launcher(qh);
+        }
+        if self.launcher_surface.is_none() {
+            return (false, None);
+        }
+        if self
+            .launcher_surface
+            .as_ref()
+            .is_some_and(|s| s.configured)
+            && self.launcher.open_pending
+        {
+            self.launcher.surface_ready(now);
+        }
+        let outcome = self.launcher.state.tick(now);
+        for command in launcher::tick_commands(&outcome) {
+            send_daemon(command.message());
+        }
+        let mut animating = false;
+        if self.launcher.closing {
+            let done = self.launcher.close_anim_finished(now);
+            if done {
+                if !self.state.ui.launcher_open && !self.state.ui.launcher_close_pending {
+                    self.finish_close_launcher();
+                    return (false, None);
+                }
+            } else {
+                self.redraw_launcher_animation();
+                animating = self.launcher_surface.is_some();
+            }
+        } else {
+            let ready = self
+                .launcher_surface
+                .as_ref()
+                .is_some_and(|s| s.configured);
+            let spatial_active =
+                ready && (self.launcher.open_pending || self.launcher.card_animating(now));
+            if spatial_active || outcome.redraw {
+                self.redraw_launcher_inner();
+            }
+            let still_spatial = self
+                .launcher_surface
+                .as_ref()
+                .is_some_and(|s| s.configured)
+                && (self.launcher.open_pending || self.launcher.card_animating(now));
+            let hold_active = self.launcher.state.hold.as_ref().is_some_and(|hold| {
+                !hold.fired
+                    && matches!(
+                        hold.source,
+                        launcher::state::HoldSource::Kbd | launcher::state::HoldSource::Mouse
+                    )
+            });
+            animating = still_spatial
+                || hold_active
+                || self.launcher.state.has_active_animation(now);
+        }
+        let delay = outcome.deadline.map(|deadline| {
+            deadline
+                .saturating_duration_since(now)
+                .max(Duration::from_millis(1))
+        });
+        (animating, delay)
     }
 
     fn redraw_control_backdrop(&mut self) {
@@ -5405,6 +6117,8 @@ impl App {
                 let value = filtered.as_ref().unwrap_or(&value);
                 let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
                 let theme_like = matches!(kind, "theme" | "transparency" | "corner");
+                let old_launcher_open = self.state.ui.launcher_open;
+                let old_launcher_pending = self.state.ui.launcher_close_pending;
                 let old_theme_icon = self.state.theme.icon_theme.clone();
                 let old_theme = theme_like.then(|| self.state.theme.clone());
                 let old_ui = (kind == "bar_ui").then(|| self.state.ui.clone());
@@ -5453,6 +6167,8 @@ impl App {
                 let old_vis_follow = self.state.vis_follow_music;
                 let settings_changed = self.settings.apply_message(value);
                 let state_changed = self.state.apply_message(value);
+                let launcher_ui_changed = old_launcher_open != self.state.ui.launcher_open
+                    || old_launcher_pending != self.state.ui.launcher_close_pending;
                 let theme_changed = old_theme
                     .as_ref()
                     .is_some_and(|old| old != &self.state.theme);
@@ -5558,6 +6274,17 @@ impl App {
                 }
                 let media_position_only = kind == "media" && !media_content_changed;
                 if state_changed && !media_position_only {
+                    if kind == "launcher" {
+                        let now = Instant::now();
+                        self.launcher.state.results_changed(
+                            &self.state.launcher_results,
+                            &self.state.launcher_pinned_ids,
+                            now,
+                        );
+                        if self.launcher_surface.is_some() {
+                            self.pending.launcher = true;
+                        }
+                    }
                     if theme_icon_changed {
                         self.icons.clear();
                         self.resolve_tray_views();
@@ -5633,7 +6360,16 @@ impl App {
                         self.pending.menu = true;
                     }
                 }
+                if ((kind == "ui_state" || kind == "bar_ui")
+                    && (launcher_ui_changed || old_lock != self.state.locked))
+                    || (kind == "bar_lock" && old_lock != self.state.locked)
+                {
+                    self.sync_launcher(qh);
+                }
                 if theme_changed {
+                    if self.launcher_surface.is_some() {
+                        self.pending.launcher = true;
+                    }
                     if !self.volume_surfaces.is_empty() {
                         self.pending.volume_osd = true;
                     }
@@ -5854,6 +6590,22 @@ impl App {
             AppEvent::LockAvatarLoaded(generation, key, result) => {
                 self.lock_handle_avatar_loaded(generation, key, result);
             }
+            AppEvent::LauncherClipboard(generation, text) => {
+                if !launcher::accept_clipboard_result(
+                    generation,
+                    self.launcher_clipboard_gen,
+                    self.launcher_input_open(),
+                ) {
+                    return;
+                }
+                let Some(text) = text else {
+                    return;
+                };
+                let now = Instant::now();
+                if self.launcher.state.paste_text(&text, now) {
+                    self.redraw_launcher();
+                }
+            }
         }
     }
 
@@ -5886,6 +6638,9 @@ impl App {
         }
         if pending.power {
             self.redraw_power();
+        }
+        if pending.launcher {
+            self.redraw_launcher();
         }
         if pending.menu && self.menu.is_some() {
             self.redraw_menu_and_refresh();
@@ -6143,6 +6898,7 @@ impl App {
         {
             power_animating = self.sync_power_menu(qh, now);
         }
+        let (launcher_animating, launcher_delay) = self.tick_launcher(qh, now);
         let settings_gen = crate::settings::generation();
         if settings_gen != self.last_settings_gen {
             self.last_settings_gen = settings_gen;
@@ -6392,6 +7148,12 @@ impl App {
             delay = delay.min(frame_delay());
         }
         if power_animating {
+            delay = delay.min(frame_delay());
+        }
+        if let Some(launcher_delay) = launcher_delay {
+            delay = delay.min(launcher_delay);
+        }
+        if launcher_animating {
             delay = delay.min(frame_delay());
         }
         if let Some(scan_delay) = control_scan_delay {
@@ -7946,6 +8708,17 @@ impl OutputHandler for App {
                     changed = true;
                 }
             }
+            if self
+                .launcher_surface
+                .as_ref()
+                .map_or(false, |s| s.output == output)
+            {
+                if let Some(surface) = self.launcher_surface.as_mut() {
+                    if surface.scale.set_output_scale(info.scale_factor) {
+                        changed = true;
+                    }
+                }
+            }
             for s in &mut self.toast_surfaces {
                 if s.output == output {
                     if s.scale.set_output_scale(info.scale_factor) {
@@ -8138,6 +8911,9 @@ impl OutputHandler for App {
                 if self.power_surface.is_some() {
                     self.redraw_power();
                 }
+                if self.launcher_surface.is_some() {
+                    self.redraw_launcher();
+                }
                 if !self.volume_surfaces.is_empty() {
                     self.redraw_osd_surfaces(OsdKind::Volume);
                 }
@@ -8245,11 +9021,34 @@ impl OutputHandler for App {
         {
             self.cursor_icon = CursorIcon::Default;
         }
+        if self
+            .launcher_surface
+            .as_ref()
+            .map_or(false, |s| s.output == output)
+        {
+            self.finish_close_launcher();
+            if !self.state.locked
+                && (self.state.ui.launcher_open || self.state.ui.launcher_close_pending)
+            {
+                self.sync_launcher(qh);
+            }
+        }
     }
 }
 
 impl LayerShellHandler for App {
     fn closed(&mut self, _conn: &Connection, qh: &QueueHandle<Self>, layer: &LayerSurface) {
+        if self
+            .launcher_surface
+            .as_ref()
+            .map_or(false, |s| s.layer.wl_surface() == layer.wl_surface())
+        {
+            self.finish_close_launcher();
+            if self.state.ui.launcher_open || self.state.ui.launcher_close_pending {
+                send_daemon(serde_json::json!({"op": "ui.launcher.forceClose"}));
+            }
+            return;
+        }
         if self
             .power_surface
             .as_ref()
@@ -8378,6 +9177,46 @@ impl LayerShellHandler for App {
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
+        if self
+            .launcher_surface
+            .as_ref()
+            .map_or(false, |s| s.layer.wl_surface() == layer.wl_surface())
+        {
+            let info = self
+                .launcher_surface
+                .as_ref()
+                .and_then(|s| self.output_state.info(&s.output));
+            let output_scale = info
+                .as_ref()
+                .map(|i| i.scale_factor)
+                .unwrap_or(1)
+                .max(1);
+            let logical = info.as_ref().and_then(|i| i.logical_size);
+            let default_w = logical.map(|(w, _)| w as u32).unwrap_or(1280).max(1);
+            let default_h = logical.map(|(_, h)| h as u32).unwrap_or(720).max(1);
+            let new_w = if configure.new_size.0 > 0 {
+                configure.new_size.0
+            } else {
+                default_w
+            };
+            let new_h = if configure.new_size.1 > 0 {
+                configure.new_size.1
+            } else {
+                default_h
+            };
+            if let Some(surface) = self.launcher_surface.as_mut() {
+                surface.scale.set_output_scale(output_scale);
+                surface.width = new_w.max(1);
+                surface.height = new_h.max(1);
+                surface.configured = true;
+            }
+            let now = Instant::now();
+            if self.launcher.open_pending {
+                self.launcher.surface_ready(now);
+            }
+            self.redraw_launcher();
+            return;
+        }
         if let Some(index) = self
             .toast_surfaces
             .iter()
@@ -8958,6 +9797,14 @@ impl PointerHandler for App {
         events: &[PointerEvent],
     ) {
         for event in events {
+            let is_launcher_surface = self
+                .launcher_surface
+                .as_ref()
+                .map_or(false, |s| s.layer.wl_surface() == &event.surface);
+            if is_launcher_surface {
+                self.handle_launcher_pointer(conn, event);
+                continue;
+            }
             if self.lock_pointer_event(conn, event) {
                 continue;
             }
@@ -9163,6 +10010,13 @@ impl KeyboardHandler for App {
         _raw: &[u32],
         _keysyms: &[Keysym],
     ) {
+        let is_launcher = self
+            .launcher_surface
+            .as_ref()
+            .map_or(false, |s| s.layer.wl_surface() == surface);
+        if let Some(surface) = self.launcher_surface.as_mut() {
+            surface.keyboard_focused = is_launcher;
+        }
         self.lock_keyboard_enter(surface);
     }
 
@@ -9171,9 +10025,23 @@ impl KeyboardHandler for App {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
-        _surface: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         _serial: u32,
     ) {
+        let is_launcher = self
+            .launcher_surface
+            .as_ref()
+            .map_or(false, |s| s.layer.wl_surface() == surface);
+        if is_launcher {
+            if let Some(surface) = self.launcher_surface.as_mut() {
+                surface.keyboard_focused = false;
+            }
+            let had_hold = self.launcher.state.hold.is_some();
+            self.launcher.state.cancel_hold();
+            if had_hold {
+                self.redraw_launcher();
+            }
+        }
     }
 
     fn press_key(
@@ -9186,6 +10054,10 @@ impl KeyboardHandler for App {
     ) {
         if self.lock_input_active() {
             self.lock_key_press(conn, qh, &event);
+            return;
+        }
+        if self.launcher_keyboard_active() {
+            self.handle_launcher_key(&event, false);
             return;
         }
         if self.power_surface.is_some() {
@@ -9219,6 +10091,10 @@ impl KeyboardHandler for App {
     ) {
         if self.lock_input_active() {
             self.lock_key_repeat(conn, &event);
+            return;
+        }
+        if self.launcher_keyboard_active() {
+            self.handle_launcher_key(&event, true);
         }
     }
 
@@ -9232,6 +10108,10 @@ impl KeyboardHandler for App {
     ) {
         if self.lock_input_active() {
             self.lock_key_release(&event);
+            return;
+        }
+        if self.launcher_keyboard_active() {
+            self.handle_launcher_key_release(&event);
             return;
         }
         if self.clock_surface.is_some()
@@ -9279,6 +10159,9 @@ impl BackgroundEffectHandler for App {
         }
         if self.power_surface.is_some() {
             self.redraw_power();
+        }
+        if self.launcher_surface.is_some() {
+            self.redraw_launcher();
         }
         if !self.volume_surfaces.is_empty() {
             self.redraw_osd_surfaces(OsdKind::Volume);

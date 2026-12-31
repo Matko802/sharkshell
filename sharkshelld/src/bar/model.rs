@@ -160,6 +160,15 @@ impl Theme {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LauncherResult {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+    pub exec_string: String,
+    pub positions: Vec<usize>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BarUi {
     pub bar_enabled: bool,
@@ -175,6 +184,8 @@ pub struct BarUi {
     pub menu_open: bool,
     pub power_open: bool,
     pub power_close_pending: bool,
+    pub launcher_open: bool,
+    pub launcher_close_pending: bool,
 }
 
 impl Default for BarUi {
@@ -193,6 +204,8 @@ impl Default for BarUi {
             menu_open: false,
             power_open: false,
             power_close_pending: false,
+            launcher_open: false,
+            launcher_close_pending: false,
         }
     }
 }
@@ -455,6 +468,9 @@ pub struct DaemonState {
     pub settings_invalid: bool,
     pub settings_revision: i64,
     pub settings_data: Value,
+    pub launcher_pinned_ids: Vec<String>,
+    pub launcher_query: String,
+    pub launcher_results: Vec<LauncherResult>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -584,6 +600,9 @@ impl Default for DaemonState {
             settings_invalid: false,
             settings_revision: 0,
             settings_data: Value::Object(serde_json::Map::new()),
+            launcher_pinned_ids: Vec::new(),
+            launcher_query: String::new(),
+            launcher_results: Vec::new(),
         }
     }
 }
@@ -879,6 +898,14 @@ impl DaemonState {
                     .get("menu_open")
                     .and_then(Value::as_bool)
                     .unwrap_or(self.ui.menu_open);
+                self.ui.launcher_open = msg
+                    .get("launcher_open")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(self.ui.launcher_open);
+                self.ui.launcher_close_pending = msg
+                    .get("launcher_close_pending")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(self.ui.launcher_close_pending);
                 true
             }
             "bar_lock" => {
@@ -890,6 +917,8 @@ impl DaemonState {
                 let old_locked = self.locked;
                 let old_power_open = self.ui.power_open;
                 let old_power_pending = self.ui.power_close_pending;
+                let old_launcher_open = self.ui.launcher_open;
+                let old_launcher_pending = self.ui.launcher_close_pending;
                 if let Some(next) = msg.get("control_slider_drags").and_then(Value::as_i64) {
                     self.control_slider_drags = next;
                 }
@@ -902,10 +931,76 @@ impl DaemonState {
                 if let Some(pending) = msg.get("power_close_pending").and_then(Value::as_bool) {
                     self.ui.power_close_pending = pending;
                 }
+                if let Some(open) = msg.get("launcher_open").and_then(Value::as_bool) {
+                    self.ui.launcher_open = open;
+                }
+                if let Some(pending) = msg.get("launcher_close_pending").and_then(Value::as_bool) {
+                    self.ui.launcher_close_pending = pending;
+                }
                 self.control_slider_drags != old_slider
                     || self.locked != old_locked
                     || self.ui.power_open != old_power_open
                     || self.ui.power_close_pending != old_power_pending
+                    || self.ui.launcher_open != old_launcher_open
+                    || self.ui.launcher_close_pending != old_launcher_pending
+            }
+            "launcher" => {
+                let old_pins = std::mem::take(&mut self.launcher_pinned_ids);
+                let old_query = std::mem::take(&mut self.launcher_query);
+                let old_results = std::mem::take(&mut self.launcher_results);
+                self.launcher_pinned_ids = msg
+                    .get("pinnedIds")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.launcher_query = msg
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                self.launcher_results = msg
+                    .get("results")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter(|item| item.is_object())
+                            .map(|item| {
+                                let text = |key: &str| {
+                                    item.get(key)
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string()
+                                };
+                                let positions = item
+                                    .get("positions")
+                                    .and_then(Value::as_array)
+                                    .map(|values| {
+                                        values
+                                            .iter()
+                                            .filter_map(Value::as_u64)
+                                            .filter_map(|value| usize::try_from(value).ok())
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                LauncherResult {
+                                    id: text("id"),
+                                    name: text("name"),
+                                    icon: text("icon"),
+                                    exec_string: text("execString"),
+                                    positions,
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                old_pins != self.launcher_pinned_ids
+                    || old_query != self.launcher_query
+                    || old_results != self.launcher_results
             }
             "bar_notif" => {
                 self.notif_count = msg
@@ -2691,6 +2786,131 @@ mod tests {
             "action": "setBlur",
             "args": []
         })));
+    }
+
+    #[test]
+    fn launcher_snapshot_parses_results_and_pins() {
+        let mut state = DaemonState::default();
+        assert!(state.apply_message(&json!({
+            "type": "launcher",
+            "pinnedIds": ["firefox.desktop", "kitty.desktop", 7],
+            "query": "fire",
+            "results": [
+                {
+                    "id": "firefox.desktop",
+                    "name": "Firefox",
+                    "icon": "firefox",
+                    "execString": "firefox %u",
+                    "positions": [0, 1, 2, 3, -1, "bad", 1.5]
+                },
+                {"name": "Fallback"}
+            ]
+        })));
+        assert_eq!(
+            state.launcher_pinned_ids,
+            vec!["firefox.desktop".to_string(), "kitty.desktop".to_string()]
+        );
+        assert_eq!(state.launcher_query, "fire");
+        assert_eq!(
+            state.launcher_results,
+            vec![
+                LauncherResult {
+                    id: "firefox.desktop".to_string(),
+                    name: "Firefox".to_string(),
+                    icon: "firefox".to_string(),
+                    exec_string: "firefox %u".to_string(),
+                    positions: vec![0, 1, 2, 3],
+                },
+                LauncherResult {
+                    id: String::new(),
+                    name: "Fallback".to_string(),
+                    icon: String::new(),
+                    exec_string: String::new(),
+                    positions: Vec::new(),
+                },
+            ]
+        );
+        let same = json!({
+            "type": "launcher",
+            "pinnedIds": ["firefox.desktop", "kitty.desktop"],
+            "query": "fire",
+            "results": [
+                {
+                    "id": "firefox.desktop",
+                    "name": "Firefox",
+                    "icon": "firefox",
+                    "execString": "firefox %u",
+                    "positions": [0, 1, 2, 3]
+                },
+                {"name": "Fallback"}
+            ]
+        });
+        assert!(!state.apply_message(&same));
+        assert!(state.apply_message(&json!({
+            "type": "launcher",
+            "pinnedIds": [],
+            "query": "",
+            "results": [{"id": "kitty.desktop", "name": "Kitty"}]
+        })));
+        assert_eq!(state.launcher_results.len(), 1);
+        assert_eq!(state.launcher_results[0].name, "Kitty");
+        assert!(state.launcher_pinned_ids.is_empty());
+    }
+
+    #[test]
+    fn launcher_snapshot_defaults_and_skips_malformed_entries() {
+        let mut state = DaemonState::default();
+        assert!(state.apply_message(&json!({
+            "type": "launcher",
+            "pinnedIds": "bad",
+            "results": [null, 3, "text", {}, {"positions": "bad", "name": 5}]
+        })));
+        assert!(state.launcher_pinned_ids.is_empty());
+        assert_eq!(state.launcher_query, "");
+        assert_eq!(state.launcher_results.len(), 2);
+        assert!(state.launcher_results[0].name.is_empty());
+        assert!(state.launcher_results[1].positions.is_empty());
+        assert!(state.apply_message(&json!({"type": "launcher"})));
+        assert!(state.launcher_results.is_empty());
+        assert!(!state.apply_message(&json!({"type": "launcher"})));
+    }
+
+    #[test]
+    fn launcher_ui_fields_parse_from_ui_state_and_bar_ui() {
+        let mut state = DaemonState::default();
+        assert!(state.apply_message(&json!({
+            "type": "ui_state",
+            "launcher_open": true,
+            "launcher_close_pending": false
+        })));
+        assert!(state.ui.launcher_open);
+        assert!(!state.ui.launcher_close_pending);
+        assert!(!state.apply_message(&json!({
+            "type": "ui_state",
+            "launcher_open": true,
+            "launcher_close_pending": false
+        })));
+        assert!(state.apply_message(&json!({
+            "type": "ui_state",
+            "launcher_open": false,
+            "launcher_close_pending": true
+        })));
+        assert!(!state.ui.launcher_open);
+        assert!(state.ui.launcher_close_pending);
+        assert!(state.apply_message(&json!({
+            "type": "bar_ui",
+            "launcher_open": true,
+            "launcher_close_pending": false
+        })));
+        assert!(state.ui.launcher_open);
+        assert!(!state.ui.launcher_close_pending);
+        assert!(state.apply_message(&json!({
+            "type": "bar_ui",
+            "launcher_open": false,
+            "launcher_close_pending": true
+        })));
+        assert!(!state.ui.launcher_open);
+        assert!(state.ui.launcher_close_pending);
     }
 
     #[test]
