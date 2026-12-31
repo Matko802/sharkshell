@@ -382,13 +382,11 @@ impl IconCache {
             return cached.clone();
         }
         let rendered = self.resolve_themed(name, px).map(Rc::new);
-        if rendered.is_some() {
-            if self.by_name.len() >= 512 {
-                self.by_name.clear();
-                self.by_name.shrink_to_fit();
-            }
-            self.by_name.insert(key, rendered.clone());
+        if self.by_name.len() >= 512 {
+            self.by_name.clear();
+            self.by_name.shrink_to_fit();
         }
+        self.by_name.insert(key, rendered.clone());
         rendered
     }
 
@@ -409,15 +407,51 @@ impl IconCache {
     }
 
     fn resolve_themed(&mut self, name: &str, px: u32) -> Option<Pixmap> {
+        if let Some(raw) = name.strip_prefix("file://") {
+            let path = PathBuf::from(raw);
+            if path.is_file() {
+                if let Some(pix) = render_icon_file(&path, px) {
+                    return Some(pix);
+                }
+            }
+        }
         if name.starts_with('/') {
             let path = PathBuf::from(name);
             if path.is_file() {
-                return render_icon_file(&path, px);
+                if let Some(pix) = render_icon_file(&path, px) {
+                    return Some(pix);
+                }
             }
         }
+        let mut names = vec![name];
+        if let Some(stem) = icon_stem(name) {
+            names.push(stem);
+        }
         let themes = self.icon_themes();
-        for theme in &themes {
-            if let Some(path) = self.lookup_in_theme(theme, name) {
+        for candidate in &names {
+            for theme in &themes {
+                if let Some(path) = self.lookup_in_theme(theme, candidate) {
+                    if let Some(pix) = render_icon_file(&path, px) {
+                        return Some(pix);
+                    }
+                }
+            }
+            let dirs = pixmap_dirs();
+            if let Some(path) = find_pixmap_file(&dirs, candidate) {
+                if let Some(pix) = render_icon_file(&path, px) {
+                    return Some(pix);
+                }
+            }
+        }
+        for candidate in &names {
+            for theme in &themes {
+                for path in self.prefixed_paths(theme, candidate) {
+                    if let Some(pix) = render_icon_file(&path, px) {
+                        return Some(pix);
+                    }
+                }
+            }
+            for path in find_prefixed_pixmap_files(&pixmap_dirs(), candidate) {
                 if let Some(pix) = render_icon_file(&path, px) {
                     return Some(pix);
                 }
@@ -441,6 +475,11 @@ impl IconCache {
                 for fallback in ["sharkshell-material", "Adwaita", "hicolor"] {
                     if !seen.contains(fallback) {
                         queue.push_back(fallback.to_string());
+                    }
+                }
+                for installed in installed_icon_themes() {
+                    if !seen.contains(&installed) {
+                        queue.push_back(installed);
                     }
                 }
                 continue;
@@ -469,21 +508,41 @@ impl IconCache {
         out
     }
 
-    fn lookup_in_theme(&mut self, theme: &str, name: &str) -> Option<PathBuf> {
-        if !self.theme_index.contains_key(theme) {
-            let mut index = HashMap::new();
-            for base in icon_base_dirs() {
-                let root = base.join(theme);
-                if root.is_dir() {
-                    walk_icons(&root, &mut index, 0);
-                }
-            }
-            self.theme_index.insert(theme.to_string(), index);
+    fn ensure_theme_index(&mut self, theme: &str) {
+        if self.theme_index.contains_key(theme) {
+            return;
         }
+        let mut index = HashMap::new();
+        for base in icon_base_dirs() {
+            let root = base.join(theme);
+            if root.is_dir() {
+                walk_icons(&root, &mut index, 0);
+            }
+        }
+        self.theme_index.insert(theme.to_string(), index);
+    }
+
+    fn lookup_in_theme(&mut self, theme: &str, name: &str) -> Option<PathBuf> {
+        self.ensure_theme_index(theme);
         self.theme_index
             .get(theme)
             .and_then(|map| map.get(name))
             .cloned()
+    }
+
+    fn prefixed_paths(&mut self, theme: &str, name: &str) -> Vec<PathBuf> {
+        self.ensure_theme_index(theme);
+        let Some(map) = self.theme_index.get(theme) else {
+            return Vec::new();
+        };
+        let dot = format!("{name}.");
+        let dash = format!("{name}-");
+        let mut keys: Vec<&String> = map
+            .keys()
+            .filter(|key| key.starts_with(&dot) || key.starts_with(&dash))
+            .collect();
+        keys.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.as_str().cmp(b.as_str())));
+        keys.into_iter().filter_map(|key| map.get(key).cloned()).collect()
     }
 
     pub fn app_icon_pixmap(&mut self, app_id: &str, px: u32) -> Option<Rc<Pixmap>> {
@@ -605,6 +664,123 @@ impl IconCache {
     }
 }
 
+fn icon_stem(name: &str) -> Option<&str> {
+    let lower = name.to_ascii_lowercase();
+    for ext in [".svg", ".png"] {
+        if lower.ends_with(ext) {
+            let stem = &name[..name.len() - ext.len()];
+            if !stem.is_empty() {
+                return Some(stem);
+            }
+        }
+    }
+    None
+}
+
+fn pixmap_dirs() -> Vec<PathBuf> {
+    let home = env::var("HOME").unwrap_or_default();
+    let mut dirs = Vec::new();
+    if !home.is_empty() {
+        dirs.push(PathBuf::from(&home).join(".local/share/pixmaps"));
+    }
+    if let Ok(data_home) = env::var("XDG_DATA_HOME") {
+        if !data_home.is_empty() {
+            dirs.push(PathBuf::from(data_home).join("pixmaps"));
+        }
+    }
+    if let Ok(data_dirs) = env::var("XDG_DATA_DIRS") {
+        for entry in data_dirs.split(':') {
+            if !entry.is_empty() {
+                dirs.push(PathBuf::from(entry).join("pixmaps"));
+            }
+        }
+    }
+    if !home.is_empty() {
+        dirs.push(PathBuf::from(&home).join(".local/share/flatpak/exports/share/pixmaps"));
+    }
+    dirs.push(PathBuf::from("/var/lib/flatpak/exports/share/pixmaps"));
+    for path in ["/usr/share/pixmaps", "/usr/local/share/pixmaps", "/run/current-system/sw/share/pixmaps"] {
+        let p = PathBuf::from(path);
+        if !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    }
+    dirs
+}
+
+fn pixmap_file_candidates(dir: &Path, name: &str) -> Vec<PathBuf> {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".svg") || lower.ends_with(".png") {
+        return vec![dir.join(name)];
+    }
+    vec![dir.join(format!("{name}.svg")), dir.join(format!("{name}.png"))]
+}
+
+fn find_pixmap_file(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
+    for dir in dirs {
+        for file in pixmap_file_candidates(dir, name) {
+            if file.is_file() {
+                return Some(file);
+            }
+        }
+    }
+    None
+}
+
+fn find_prefixed_pixmap_files(dirs: &[PathBuf], name: &str) -> Vec<PathBuf> {
+    let dot = format!("{name}.");
+    let dash = format!("{name}-");
+    let mut out = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        let mut dir_files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                let Some(ext) = path.extension().and_then(|value| value.to_str()) else {
+                    return false;
+                };
+                if !ext.eq_ignore_ascii_case("svg") && !ext.eq_ignore_ascii_case("png") {
+                    return false;
+                }
+                path.file_stem()
+                    .and_then(|value| value.to_str())
+                    .map(|stem| stem.starts_with(&dot) || stem.starts_with(&dash))
+                    .unwrap_or(false)
+            })
+            .collect();
+        dir_files.sort();
+        out.extend(dir_files);
+    }
+    out
+}
+
+fn installed_icon_themes() -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for base in icon_base_dirs() {
+        let Ok(entries) = fs::read_dir(&base) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() || !path.join("index.theme").is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            if seen.insert(name.to_string()) {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 fn icon_base_dirs() -> Vec<PathBuf> {
     let home = env::var("HOME").unwrap_or_default();
     let mut dirs = Vec::new();
@@ -624,6 +800,10 @@ fn icon_base_dirs() -> Vec<PathBuf> {
             }
         }
     }
+    if !home.is_empty() {
+        dirs.push(PathBuf::from(&home).join(".local/share/flatpak/exports/share/icons"));
+    }
+    dirs.push(PathBuf::from("/var/lib/flatpak/exports/share/icons"));
     for path in ["/usr/share/icons", "/usr/local/share/icons", "/run/current-system/sw/share/icons"] {
         let p = PathBuf::from(path);
         if !dirs.contains(&p) {
