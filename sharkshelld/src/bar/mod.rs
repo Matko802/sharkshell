@@ -3221,7 +3221,7 @@ impl App {
             send_daemon(message);
         }
         if outcome.spawn_power {
-            spawn_ipc("power", "toggle");
+            send_daemon(serde_json::json!({"op": "ui.power.toggle"}));
         }
         let now = Instant::now();
         self.sync_control_net_scan_panel(now);
@@ -3239,7 +3239,7 @@ impl App {
             send_daemon(message);
         }
         if outcome.spawn_power {
-            spawn_ipc("power", "toggle");
+            send_daemon(serde_json::json!({"op": "ui.power.toggle"}));
         }
     }
 

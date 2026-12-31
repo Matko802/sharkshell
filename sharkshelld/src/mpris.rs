@@ -55,7 +55,11 @@ fn zvalue_to_json(value: &ZValue<'_>) -> Value {
         ZValue::Dict(items) => {
             let mut map = serde_json::Map::new();
             for (key, item) in items.iter() {
-                map.insert(key.to_string(), zvalue_to_json(item));
+                let key = match key {
+                    ZValue::Str(text) => text.to_string(),
+                    other => other.to_string(),
+                };
+                map.insert(key, zvalue_to_json(item));
             }
             Value::Object(map)
         }

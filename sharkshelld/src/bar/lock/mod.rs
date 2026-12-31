@@ -32,7 +32,7 @@ use super::control_center::{
     ControlHit, ControlLayout, ControlSlider, PasswordKey, SliderQueue,
 };
 use super::model::DaemonState;
-use super::settings_menu::{decode_pixmap_file_cover, send_daemon, spawn_ipc};
+use super::settings_menu::{decode_pixmap_file_cover, send_daemon};
 use super::osd::{
     outcome_messages, BrightnessOsd, KeyboardBrightnessOsd, OsdHit, OsdOutcome, VolumeOsd,
 };
@@ -1137,7 +1137,7 @@ impl App {
             send_daemon(message);
         }
         if outcome.spawn_power {
-            spawn_ipc("power", "toggle");
+            send_daemon(json!({"op": "ui.power.toggle"}));
         }
     }
 
@@ -1151,7 +1151,7 @@ impl App {
             send_daemon(message);
         }
         if outcome.spawn_power {
-            spawn_ipc("power", "toggle");
+            send_daemon(json!({"op": "ui.power.toggle"}));
         }
         if !was_net_expanded && self.lock.control.net_expanded {
             self.lock_request_control_scan(now);
