@@ -12,6 +12,7 @@ use tiny_skia::{Color as SkColor, Pixmap};
 
 pub(crate) use scene::rrect_path;
 pub use scene::{Command, Filter, Scene};
+pub(crate) use scene::TextureKey;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {

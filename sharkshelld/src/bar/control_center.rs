@@ -25,6 +25,7 @@ const DURATION_FAST_EFFECTS: Duration = Duration::from_millis(150);
 const DURATION_DEFAULT_EFFECTS: Duration = Duration::from_millis(200);
 const DURATION_SLOW_EFFECTS: Duration = Duration::from_millis(300);
 const DURATION_PANEL_HEIGHT: Duration = Duration::from_millis(170);
+const DURATION_NET_PANEL: Duration = Duration::from_millis(240);
 const DURATION_RIPPLE: Duration = Duration::from_millis(600);
 const DURATION_SLIDER_WAVE_IN: Duration = Duration::from_millis(180);
 const DURATION_SLIDER_WAVE_HOLD: Duration = Duration::from_millis(420);
@@ -2097,48 +2098,26 @@ impl ControlCenter {
         target_height: f32,
         target_opacity: f32,
         now: Instant,
+        duration: Duration,
+        ease: Ease,
     ) -> (f32, f32) {
         if !self.panel_anims.contains_key(key) {
             self.panel_anims.insert(
                 key.to_string(),
                 PanelAnim {
-                    height: ScalarAnim::new(
-                        0.0,
-                        0.0,
-                        now,
-                        DURATION_PANEL_HEIGHT,
-                        Ease::OutCubic,
-                    ),
-                    opacity: ScalarAnim::new(
-                        0.0,
-                        0.0,
-                        now,
-                        DURATION_FAST_EFFECTS,
-                        Ease::Curve(&CURVE_FAST_EFFECTS),
-                    ),
+                    height: ScalarAnim::new(0.0, 0.0, now, duration, ease),
+                    opacity: ScalarAnim::new(0.0, 0.0, now, duration, ease),
                 },
             );
         }
         let entry = self.panel_anims.get_mut(key).unwrap();
         if (entry.height.to - target_height).abs() > 0.0001 {
             let from = entry.height.eval(now);
-            entry.height = ScalarAnim::new(
-                from,
-                target_height,
-                now,
-                DURATION_PANEL_HEIGHT,
-                Ease::OutCubic,
-            );
+            entry.height = ScalarAnim::new(from, target_height, now, duration, ease);
         }
         if (entry.opacity.to - target_opacity).abs() > 0.0001 {
             let from = entry.opacity.eval(now);
-            entry.opacity = ScalarAnim::new(
-                from,
-                target_opacity,
-                now,
-                DURATION_FAST_EFFECTS,
-                Ease::Curve(&CURVE_FAST_EFFECTS),
-            );
+            entry.opacity = ScalarAnim::new(from, target_opacity, now, duration, ease);
         }
         (entry.height.eval(now), entry.opacity.eval(now))
     }
@@ -2375,21 +2354,42 @@ impl ControlCenter {
             0.0
         };
         let app_op = if base.app_shown { 1.0 } else { 0.0 };
-        let (app_h, _) = self.panel_anim_update("app", app_target, app_op, now);
+        let (app_h, _) = self.panel_anim_update(
+            "app",
+            app_target,
+            app_op,
+            now,
+            DURATION_PANEL_HEIGHT,
+            Ease::OutCubic,
+        );
         let unused_target = if base.unused_shown {
             base.unused_height
         } else {
             0.0
         };
         let unused_op = if base.unused_shown { 1.0 } else { 0.0 };
-        let (unused_h, _) = self.panel_anim_update("unused", unused_target, unused_op, now);
+        let (unused_h, _) = self.panel_anim_update(
+            "unused",
+            unused_target,
+            unused_op,
+            now,
+            DURATION_PANEL_HEIGHT,
+            Ease::OutCubic,
+        );
         let net_target = if base.net_shown {
             base.net_height
         } else {
             0.0
         };
         let net_op = if base.net_shown { 1.0 } else { 0.0 };
-        let (net_h, _) = self.panel_anim_update("net", net_target, net_op, now);
+        let (net_h, _) = self.panel_anim_update(
+            "net",
+            net_target,
+            net_op,
+            now,
+            DURATION_NET_PANEL,
+            Ease::Curve(&CURVE_STANDARD),
+        );
         let grid_target = if base.grid_shown { base.grid_height } else { 0.0 };
         let grid_h = if let Some(anim) = &self.grid_anim {
             if (anim.to - grid_target).abs() > 0.0001 {
@@ -5123,11 +5123,7 @@ fn draw_network(
     if opacity <= 0.001 {
         return;
     }
-    let progress = if plan.card_h > 0.0 {
-        (layout.net_height / plan.card_h).clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
+    let progress = opacity.clamp(0.0, 1.0);
     let origin = layout.net_origin.unwrap_or(target);
     let rect = rect_lerp(origin, target, progress);
     if rect.w <= 0.5 || rect.h <= 0.5 {
@@ -7542,12 +7538,21 @@ mod tests {
         assert!(opacity > 0.0 && opacity < 1.0);
         assert!(center.animating(half));
 
-        let end = now + DURATION_PANEL_HEIGHT;
+        let app_end = now + DURATION_PANEL_HEIGHT;
+        center.scroll = 5000.0;
+        let app_done = center.prepare_layout(&state, 400.0, 1.0, app_end);
+        approx(app_done.app_height, expected.app_height);
+        approx(center.panel_opacity("app", app_end), 1.0);
+        assert!(app_done.net_height > 0.0);
+        assert!(app_done.net_height < expected.net_height);
+        assert!(center.animating(app_end));
+
+        let end = now + DURATION_NET_PANEL;
         center.scroll = 5000.0;
         let full = center.prepare_layout(&state, 400.0, 1.0, end);
         approx(full.app_height, expected.app_height);
         approx(full.net_height, expected.net_height);
-        approx(center.panel_opacity("app", end), 1.0);
+        approx(center.panel_opacity("net", end), 1.0);
         assert!(!center.animating(end));
 
         let edit = end + Duration::from_millis(50);
@@ -7563,14 +7568,15 @@ mod tests {
         assert!(edit_start.scroll <= edit_start.max_scroll + 0.01);
         assert!(center.animating(edit));
 
-        let edit_half = edit + DURATION_PANEL_HEIGHT / 2;
+        let edit_half = edit + DURATION_NET_PANEL / 2;
         center.scroll = 5000.0;
         let edit_mid = center.prepare_layout(&state, 400.0, 1.0, edit_half);
         assert!(edit_mid.grid_height > expected.grid_height);
         assert!(edit_mid.unused_height > 0.0);
         assert!(edit_mid.app_height > 0.0 && edit_mid.app_height < expected.app_height + 0.01);
+        assert!(edit_mid.net_height > 0.0);
 
-        let edit_end = edit + DURATION_PANEL_HEIGHT;
+        let edit_end = edit + DURATION_NET_PANEL;
         center.scroll = 5000.0;
         let edit_full = center.prepare_layout(&state, 400.0, 1.0, edit_end);
         let mut baseline_edit = ControlCenter::default();
@@ -7581,7 +7587,69 @@ mod tests {
         approx(edit_full.app_height, 0.0);
         approx(edit_full.net_height, 0.0);
         approx(center.panel_opacity("app", edit_end), 0.0);
+        approx(center.panel_opacity("net", edit_end), 0.0);
         assert!(!center.animating(edit_end));
+    }
+
+    #[test]
+    fn network_panel_open_and_close_stay_synchronized() {
+        let mut state = daemon();
+        state.net_wifi_present = true;
+        state.net_radio = "enabled".to_string();
+        state.net_networks = vec![
+            wifi("Home", 60, true, true),
+            wifi("Cafe", 20, false, false),
+        ];
+        let mut center = ControlCenter::default();
+        center.net_expanded = true;
+        center.password_for = "Cafe".to_string();
+        let expected = center.layout(&state, 900.0, 1.0);
+        let full_h = expected.net_height;
+        let base = ControlCenter::default().layout(&state, 900.0, 1.0);
+        assert!(expected.card_height > base.card_height);
+        let now = Instant::now();
+        let start = center.prepare_layout(&state, 900.0, 1.0, now);
+        approx(start.net_height, 0.0);
+        approx(center.panel_opacity("net", now), 0.0);
+        approx(start.card_height, base.card_height);
+        let mid_at = now + DURATION_NET_PANEL / 2;
+        let mid = center.prepare_layout(&state, 900.0, 1.0, mid_at);
+        assert!(mid.net_height > 0.0 && mid.net_height < full_h);
+        approx(center.panel_opacity("net", mid_at), mid.net_height / full_h);
+        assert!(mid.card_height >= base.card_height && mid.card_height <= expected.card_height);
+        assert!(center.animating(mid_at));
+        let late_at = now + DURATION_NET_PANEL * 9 / 10;
+        let late = center.prepare_layout(&state, 900.0, 1.0, late_at);
+        assert!(late.net_height > full_h * 0.8 && late.net_height < full_h);
+        assert!(late.card_height > base.card_height && late.card_height < expected.card_height);
+        let open_at = now + DURATION_NET_PANEL;
+        let open = center.prepare_layout(&state, 900.0, 1.0, open_at);
+        approx(open.net_height, full_h);
+        approx(open.card_height, expected.card_height);
+        approx(center.panel_opacity("net", open_at), 1.0);
+        assert!(!center.animating(open_at));
+        let close_at = open_at + Duration::from_millis(20);
+        center.net_expanded = false;
+        let close_start = center.prepare_layout(&state, 900.0, 1.0, close_at);
+        approx(close_start.net_height, full_h);
+        let close_mid_at = close_at + DURATION_NET_PANEL / 2;
+        let close_mid = center.prepare_layout(&state, 900.0, 1.0, close_mid_at);
+        assert!(close_mid.net_rect.is_some());
+        assert!(close_mid.net_height > 0.0 && close_mid.net_height < full_h);
+        approx(
+            center.panel_opacity("net", close_mid_at),
+            close_mid.net_height / full_h,
+        );
+        assert!(close_mid.card_height >= base.card_height);
+        assert!(close_mid.card_height < expected.card_height);
+        assert!(center.animating(close_mid_at));
+        let close_end_at = close_at + DURATION_NET_PANEL;
+        let closed = center.prepare_layout(&state, 900.0, 1.0, close_end_at);
+        assert_eq!(closed.net_rect, None);
+        approx(closed.net_height, 0.0);
+        approx(closed.card_height, base.card_height);
+        approx(center.panel_opacity("net", close_end_at), 0.0);
+        assert!(!center.animating(close_end_at));
     }
 
     #[test]
@@ -8829,7 +8897,7 @@ mod tests {
             &mut icons,
             900.0,
             1.0,
-            now + DURATION_PANEL_HEIGHT,
+            now + DURATION_NET_PANEL,
             None,
         );
         assert!(layout.net_shown);
@@ -8911,7 +8979,7 @@ mod tests {
             &mut icons,
             900.0,
             1.0,
-            now + DURATION_PANEL_HEIGHT,
+            now + DURATION_NET_PANEL,
             None,
         );
         assert!(layout.net_shown);
@@ -8969,7 +9037,7 @@ mod tests {
             &mut icons,
             900.0,
             1.0,
-            now + DURATION_PANEL_HEIGHT,
+            now + DURATION_NET_PANEL,
             None,
         );
         let plan = layout.net_plan.as_ref().expect("network plan");
@@ -9027,7 +9095,7 @@ mod tests {
             &mut icons,
             900.0,
             1.0,
-            now + DURATION_PANEL_HEIGHT,
+            now + DURATION_NET_PANEL,
             None,
         );
         assert_eq!(center.connecting_step, 0);
@@ -9119,7 +9187,7 @@ mod tests {
             &mut icons,
             900.0,
             1.0,
-            now + DURATION_PANEL_HEIGHT,
+            now + DURATION_NET_PANEL,
             None,
         );
         assert!(layout.net_scroll > 0.0);
@@ -9676,7 +9744,7 @@ mod tests {
         center.password_for = "Home".to_string();
         center.password_input = "secret".to_string();
         let _ = draw_control_center(&state, &mut center, &theme, &fonts, &mut icons, 900.0, 1.0, now, None);
-        let settle = now + DURATION_PANEL_HEIGHT;
+        let settle = now + DURATION_NET_PANEL;
         let (pixmap, layout) = draw_control_center(
             &state,
             &mut center,

@@ -14,7 +14,7 @@ use super::super::draw::Painter;
 use super::super::icons::{Fonts, IconCache};
 use super::super::model::{Color, DaemonState};
 use super::super::AppEvent;
-use crate::gpu::{self, Command as GpuCommand};
+use crate::gpu::{self, Command as GpuCommand, TextureKey};
 use crate::wallpaper_media::{
     blur_pixmap, current_source, load_media_without_overviews, push_pixmap_scene, rgba_into_pixmap,
     spawn_video, video_decode_size, LoadedMedia, Media, MediaKind, StaticSource, VideoEvent,
@@ -31,6 +31,9 @@ const PERIOD_A_MS: f64 = 130_000.0;
 const PERIOD_B_MS: f64 = 90_000.0;
 const PERIOD_C_MS: f64 = 70_000.0;
 const BLUR_EPSILON: f32 = 0.01;
+const SHARP_LAYER_ID: u64 = 0;
+const BLURRED_LAYER_ID: u64 = 1;
+const BLURRED_FROM_LAYER_ID: u64 = 2;
 
 pub(crate) fn effective_path(state: &DaemonState) -> &str {
     if !state.wallpaper_lock_path.is_empty() {
@@ -540,9 +543,12 @@ struct BlurredBaseKey {
 
 #[derive(Default)]
 pub(crate) struct BackgroundCache {
-    sharp: Option<(SharpKey, Pixmap)>,
-    blurred: Option<(BlurredBaseKey, Pixmap)>,
-    blurred_from: Option<(BlurredBaseKey, Pixmap)>,
+    sharp: Option<(SharpKey, Rc<Pixmap>, u64)>,
+    blurred: Option<(BlurredBaseKey, Rc<Pixmap>, u64)>,
+    blurred_from: Option<(BlurredBaseKey, Rc<Pixmap>, u64)>,
+    sharp_revision: u64,
+    blurred_revision: u64,
+    blurred_from_revision: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -556,6 +562,17 @@ enum BaseSlot {
 enum BaseMode {
     Sharp,
     Blurred(f32),
+}
+
+enum BasePlan {
+    None,
+    Commands(Vec<GpuCommand>),
+    Layer(BaseSlot),
+    Crossfade {
+        from: BaseSlot,
+        to: BaseSlot,
+        progress: f32,
+    },
 }
 
 struct BackgroundVideo {
@@ -1253,7 +1270,7 @@ impl LockBackground {
     ) -> bool {
         match slot {
             BaseSlot::Sharp => {
-                if cache.sharp.as_ref().is_some_and(|(key, _)| key == sharp_key) {
+                if cache.sharp.as_ref().is_some_and(|(key, _, _)| key == sharp_key) {
                     return true;
                 }
             }
@@ -1262,7 +1279,7 @@ impl LockBackground {
                     cache
                         .blurred
                         .as_ref()
-                        .is_some_and(|(key, _)| key == blurred_key)
+                        .is_some_and(|(key, _, _)| key == blurred_key)
                 }) {
                     return true;
                 }
@@ -1272,16 +1289,25 @@ impl LockBackground {
                     cache
                         .blurred_from
                         .as_ref()
-                        .is_some_and(|(key, _)| key == blurred_key)
+                        .is_some_and(|(key, _, _)| key == blurred_key)
                 }) {
                     return true;
                 }
             }
         }
         let old = match slot {
-            BaseSlot::Sharp => cache.sharp.take().map(|(_, pixmap)| pixmap),
-            BaseSlot::Blurred => cache.blurred.take().map(|(_, pixmap)| pixmap),
-            BaseSlot::BlurredFrom => cache.blurred_from.take().map(|(_, pixmap)| pixmap),
+            BaseSlot::Sharp => cache
+                .sharp
+                .take()
+                .and_then(|(_, pixmap, _)| Rc::try_unwrap(pixmap).ok()),
+            BaseSlot::Blurred => cache
+                .blurred
+                .take()
+                .and_then(|(_, pixmap, _)| Rc::try_unwrap(pixmap).ok()),
+            BaseSlot::BlurredFrom => cache
+                .blurred_from
+                .take()
+                .and_then(|(_, pixmap, _)| Rc::try_unwrap(pixmap).ok()),
         };
         let Some(pixmap) = self.build_base(
             old,
@@ -1299,16 +1325,25 @@ impl LockBackground {
         ) else {
             return false;
         };
+        let pixmap = Rc::new(pixmap);
         match slot {
-            BaseSlot::Sharp => cache.sharp = Some((sharp_key.clone(), pixmap)),
+            BaseSlot::Sharp => {
+                cache.sharp_revision = cache.sharp_revision.wrapping_add(1).max(1);
+                cache.sharp = Some((sharp_key.clone(), pixmap, cache.sharp_revision));
+            }
             BaseSlot::Blurred => {
                 if let Some(blurred_key) = blurred_key {
-                    cache.blurred = Some((blurred_key.clone(), pixmap));
+                    cache.blurred_revision = cache.blurred_revision.wrapping_add(1).max(1);
+                    cache.blurred =
+                        Some((blurred_key.clone(), pixmap, cache.blurred_revision));
                 }
             }
             BaseSlot::BlurredFrom => {
                 if let Some(blurred_key) = blurred_key {
-                    cache.blurred_from = Some((blurred_key.clone(), pixmap));
+                    cache.blurred_from_revision =
+                        cache.blurred_from_revision.wrapping_add(1).max(1);
+                    cache.blurred_from =
+                        Some((blurred_key.clone(), pixmap, cache.blurred_from_revision));
                 }
             }
         }
@@ -1317,16 +1352,86 @@ impl LockBackground {
 
     fn slot_pixmap<'a>(cache: &'a BackgroundCache, slot: BaseSlot) -> Option<&'a Pixmap> {
         match slot {
-            BaseSlot::Sharp => cache.sharp.as_ref().map(|(_, pixmap)| pixmap),
-            BaseSlot::Blurred => cache.blurred.as_ref().map(|(_, pixmap)| pixmap),
-            BaseSlot::BlurredFrom => cache.blurred_from.as_ref().map(|(_, pixmap)| pixmap),
+            BaseSlot::Sharp => cache.sharp.as_ref().map(|(_, pixmap, _)| pixmap.as_ref()),
+            BaseSlot::Blurred => cache
+                .blurred
+                .as_ref()
+                .map(|(_, pixmap, _)| pixmap.as_ref()),
+            BaseSlot::BlurredFrom => cache
+                .blurred_from
+                .as_ref()
+                .map(|(_, pixmap, _)| pixmap.as_ref()),
         }
     }
 
+    fn slot_source(
+        cache: &BackgroundCache,
+        slot: BaseSlot,
+        layer_base: u64,
+    ) -> Option<(&Rc<Pixmap>, TextureKey)> {
+        match slot {
+            BaseSlot::Sharp => cache.sharp.as_ref().map(|(_, pixmap, revision)| {
+                (
+                    pixmap,
+                    TextureKey {
+                        id: layer_base + SHARP_LAYER_ID,
+                        revision: *revision,
+                    },
+                )
+            }),
+            BaseSlot::Blurred => cache.blurred.as_ref().map(|(_, pixmap, revision)| {
+                (
+                    pixmap,
+                    TextureKey {
+                        id: layer_base + BLURRED_LAYER_ID,
+                        revision: *revision,
+                    },
+                )
+            }),
+            BaseSlot::BlurredFrom => {
+                cache
+                    .blurred_from
+                    .as_ref()
+                    .map(|(_, pixmap, revision)| {
+                        (
+                            pixmap,
+                            TextureKey {
+                                id: layer_base + BLURRED_FROM_LAYER_ID,
+                                revision: *revision,
+                            },
+                        )
+                    })
+            }
+        }
+    }
+
+    fn push_slot_texture(
+        scene: &mut gpu::Scene,
+        cache: &BackgroundCache,
+        slot: BaseSlot,
+        layer_base: u64,
+        px_w: u32,
+        px_h: u32,
+        opacity: f32,
+    ) {
+        let Some((pixmap, key)) = Self::slot_source(cache, slot, layer_base) else {
+            return;
+        };
+        scene.commands.push(GpuCommand::Texture {
+            x: 0.0,
+            y: 0.0,
+            w: px_w as f32,
+            h: px_h as f32,
+            pixmap: Rc::clone(pixmap),
+            key,
+            opacity,
+            filter: gpu::Filter::Nearest,
+        });
+    }
+
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn draw_cached(
+    fn resolve_base(
         &self,
-        dest: &mut Pixmap,
         cache: &mut BackgroundCache,
         blur_cache: &mut Option<BlurCache>,
         state: &DaemonState,
@@ -1339,10 +1444,7 @@ impl LockBackground {
         scale: f32,
         fonts: &Fonts,
         icons: &mut IconCache,
-    ) {
-        if dest.width() != px_w || dest.height() != px_h {
-            return;
-        }
+    ) -> BasePlan {
         let liquid_ready = liquid_active(state) && self.liquid.is_ready();
         let background = lock_background(&state.theme);
         let background = [background.r, background.g, background.b, background.a];
@@ -1380,9 +1482,7 @@ impl LockBackground {
                         color: [0, 0, 0, scrim],
                     });
                 }
-                let scene = gpu::Scene { commands };
-                gpu::draw_scene(&scene, dest);
-                return;
+                return BasePlan::Commands(commands);
             }
         }
         let source = self.source_key(state, liquid_ready, width, height);
@@ -1422,12 +1522,11 @@ impl LockBackground {
                         blur_cache,
                         fonts,
                         icons,
-                    ) {
-                        if let Some(base) = Self::slot_pixmap(cache, BaseSlot::Sharp) {
-                            dest.data_mut().copy_from_slice(base.data());
-                        }
+                    ) && Self::slot_pixmap(cache, BaseSlot::Sharp).is_some()
+                    {
+                        return BasePlan::Layer(BaseSlot::Sharp);
                     }
-                    return;
+                    return BasePlan::None;
                 }
                 if progress >= 0.9995 && target_blur {
                     let key = self.blurred_base_key(
@@ -1456,12 +1555,11 @@ impl LockBackground {
                         blur_cache,
                         fonts,
                         icons,
-                    ) {
-                        if let Some(base) = Self::slot_pixmap(cache, BaseSlot::Blurred) {
-                            dest.data_mut().copy_from_slice(base.data());
-                        }
+                    ) && Self::slot_pixmap(cache, BaseSlot::Blurred).is_some()
+                    {
+                        return BasePlan::Layer(BaseSlot::Blurred);
                     }
-                    return;
+                    return BasePlan::None;
                 }
                 let from_slot = if from_blur {
                     BaseSlot::BlurredFrom
@@ -1525,10 +1623,10 @@ impl LockBackground {
                     icons,
                 );
                 if progress <= 0.0005 {
-                    if let Some(base) = Self::slot_pixmap(cache, from_slot) {
-                        dest.data_mut().copy_from_slice(base.data());
+                    if Self::slot_pixmap(cache, from_slot).is_some() {
+                        return BasePlan::Layer(from_slot);
                     }
-                    return;
+                    return BasePlan::None;
                 }
                 let _ = self.ensure_slot(
                     cache,
@@ -1548,33 +1646,22 @@ impl LockBackground {
                     icons,
                 );
                 let Some(from_base) = Self::slot_pixmap(cache, from_slot) else {
-                    return;
+                    return BasePlan::None;
                 };
                 let Some(to_base) = Self::slot_pixmap(cache, to_slot) else {
-                    dest.data_mut().copy_from_slice(from_base.data());
-                    return;
+                    return BasePlan::Layer(from_slot);
                 };
                 if std::ptr::eq(from_base, to_base) {
-                    dest.data_mut().copy_from_slice(from_base.data());
-                    return;
+                    return BasePlan::Layer(from_slot);
                 }
-                dest.data_mut().copy_from_slice(from_base.data());
                 if progress > 0.0 {
-                    let paint = PixmapPaint {
-                        quality: tiny_skia::FilterQuality::Nearest,
-                        opacity: progress,
-                        ..Default::default()
+                    return BasePlan::Crossfade {
+                        from: from_slot,
+                        to: to_slot,
+                        progress,
                     };
-                    dest.as_mut().draw_pixmap(
-                        0,
-                        0,
-                        to_base.as_ref(),
-                        &paint,
-                        Transform::identity(),
-                        None,
-                    );
                 }
-                return;
+                return BasePlan::Layer(from_slot);
             }
             let radius = self.blur.value(now);
             if radius > BLUR_EPSILON {
@@ -1604,11 +1691,9 @@ impl LockBackground {
                     blur_cache,
                     fonts,
                     icons,
-                ) {
-                    if let Some(base) = Self::slot_pixmap(cache, BaseSlot::Blurred) {
-                        dest.data_mut().copy_from_slice(base.data());
-                        return;
-                    }
+                ) && Self::slot_pixmap(cache, BaseSlot::Blurred).is_some()
+                {
+                    return BasePlan::Layer(BaseSlot::Blurred);
                 }
             }
         }
@@ -1628,9 +1713,141 @@ impl LockBackground {
             blur_cache,
             fonts,
             icons,
-        ) {
-            if let Some(base) = Self::slot_pixmap(cache, BaseSlot::Sharp) {
-                dest.data_mut().copy_from_slice(base.data());
+        ) && Self::slot_pixmap(cache, BaseSlot::Sharp).is_some()
+        {
+            return BasePlan::Layer(BaseSlot::Sharp);
+        }
+        BasePlan::None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_cached(
+        &self,
+        dest: &mut Pixmap,
+        cache: &mut BackgroundCache,
+        blur_cache: &mut Option<BlurCache>,
+        state: &DaemonState,
+        content_shown: bool,
+        now: Instant,
+        width: f32,
+        height: f32,
+        px_w: u32,
+        px_h: u32,
+        scale: f32,
+        fonts: &Fonts,
+        icons: &mut IconCache,
+    ) {
+        if dest.width() != px_w || dest.height() != px_h {
+            return;
+        }
+        let plan = self.resolve_base(
+            cache,
+            blur_cache,
+            state,
+            content_shown,
+            now,
+            width,
+            height,
+            px_w,
+            px_h,
+            scale,
+            fonts,
+            icons,
+        );
+        match plan {
+            BasePlan::None => {}
+            BasePlan::Commands(commands) => {
+                let scene = gpu::Scene { commands };
+                gpu::draw_scene(&scene, dest);
+            }
+            BasePlan::Layer(slot) => {
+                if let Some(base) = Self::slot_pixmap(cache, slot) {
+                    dest.data_mut().copy_from_slice(base.data());
+                }
+            }
+            BasePlan::Crossfade {
+                from,
+                to,
+                progress,
+            } => {
+                let Some(from_base) = Self::slot_pixmap(cache, from) else {
+                    return;
+                };
+                let Some(to_base) = Self::slot_pixmap(cache, to) else {
+                    dest.data_mut().copy_from_slice(from_base.data());
+                    return;
+                };
+                if std::ptr::eq(from_base, to_base) {
+                    dest.data_mut().copy_from_slice(from_base.data());
+                    return;
+                }
+                dest.data_mut().copy_from_slice(from_base.data());
+                if progress > 0.0 {
+                    let paint = PixmapPaint {
+                        quality: tiny_skia::FilterQuality::Nearest,
+                        opacity: progress,
+                        ..Default::default()
+                    };
+                    dest.as_mut().draw_pixmap(
+                        0,
+                        0,
+                        to_base.as_ref(),
+                        &paint,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_cached_scene(
+        &self,
+        scene: &mut gpu::Scene,
+        cache: &mut BackgroundCache,
+        blur_cache: &mut Option<BlurCache>,
+        state: &DaemonState,
+        content_shown: bool,
+        now: Instant,
+        width: f32,
+        height: f32,
+        px_w: u32,
+        px_h: u32,
+        scale: f32,
+        fonts: &Fonts,
+        icons: &mut IconCache,
+        layer_base: u64,
+    ) {
+        let plan = self.resolve_base(
+            cache,
+            blur_cache,
+            state,
+            content_shown,
+            now,
+            width,
+            height,
+            px_w,
+            px_h,
+            scale,
+            fonts,
+            icons,
+        );
+        match plan {
+            BasePlan::None => {}
+            BasePlan::Commands(commands) => {
+                scene.commands.extend(commands);
+            }
+            BasePlan::Layer(slot) => {
+                Self::push_slot_texture(scene, cache, slot, layer_base, px_w, px_h, 1.0);
+            }
+            BasePlan::Crossfade {
+                from,
+                to,
+                progress,
+            } => {
+                Self::push_slot_texture(scene, cache, from, layer_base, px_w, px_h, 1.0);
+                Self::push_slot_texture(scene, cache, to, layer_base, px_w, px_h, progress);
             }
         }
     }

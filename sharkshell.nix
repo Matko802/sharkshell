@@ -258,6 +258,45 @@ in {
 
   config = lib.mkIf cfg.enable {
     environment.systemPackages = [ cfg.package ] ++ cfg.extraPackages ++ themePackages;
+
+    fonts = {
+      fontDir.enable = lib.mkDefault true;
+      packages = [ cfg.package pkgs.noto-fonts-color-emoji ];
+      fontconfig = {
+        enable = lib.mkDefault true;
+        antialias = lib.mkDefault true;
+        hinting = {
+          enable = lib.mkDefault true;
+          style = lib.mkDefault "slight";
+        };
+        subpixel = {
+          rgba = lib.mkDefault "rgb";
+          lcdfilter = lib.mkDefault "default";
+        };
+        defaultFonts = {
+          monospace = lib.mkDefault [ cfg.fontName ];
+          sansSerif = lib.mkDefault [ cfg.fontName ];
+          serif = lib.mkDefault [ cfg.fontName ];
+          emoji = lib.mkDefault [ "Noto Color Emoji" ];
+        };
+        localConf = lib.mkDefault ''
+          <fontconfig>
+            <alias>
+              <family>sans-serif</family>
+              <prefer><family>${cfg.fontName}</family></prefer>
+            </alias>
+            <alias>
+              <family>serif</family>
+              <prefer><family>${cfg.fontName}</family></prefer>
+            </alias>
+            <alias>
+              <family>monospace</family>
+              <prefer><family>${cfg.fontName}</family></prefer>
+            </alias>
+          </fontconfig>
+        '';
+      };
+    };
     nix.settings.extra-substituters = [ "https://matko802.cachix.org" ];
     nix.settings.extra-trusted-public-keys = [ "matko802.cachix.org-1:XgfwWEXjAMFMhj2ukAN/33IHbXAmJj3A/LPJ4xdgFSk=" ];
     environment.variables.QUICKSHELL_FONT = cfg.fontName;

@@ -77,7 +77,9 @@ pub struct BarData<'a> {
 }
 
 pub struct Painter<'a> {
-    pixmap: Pixmap,
+    pixmap: Option<Pixmap>,
+    width: u32,
+    height: u32,
     scale: f32,
     fonts: &'a Fonts,
     icons: &'a mut IconCache,
@@ -91,13 +93,41 @@ pub struct Painter<'a> {
 
 impl<'a> Painter<'a> {
     pub(crate) fn new(pixmap: Pixmap, scale: f32, fonts: &'a Fonts, icons: &'a mut IconCache) -> Self {
-        let scene = gpu::new_scene_for(pixmap.width(), pixmap.height());
+        let width = pixmap.width();
+        let height = pixmap.height();
+        let scene = gpu::new_scene_for(width, height);
         Painter {
-            pixmap,
+            pixmap: Some(pixmap),
+            width,
+            height,
             scale,
             fonts,
             icons,
             scene,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            clip_active: false,
+            clip_rect: None,
+            clip_mask: None,
+        }
+    }
+
+    pub(crate) fn from_scene(
+        scene: gpu::Scene,
+        width: u32,
+        height: u32,
+        scale: f32,
+        fonts: &'a Fonts,
+        icons: &'a mut IconCache,
+    ) -> Self {
+        Painter {
+            pixmap: None,
+            width,
+            height,
+            scale,
+            fonts,
+            icons,
+            scene: Some(scene),
             offset_x: 0.0,
             offset_y: 0.0,
             clip_active: false,
@@ -112,8 +142,12 @@ impl<'a> Painter<'a> {
         fonts: &'a Fonts,
         icons: &'a mut IconCache,
     ) -> Self {
+        let width = pixmap.width();
+        let height = pixmap.height();
         Painter {
-            pixmap,
+            pixmap: Some(pixmap),
+            width,
+            height,
             scale,
             fonts,
             icons,
@@ -146,8 +180,8 @@ impl<'a> Painter<'a> {
         pos_x: f32,
         pos_y: f32,
     ) {
-        let pw = self.pixmap.width() as f32;
-        let ph = self.pixmap.height() as f32;
+        let pw = self.width as f32;
+        let ph = self.height as f32;
         if pw <= 0.0 || ph <= 0.0 || source.width() == 0 || source.height() == 0 {
             return;
         }
@@ -171,8 +205,10 @@ impl<'a> Painter<'a> {
             });
             return;
         }
-        let (w, h) = (self.pixmap.width(), self.pixmap.height());
-        if let Some(mut canvas) = PixmapMut::from_bytes(self.pixmap.data_mut(), w, h) {
+        let w = self.width;
+        let h = self.height;
+        let Some(pixmap) = self.pixmap.as_mut() else { return };
+        if let Some(mut canvas) = PixmapMut::from_bytes(pixmap.data_mut(), w, h) {
             crate::wallpaper_media::draw_pixmap_cover(&mut canvas, source, pos_x, pos_y, 1.0);
         }
     }
@@ -199,15 +235,16 @@ impl<'a> Painter<'a> {
         let scene = gpu::Scene {
             commands: vec![command],
         };
-        scene.render_cpu(&mut self.pixmap);
+        let Some(pixmap) = self.pixmap.as_mut() else { return };
+        scene.render_cpu(pixmap);
     }
 
     pub(crate) fn draw_background_image(&mut self, pixmap: &Rc<Pixmap>) {
         if pixmap.width() == 0 || pixmap.height() == 0 {
             return;
         }
-        let pw = self.pixmap.width() as f32;
-        let ph = self.pixmap.height() as f32;
+        let pw = self.width as f32;
+        let ph = self.height as f32;
         if let Some(scene) = self.scene.as_mut() {
             scene.commands.push(GpuCommand::Pixmap {
                 x: 0.0,
@@ -220,8 +257,10 @@ impl<'a> Painter<'a> {
             });
             return;
         }
-        let (w, h) = (self.pixmap.width(), self.pixmap.height());
-        let Some(mut canvas) = PixmapMut::from_bytes(self.pixmap.data_mut(), w, h) else {
+        let w = self.width;
+        let h = self.height;
+        let Some(frame) = self.pixmap.as_mut() else { return };
+        let Some(mut canvas) = PixmapMut::from_bytes(frame.data_mut(), w, h) else {
             return;
         };
         let paint = PixmapPaint {
@@ -307,7 +346,7 @@ impl<'a> Painter<'a> {
         let Some(rect) = Rect::from_xywh(x, y, w, h) else {
             return;
         };
-        let Some(mut mask) = Mask::new(self.pixmap.width(), self.pixmap.height()) else {
+        let Some(mut mask) = Mask::new(self.width, self.height) else {
             return;
         };
         let path = PathBuilder::from_rect(rect);
@@ -344,17 +383,24 @@ impl<'a> Painter<'a> {
 
     pub(crate) fn into_pixmap(mut self) -> Pixmap {
         let scene = self.scene.take();
-        if let Some(scene) = scene {
-            let scene = if self.clip_active {
-                let mut scene = scene;
+        let Some(mut pixmap) = self.pixmap.take() else {
+            return Pixmap::new(1, 1).unwrap_or_else(|| panic!("pixmap"));
+        };
+        if let Some(mut scene) = scene {
+            if self.clip_active {
                 scene.commands.push(GpuCommand::ClipPop);
-                scene
-            } else {
-                scene
-            };
-            gpu::draw_scene(&scene, &mut self.pixmap);
+            }
+            gpu::draw_scene(&scene, &mut pixmap);
         }
-        self.pixmap
+        pixmap
+    }
+
+    pub(crate) fn into_scene(mut self) -> Option<gpu::Scene> {
+        let mut scene = self.scene.take()?;
+        if self.clip_active {
+            scene.commands.push(GpuCommand::ClipPop);
+        }
+        Some(scene)
     }
 
     fn paint(&self, color: Color) -> Paint<'static> {
@@ -382,7 +428,8 @@ impl<'a> Painter<'a> {
             return;
         };
         let paint = self.paint(color);
-        self.pixmap.as_mut().fill_rect(
+        let Some(pixmap) = self.pixmap.as_mut() else { return };
+        pixmap.as_mut().fill_rect(
             rect,
             &paint,
             Transform::identity(),
@@ -433,7 +480,8 @@ impl<'a> Painter<'a> {
         }
         let Some(path) = rrect_path(x, y, w, h, r) else { return };
         let paint = self.paint(color);
-        self.pixmap.as_mut().fill_path(
+        let Some(pixmap) = self.pixmap.as_mut() else { return };
+        pixmap.as_mut().fill_path(
             &path,
             &paint,
             FillRule::Winding,
@@ -480,8 +528,8 @@ impl<'a> Painter<'a> {
             });
             return;
         }
-        let pw = self.pixmap.width() as i32;
-        let ph = self.pixmap.height() as i32;
+        let pw = self.width as i32;
+        let ph = self.height as i32;
         let bx0 = (circle_cx - circle_r - 1.0).floor().max(x).max(0.0) as i32;
         let by0 = (circle_cy - circle_r - 1.0).floor().max(y).max(0.0) as i32;
         let bx1 = (circle_cx + circle_r + 1.0).ceil().min(x + w).min(pw as f32) as i32;
@@ -510,9 +558,10 @@ impl<'a> Painter<'a> {
             Transform::identity(),
             Some(&mask),
         );
-        let pw_full = self.pixmap.width();
-        let ph_full = self.pixmap.height();
-        let Some(mut canvas) = PixmapMut::from_bytes(self.pixmap.data_mut(), pw_full, ph_full) else {
+        let pw_full = self.width;
+        let ph_full = self.height;
+        let Some(frame) = self.pixmap.as_mut() else { return };
+        let Some(mut canvas) = PixmapMut::from_bytes(frame.data_mut(), pw_full, ph_full) else {
             return;
         };
         let paint = PixmapPaint {
@@ -561,8 +610,8 @@ impl<'a> Painter<'a> {
         let circle_cy = cy * s + self.offset_y;
         let circle_r = radius * s;
         let end_r = (end_radius * s).max(circle_r.max(0.001));
-        let pw = self.pixmap.width() as i32;
-        let ph = self.pixmap.height() as i32;
+        let pw = self.width as i32;
+        let ph = self.height as i32;
         let bx0 = (circle_cx - circle_r - 1.0).floor().max(x).max(0.0) as i32;
         let by0 = (circle_cy - circle_r - 1.0).floor().max(y).max(0.0) as i32;
         let bx1 = (circle_cx + circle_r + 1.0)
@@ -643,9 +692,10 @@ impl<'a> Painter<'a> {
             });
             return;
         }
-        let pw_full = self.pixmap.width();
-        let ph_full = self.pixmap.height();
-        let Some(mut canvas) = PixmapMut::from_bytes(self.pixmap.data_mut(), pw_full, ph_full) else {
+        let pw_full = self.width;
+        let ph_full = self.height;
+        let Some(frame) = self.pixmap.as_mut() else { return };
+        let Some(mut canvas) = PixmapMut::from_bytes(frame.data_mut(), pw_full, ph_full) else {
             return;
         };
         let paint = PixmapPaint {
@@ -736,8 +786,8 @@ impl<'a> Painter<'a> {
             return;
         }
         let bitmap = &bitmap[..];
-        let pw = self.pixmap.width() as i32;
-        let ph = self.pixmap.height() as i32;
+        let pw = self.width as i32;
+        let ph = self.height as i32;
         let (clip_x0, clip_y0, clip_x1, clip_y1) = match self.clip_rect {
             Some(c) => (
                 c[0].ceil() as i32,
@@ -748,7 +798,8 @@ impl<'a> Painter<'a> {
             None => (0, 0, pw, ph),
         };
         let mask_data = self.clip_mask.as_ref().map(|mask| mask.data());
-        let data = self.pixmap.data_mut();
+        let Some(frame) = self.pixmap.as_mut() else { return };
+        let data = frame.data_mut();
         let cr = color.r as u32;
         let cg = color.g as u32;
         let cb = color.b as u32;
@@ -993,8 +1044,9 @@ impl<'a> Painter<'a> {
             },
             ..Default::default()
         };
-        let (w0, h0) = (self.pixmap.width(), self.pixmap.height());
-        let mut canvas = PixmapMut::from_bytes(self.pixmap.data_mut(), w0, h0).unwrap();
+        let (w0, h0) = (self.width, self.height);
+        let Some(frame) = self.pixmap.as_mut() else { return };
+        let mut canvas = PixmapMut::from_bytes(frame.data_mut(), w0, h0).unwrap();
         let source: &Pixmap = pix;
         canvas.draw_pixmap(
             0,
@@ -1008,6 +1060,41 @@ impl<'a> Painter<'a> {
 
     pub(crate) fn draw_pixmap_at(&mut self, pix: &Rc<Pixmap>, x: f32, y: f32) {
         self.draw_pixmap_at_opacity(pix, x, y, 1.0);
+    }
+
+    pub(crate) fn draw_texture_at_opacity(
+        &mut self,
+        pix: &Rc<Pixmap>,
+        key: gpu::TextureKey,
+        x: f32,
+        y: f32,
+        opacity: f32,
+    ) {
+        if let Some(scene) = self.scene.as_mut() {
+            if opacity <= 0.0 {
+                return;
+            }
+            let opacity = opacity.clamp(0.0, 1.0);
+            let px = (x * self.scale + self.offset_x).round();
+            let py = (y * self.scale + self.offset_y).round();
+            let src_w = pix.width();
+            let src_h = pix.height();
+            if src_w == 0 || src_h == 0 {
+                return;
+            }
+            scene.commands.push(GpuCommand::Texture {
+                x: px,
+                y: py,
+                w: src_w as f32,
+                h: src_h as f32,
+                pixmap: Rc::clone(pix),
+                key,
+                opacity,
+                filter: gpu::Filter::Nearest,
+            });
+            return;
+        }
+        self.draw_pixmap_at_opacity(pix, x, y, opacity);
     }
 
     pub(crate) fn draw_pixmap_at_opacity(
@@ -1040,8 +1127,9 @@ impl<'a> Painter<'a> {
             });
             return;
         }
-        let (w0, h0) = (self.pixmap.width(), self.pixmap.height());
-        let Some(mut canvas) = PixmapMut::from_bytes(self.pixmap.data_mut(), w0, h0) else {
+        let (w0, h0) = (self.width, self.height);
+        let Some(frame) = self.pixmap.as_mut() else { return };
+        let Some(mut canvas) = PixmapMut::from_bytes(frame.data_mut(), w0, h0) else {
             return;
         };
         let paint = PixmapPaint {
@@ -1096,7 +1184,8 @@ impl<'a> Painter<'a> {
         let Some(path) = rrect_path(x, y, w, h, r) else { return };
         let paint = self.paint(color);
         let stroke = Stroke { width, ..Default::default() };
-        self.pixmap.as_mut().stroke_path(
+        let Some(pixmap) = self.pixmap.as_mut() else { return };
+        pixmap.as_mut().stroke_path(
             &path,
             &paint,
             &stroke,
@@ -1336,7 +1425,8 @@ impl<'a> Painter<'a> {
             line_join: LineJoin::Round,
             ..Default::default()
         };
-        self.pixmap.as_mut().stroke_path(
+        let Some(pixmap) = self.pixmap.as_mut() else { return };
+        pixmap.as_mut().stroke_path(
             &path,
             &paint,
             &stroke,

@@ -17,6 +17,12 @@ use crate::bar::osd::{
     draw_brightness_surface, draw_keyboard_brightness_surface, draw_volume_surface,
     CARD_HEIGHT as OSD_CARD_H, CARD_WIDTH as OSD_CARD_W,
 };
+use crate::gpu::{self, TextureKey};
+
+const CONTROL_LAYER_ID: u64 = 3;
+const VOLUME_LAYER_ID: u64 = 4;
+const BRIGHTNESS_LAYER_ID: u64 = 5;
+const KEYBOARD_LAYER_ID: u64 = 6;
 
 const CLOCK_PX: f32 = 96.0;
 const USERNAME_PX: f32 = 14.0;
@@ -96,6 +102,39 @@ pub(super) fn build_layout(
     LockLayout::compute(width, height, &metrics).with_top_controls(language_w, battery_text_w)
 }
 
+#[derive(Clone)]
+pub(super) struct LockTextures {
+    pub base: u64,
+    pub control_revision: u64,
+    pub volume_revision: u64,
+    pub brightness_revision: u64,
+    pub keyboard_revision: u64,
+}
+
+impl LockTextures {
+    pub(super) fn new(base: u64) -> Self {
+        Self {
+            base,
+            control_revision: 0,
+            volume_revision: 0,
+            brightness_revision: 0,
+            keyboard_revision: 0,
+        }
+    }
+
+    fn key(&self, slot: u64, revision: u64) -> TextureKey {
+        TextureKey {
+            id: self.base + slot,
+            revision: revision.max(1),
+        }
+    }
+}
+
+pub(super) enum LockRender {
+    Cpu(Pixmap),
+    Gpu(gpu::Scene),
+}
+
 pub(super) struct LockScene<'a> {
     pub width: f32,
     pub height: f32,
@@ -115,28 +154,43 @@ pub(super) struct LockScene<'a> {
     pub background_cache: &'a mut BackgroundCache,
     pub blur_cache: &'a mut Option<BlurCache>,
     pub control: &'a mut ControlCenter,
-    pub control_cache: &'a mut Option<Pixmap>,
+    pub control_cache: &'a mut Option<Rc<Pixmap>>,
+    pub control_cache_valid: &'a mut bool,
     pub control_layout: &'a mut Option<ControlLayout>,
     pub power: &'a mut PowerMenu,
     pub volume_osd: &'a mut super::super::osd::VolumeOsd,
-    pub volume_cache: &'a mut Option<Pixmap>,
+    pub volume_cache: &'a mut Option<Rc<Pixmap>>,
     pub brightness_osd: &'a mut super::super::osd::BrightnessOsd,
-    pub brightness_cache: &'a mut Option<Pixmap>,
+    pub brightness_cache: &'a mut Option<Rc<Pixmap>>,
     pub keyboard_osd: &'a mut super::super::osd::KeyboardBrightnessOsd,
-    pub keyboard_cache: &'a mut Option<Pixmap>,
+    pub keyboard_cache: &'a mut Option<Rc<Pixmap>>,
+    pub textures: &'a mut LockTextures,
 }
 
-pub(super) fn draw_lock_scene(
+pub(super) fn render_lock_scene(
     scene: LockScene<'_>,
-    scratch: Option<Pixmap>,
+    scratch: &mut Option<Pixmap>,
     px_w: u32,
     px_h: u32,
-) -> Pixmap {
-    let mut pixmap = match scratch {
-        Some(pixmap) if pixmap.width() == px_w && pixmap.height() == px_h => pixmap,
-        _ => Pixmap::new(px_w, px_h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
+    want_gpu: bool,
+) -> LockRender {
+    let mut gpu_scene = if want_gpu {
+        gpu::new_scene_for(px_w, px_h)
+    } else {
+        None
     };
-    pixmap.fill(tiny_skia::Color::TRANSPARENT);
+    let use_gpu = gpu_scene.is_some();
+    let mut cpu_pixmap = if use_gpu {
+        None
+    } else {
+        Some(match scratch.take() {
+            Some(pixmap) if pixmap.width() == px_w && pixmap.height() == px_h => pixmap,
+            _ => Pixmap::new(px_w, px_h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
+        })
+    };
+    if let Some(pixmap) = cpu_pixmap.as_mut() {
+        pixmap.fill(tiny_skia::Color::TRANSPARENT);
+    }
     let LockScene {
         width,
         height,
@@ -157,6 +211,7 @@ pub(super) fn draw_lock_scene(
         blur_cache,
         control,
         control_cache,
+        control_cache_valid,
         control_layout,
         power,
         volume_osd,
@@ -165,39 +220,59 @@ pub(super) fn draw_lock_scene(
         brightness_cache,
         keyboard_osd,
         keyboard_cache,
+        textures,
     } = scene;
+    let texture_base = textures.base;
     let theme = &state.theme;
     let control_draw = if ui.menu_visible(now) {
         let offset = ui.menu_offset(now);
-        let reuse = control_cache.take();
-        let (pix, layout) = draw_control_center_with_max_height(
-            state,
-            control,
-            theme,
-            fonts,
-            icons,
-            height,
-            scale,
-            Some(input::LOCK_CARD_MAX_HEIGHT),
-            now,
-            reuse,
-        );
+        let use_cache = *control_cache_valid
+            && !control.animating(now)
+            && !control.connecting_animating(state)
+            && control_cache.is_some()
+            && control_layout.is_some();
+        let (pix, layout) = if use_cache {
+            (
+                control_cache.take().unwrap(),
+                control_layout.clone().unwrap(),
+            )
+        } else {
+            let reuse = take_cached_pixmap(control_cache);
+            let (pix, layout) = draw_control_center_with_max_height(
+                state,
+                control,
+                theme,
+                fonts,
+                icons,
+                height,
+                scale,
+                Some(input::LOCK_CARD_MAX_HEIGHT),
+                now,
+                reuse,
+            );
+            let animating =
+                control.animating(now) || control.connecting_animating(state);
+            *control_cache_valid = !animating;
+            *control_layout = Some(layout.clone());
+            textures.control_revision = textures.control_revision.wrapping_add(1).max(1);
+            (Rc::new(pix), layout)
+        };
         let card = input::control_card_rect(width, scale, layout.card_width, layout.card_height, offset);
         let opacity = if theme.transparent {
             1.0
         } else {
             (1.0 - offset).clamp(0.0, 1.0)
         };
-        *control_layout = Some(layout);
         Some((pix, card, opacity))
     } else {
         *control_layout = None;
+        *control_cache_valid = false;
         control_cache.take();
         None
     };
     let osd_h = OSD_CARD_H + 64.0;
     let volume_draw = if volume_osd.visible(now) {
-        let reuse = volume_cache.take();
+        let reuse = take_cached_pixmap(volume_cache);
         let pix = draw_volume_surface(
             &state.audio,
             volume_osd,
@@ -210,15 +285,16 @@ pub(super) fn draw_lock_scene(
             now,
             reuse,
         );
+        textures.volume_revision = textures.volume_revision.wrapping_add(1).max(1);
         let x = (width - OSD_CARD_W) / 2.0;
         let y = height - osd_h;
-        Some((pix, x, y))
+        Some((Rc::new(pix), x, y))
     } else {
         volume_cache.take();
         None
     };
     let brightness_draw = if brightness_osd.visible(now) {
-        let reuse = brightness_cache.take();
+        let reuse = take_cached_pixmap(brightness_cache);
         let pix = draw_brightness_surface(
             state.brightness,
             brightness_osd,
@@ -231,15 +307,17 @@ pub(super) fn draw_lock_scene(
             now,
             reuse,
         );
+        textures.brightness_revision =
+            textures.brightness_revision.wrapping_add(1).max(1);
         let x = (width - OSD_CARD_W) / 2.0;
         let y = height - osd_h;
-        Some((pix, x, y))
+        Some((Rc::new(pix), x, y))
     } else {
         brightness_cache.take();
         None
     };
     let keyboard_draw = if keyboard_osd.visible(now) {
-        let reuse = keyboard_cache.take();
+        let reuse = take_cached_pixmap(keyboard_cache);
         let pix = draw_keyboard_brightness_surface(
             state.keyboard_brightness,
             keyboard_osd,
@@ -252,30 +330,64 @@ pub(super) fn draw_lock_scene(
             now,
             reuse,
         );
+        textures.keyboard_revision = textures.keyboard_revision.wrapping_add(1).max(1);
         let x = (width - OSD_CARD_W) / 2.0;
         let y = height - osd_h;
-        Some((pix, x, y))
+        Some((Rc::new(pix), x, y))
     } else {
         keyboard_cache.take();
         None
     };
     let content_shown = ui.content_shown();
-    background.draw_cached(
-        &mut pixmap,
-        background_cache,
-        blur_cache,
-        state,
-        content_shown,
-        now,
-        width,
-        height,
-        px_w,
-        px_h,
-        scale,
-        fonts,
-        icons,
-    );
-    let mut painter = Painter::new_on_existing(pixmap, scale, fonts, icons);
+    if let Some(scene) = gpu_scene.as_mut() {
+        background.draw_cached_scene(
+            scene,
+            background_cache,
+            blur_cache,
+            state,
+            content_shown,
+            now,
+            width,
+            height,
+            px_w,
+            px_h,
+            scale,
+            fonts,
+            icons,
+            texture_base,
+        );
+    } else if let Some(pixmap) = cpu_pixmap.as_mut() {
+        background.draw_cached(
+            pixmap,
+            background_cache,
+            blur_cache,
+            state,
+            content_shown,
+            now,
+            width,
+            height,
+            px_w,
+            px_h,
+            scale,
+            fonts,
+            icons,
+        );
+    }
+    let mut painter = if use_gpu {
+        Painter::from_scene(
+            gpu_scene.take().unwrap_or_else(gpu::Scene::new),
+            px_w,
+            px_h,
+            scale,
+            fonts,
+            icons,
+        )
+    } else {
+        let pixmap = cpu_pixmap
+            .take()
+            .unwrap_or_else(|| Pixmap::new(px_w, px_h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()));
+        Painter::new_on_existing(pixmap, scale, fonts, icons)
+    };
     let language = state.language_label();
     let layout = build_layout(
         fonts,
@@ -340,19 +452,19 @@ pub(super) fn draw_lock_scene(
         power::draw_power_menu(&mut painter, power, width, now, theme);
     }
     if let Some((pix, x, y)) = volume_draw {
-        let rc = Rc::new(pix);
-        painter.draw_pixmap_at_opacity(&rc, x, y, 1.0);
-        *volume_cache = Rc::try_unwrap(rc).ok();
+        let key = textures.key(VOLUME_LAYER_ID, textures.volume_revision);
+        painter.draw_texture_at_opacity(&pix, key, x, y, 1.0);
+        *volume_cache = Some(pix);
     }
     if let Some((pix, x, y)) = brightness_draw {
-        let rc = Rc::new(pix);
-        painter.draw_pixmap_at_opacity(&rc, x, y, 1.0);
-        *brightness_cache = Rc::try_unwrap(rc).ok();
+        let key = textures.key(BRIGHTNESS_LAYER_ID, textures.brightness_revision);
+        painter.draw_texture_at_opacity(&pix, key, x, y, 1.0);
+        *brightness_cache = Some(pix);
     }
     if let Some((pix, x, y)) = keyboard_draw {
-        let rc = Rc::new(pix);
-        painter.draw_pixmap_at_opacity(&rc, x, y, 1.0);
-        *keyboard_cache = Rc::try_unwrap(rc).ok();
+        let key = textures.key(KEYBOARD_LAYER_ID, textures.keyboard_revision);
+        painter.draw_texture_at_opacity(&pix, key, x, y, 1.0);
+        *keyboard_cache = Some(pix);
     }
     if let Some((pix, card, opacity)) = control_draw {
         if opacity > 0.0 {
@@ -371,13 +483,11 @@ pub(super) fn draw_lock_scene(
                 0.0,
                 0.0,
             );
-            let rc = Rc::new(pix);
-            painter.draw_pixmap_at_opacity(&rc, card.x, card.y, opacity);
+            let key = textures.key(CONTROL_LAYER_ID, textures.control_revision);
+            painter.draw_texture_at_opacity(&pix, key, card.x, card.y, opacity);
             painter.clear_clip();
-            *control_cache = Rc::try_unwrap(rc).ok();
-        } else {
-            *control_cache = Some(pix);
         }
+        *control_cache = Some(pix);
     }
     let dim = ui.dim_opacity(now);
     if dim > 0.0 {
@@ -389,7 +499,19 @@ pub(super) fn draw_lock_scene(
             Color::rgba(0, 0, 0, (dim * 255.0).round().clamp(0.0, 255.0) as u8),
         );
     }
-    painter.into_pixmap()
+    if use_gpu {
+        LockRender::Gpu(painter.into_scene().unwrap_or_else(gpu::Scene::new))
+    } else {
+        LockRender::Cpu(painter.into_pixmap())
+    }
+}
+
+fn take_cached_pixmap(cache: &mut Option<Rc<Pixmap>>) -> Option<Pixmap> {
+    let pixmap = cache.take()?;
+    match Rc::try_unwrap(pixmap) {
+        Ok(pixmap) => Some(pixmap),
+        Err(shared) => Some((*shared).clone()),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

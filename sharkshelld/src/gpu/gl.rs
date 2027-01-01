@@ -7,8 +7,10 @@ use glow::HasContext;
 use khronos_egl as egl;
 use tiny_skia::Pixmap;
 
-use super::prepare::{vertex_bytes, PreparedScene, Vertex};
-use super::scene::Scene;
+use super::prepare::{vertex_bytes, DrawTexture, PreparedScene, Vertex};
+use super::scene::{Scene, TextureKey};
+
+const MAX_RETAINED: usize = 48;
 
 const VERTEX_STRIDE: i32 = std::mem::size_of::<Vertex>() as i32;
 
@@ -22,6 +24,7 @@ pub struct Renderer {
     vao: glow::VertexArray,
     vbo: glow::Buffer,
     atlases: HashMap<u64, glow::Texture>,
+    retained: HashMap<TextureKey, glow::Texture>,
     targets: HashMap<(u32, u32), glow::Texture>,
     fbo: glow::Framebuffer,
     uniform: Option<glow::UniformLocation>,
@@ -165,6 +168,7 @@ impl Renderer {
             vao,
             vbo,
             atlases: HashMap::new(),
+            retained: HashMap::new(),
             targets: HashMap::new(),
             fbo,
             uniform,
@@ -194,10 +198,14 @@ impl Renderer {
                 for (_, atlas) in self.atlases.drain() {
                     self.gl.delete_texture(atlas);
                 }
+                for (_, texture) in self.retained.drain() {
+                    self.gl.delete_texture(texture);
+                }
             }
             let _ = self.egl.make_current(self.display, None, None, None);
         } else {
             self.atlases.clear();
+            self.retained.clear();
         }
     }
 
@@ -224,7 +232,7 @@ impl Renderer {
         let key = std::thread::current().id();
         let mut prepared = self.prepared.remove(&key).unwrap_or_default();
         let previous_generation = prepared.atlas_generation;
-        if let Err(err) = prepared.prepare(scene, pixmap, self.max_tex) {
+        if let Err(err) = prepared.prepare(scene, pixmap, self.max_tex, MAX_RETAINED) {
             self.prepared.insert(key, prepared);
             return Err(err);
         }
@@ -236,6 +244,7 @@ impl Renderer {
             }
         }
         let result = self.render_prepared(&prepared, pixmap, width, height);
+        prepared.textures.clear();
         self.prepared.insert(key, prepared);
         result
     }
@@ -262,6 +271,7 @@ impl Renderer {
             self.gl.clear(glow::COLOR_BUFFER_BIT);
             if !prepared.vertices.is_empty() {
                 let atlas = self.ensure_atlas(prepared)?;
+                self.ensure_retained_textures(prepared)?;
                 self.gl.use_program(Some(self.program));
                 if let Some(uniform) = self.uniform.as_ref() {
                     self.gl.uniform_1_i32(Some(uniform), 0);
@@ -274,8 +284,17 @@ impl Renderer {
                     glow::DYNAMIC_DRAW,
                 );
                 self.gl.active_texture(glow::TEXTURE0);
-                self.gl.bind_texture(glow::TEXTURE_2D, Some(atlas));
-                self.gl.draw_arrays(glow::TRIANGLES, 0, prepared.vertices.len() as i32);
+                for draw in &prepared.draws {
+                    let texture = match draw.texture {
+                        DrawTexture::Atlas => atlas,
+                        DrawTexture::Texture(key) => {
+                            *self.retained.get(&key).ok_or_else(|| "missing texture".to_string())?
+                        }
+                    };
+                    self.gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                    self.gl
+                        .draw_arrays(glow::TRIANGLES, draw.first as i32, draw.count as i32);
+                }
             }
             self.gl.read_pixels(
                 0,
@@ -337,6 +356,82 @@ impl Renderer {
         }
         self.atlases.insert(generation, texture);
         Ok(texture)
+    }
+
+    unsafe fn ensure_retained_textures(&mut self, prepared: &PreparedScene) -> Result<(), String> {
+        unsafe {
+        let used: Vec<TextureKey> = prepared.textures.iter().map(|source| source.key).collect();
+        let stale: Vec<TextureKey> = self
+            .retained
+            .keys()
+            .copied()
+            .filter(|key| used.iter().any(|used| used.id == key.id && used != key))
+            .collect();
+        for key in stale {
+            if let Some(old) = self.retained.remove(&key) {
+                self.gl.delete_texture(old);
+            }
+        }
+        let missing = prepared
+            .textures
+            .iter()
+            .filter(|source| !self.retained.contains_key(&source.key))
+            .count();
+        if self.retained.len() + missing > MAX_RETAINED {
+            let stale: Vec<TextureKey> = self
+                .retained
+                .keys()
+                .copied()
+                .filter(|key| !used.contains(key))
+                .collect();
+            for key in stale {
+                if self.retained.len() + missing <= MAX_RETAINED {
+                    break;
+                }
+                if let Some(old) = self.retained.remove(&key) {
+                    self.gl.delete_texture(old);
+                }
+            }
+        }
+        for source in &prepared.textures {
+            if self.retained.contains_key(&source.key) {
+                continue;
+            }
+            let texture = self
+                .gl
+                .create_texture()
+                .map_err(|err| format!("texture: {}", err))?;
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            self.gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                source.pixmap.width() as i32,
+                source.pixmap.height() as i32,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(source.pixmap.data())),
+            );
+            self.gl
+                .tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+            self.gl
+                .tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+            self.gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_WRAP_S,
+                glow::CLAMP_TO_EDGE as i32,
+            );
+            self.gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_WRAP_T,
+                glow::CLAMP_TO_EDGE as i32,
+            );
+            self.gl.bind_texture(glow::TEXTURE_2D, None);
+            self.retained.insert(source.key, texture);
+        }
+        Ok(())
+        }
     }
 
     unsafe fn ensure_target(&mut self, width: u32, height: u32) -> Result<glow::Texture, String> {
@@ -404,6 +499,9 @@ impl Drop for Renderer {
             }
             for (_, atlas) in self.atlases.drain() {
                 self.gl.delete_texture(atlas);
+            }
+            for (_, texture) in self.retained.drain() {
+                self.gl.delete_texture(texture);
             }
             self.gl.delete_framebuffer(self.fbo);
             self.gl.delete_buffer(self.vbo);

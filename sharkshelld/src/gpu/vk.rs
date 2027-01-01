@@ -9,8 +9,8 @@ use std::thread::ThreadId;
 use ash::vk;
 use tiny_skia::Pixmap;
 
-use super::prepare::{vertex_bytes, PreparedScene, Vertex};
-use super::scene::Scene;
+use super::prepare::{vertex_bytes, DrawTexture, PreparedScene, Vertex};
+use super::scene::{Scene, TextureKey};
 
 const TARGET_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 const DRM_FORMAT_ABGR8888: u32 = 0x34324241;
@@ -51,11 +51,15 @@ struct HostBuffer {
 
 impl HostBuffer {
     fn write(&self, data: &[u8]) {
-        if data.len() as u64 > self.capacity {
+        self.write_at(0, data);
+    }
+
+    fn write_at(&self, offset: u64, data: &[u8]) {
+        if offset.saturating_add(data.len() as u64) > self.capacity {
             return;
         }
         unsafe {
-            ptr::copy_nonoverlapping(data.as_ptr(), self.mapped, data.len());
+            ptr::copy_nonoverlapping(data.as_ptr(), self.mapped.add(offset as usize), data.len());
         }
     }
 }
@@ -64,10 +68,32 @@ struct Atlas {
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
+    descriptor_set: vk::DescriptorSet,
     width: u32,
     height: u32,
     layout: vk::ImageLayout,
 }
+
+#[derive(Clone, Copy)]
+enum UploadTarget {
+    Atlas(u64),
+    Retained(TextureKey),
+}
+
+struct UploadJob {
+    target: UploadTarget,
+    width: u32,
+    height: u32,
+    offset: u64,
+}
+
+struct PassUploads {
+    atlas_generation: u64,
+    jobs: Vec<UploadJob>,
+}
+
+const STAGE_ALIGN: u64 = 256;
+const MAX_RETAINED: usize = 48;
 
 struct Target {
     image: vk::Image,
@@ -101,13 +127,12 @@ pub struct Renderer {
     fence: vk::Fence,
     descriptor_set_layout: vk::DescriptorSetLayout,
     descriptor_pool: vk::DescriptorPool,
-    descriptor_set: vk::DescriptorSet,
     sampler: vk::Sampler,
     pipeline_layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
     render_pass: vk::RenderPass,
     atlases: HashMap<u64, Atlas>,
-    bound_atlas: Option<u64>,
+    retained: HashMap<TextureKey, Atlas>,
     atlas_stage: Option<HostBuffer>,
     vertex_buffer: Option<HostBuffer>,
     targets: HashMap<(u32, u32), Target>,
@@ -778,30 +803,20 @@ impl Renderer {
                 .map_err(|err| format!("create sampler: {}", err))?;
             let pool_size = vk::DescriptorPoolSize {
                 ty: vk::DescriptorType::SAMPLED_IMAGE,
-                descriptor_count: 1,
+                descriptor_count: 64,
             };
             let pool_size2 = vk::DescriptorPoolSize {
                 ty: vk::DescriptorType::SAMPLER,
-                descriptor_count: 1,
+                descriptor_count: 64,
             };
             let sizes = [pool_size, pool_size2];
             let pool_info = vk::DescriptorPoolCreateInfo::default()
-                .max_sets(1)
+                .max_sets(64)
                 .pool_sizes(&sizes);
             let descriptor_pool = ctx
                 .device
                 .create_descriptor_pool(&pool_info, None)
                 .map_err(|err| format!("create descriptor pool: {}", err))?;
-            let alloc_info = vk::DescriptorSetAllocateInfo::default()
-                .descriptor_pool(descriptor_pool)
-                .set_layouts(slice::from_ref(&descriptor_set_layout));
-            let descriptor_set = ctx
-                .device
-                .allocate_descriptor_sets(&alloc_info)
-                .map_err(|err| format!("allocate descriptor set: {}", err))?
-                .into_iter()
-                .next()
-                .ok_or_else(|| "no descriptor set".to_string())?;
             let command_pool_info = vk::CommandPoolCreateInfo::default()
                 .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER)
                 .queue_family_index(ctx.queue_family);
@@ -831,13 +846,12 @@ impl Renderer {
                 fence,
                 descriptor_set_layout,
                 descriptor_pool,
-                descriptor_set,
                 sampler,
                 pipeline_layout,
                 pipeline,
                 render_pass,
                 atlases: HashMap::new(),
-                bound_atlas: None,
+                retained: HashMap::new(),
                 atlas_stage: None,
                 vertex_buffer: None,
                 targets: HashMap::new(),
@@ -859,8 +873,10 @@ impl Renderer {
             for (_, atlas) in std::mem::take(&mut self.atlases) {
                 self.destroy_atlas(atlas);
             }
+            for (_, texture) in std::mem::take(&mut self.retained) {
+                self.destroy_atlas(texture);
+            }
         }
-        self.bound_atlas = None;
     }
 
     pub fn dmabuf_supported(&self) -> bool {
@@ -883,7 +899,7 @@ impl Renderer {
         let key = std::thread::current().id();
         let mut prepared = self.prepared.remove(&key).unwrap_or_default();
         let previous_generation = prepared.atlas_generation;
-        if let Err(err) = prepared.prepare_size(scene, width, height, self.ctx.max_tex) {
+        if let Err(err) = prepared.prepare_size(scene, width, height, self.ctx.max_tex, MAX_RETAINED) {
             self.prepared.insert(key, prepared);
             return Err(err);
         }
@@ -893,11 +909,9 @@ impl Renderer {
                     self.destroy_atlas(old);
                 }
             }
-            if self.bound_atlas == Some(previous_generation) {
-                self.bound_atlas = None;
-            }
         }
         let result = run(self, &prepared, width, height);
+        prepared.textures.clear();
         self.prepared.insert(key, prepared);
         result
     }
@@ -910,27 +924,106 @@ impl Renderer {
         })
     }
 
-    unsafe fn prepare_pass(&mut self, prepared: &PreparedScene) -> Result<(u64, bool), String> {
+    unsafe fn prepare_pass(&mut self, prepared: &PreparedScene) -> Result<PassUploads, String> {
         unsafe {
             let generation = prepared.atlas_generation;
             let upload_atlas = !self.atlases.contains_key(&generation);
             if upload_atlas {
                 self.ensure_atlas(generation, prepared.atlas_w, prepared.atlas_h)?;
             }
-            if self.bound_atlas != Some(generation) {
-                let view = self
-                    .atlases
-                    .get(&generation)
-                    .ok_or_else(|| "missing atlas".to_string())?
-                    .view;
-                self.update_descriptor(view);
-                self.bound_atlas = Some(generation);
+            let used: Vec<TextureKey> = prepared.textures.iter().map(|source| source.key).collect();
+            let stale: Vec<TextureKey> = self
+                .retained
+                .keys()
+                .copied()
+                .filter(|key| used.iter().any(|used| used.id == key.id && used != key))
+                .collect();
+            for key in stale {
+                if let Some(old) = self.retained.remove(&key) {
+                    self.destroy_atlas(old);
+                }
             }
+            let missing = prepared
+                .textures
+                .iter()
+                .filter(|source| {
+                    !self.retained.get(&source.key).is_some_and(|texture| {
+                        texture.width == source.pixmap.width()
+                            && texture.height == source.pixmap.height()
+                    })
+                })
+                .count();
+            if self.retained.len() + missing > MAX_RETAINED {
+                let stale: Vec<TextureKey> = self
+                    .retained
+                    .keys()
+                    .copied()
+                    .filter(|key| !used.contains(key))
+                    .collect();
+                for key in stale {
+                    if self.retained.len() + missing <= MAX_RETAINED {
+                        break;
+                    }
+                    if let Some(old) = self.retained.remove(&key) {
+                        self.destroy_atlas(old);
+                    }
+                }
+            }
+            let mut uploads: Vec<(TextureKey, bool)> = Vec::new();
+            for source in &prepared.textures {
+                let needs_upload = self.ensure_retained(
+                    source.key,
+                    source.pixmap.width(),
+                    source.pixmap.height(),
+                )?;
+                uploads.push((source.key, needs_upload));
+            }
+            let mut jobs = Vec::new();
+            let mut offset = 0u64;
             if upload_atlas {
-                self.ensure_atlas_stage(&prepared.atlas_data)?;
+                jobs.push(UploadJob {
+                    target: UploadTarget::Atlas(generation),
+                    width: prepared.atlas_w,
+                    height: prepared.atlas_h,
+                    offset,
+                });
+                offset += prepared.atlas_w as u64 * prepared.atlas_h as u64 * 4;
+            }
+            for (source, (key, needs_upload)) in prepared.textures.iter().zip(uploads) {
+                if !needs_upload {
+                    continue;
+                }
+                let aligned = (offset + STAGE_ALIGN - 1) / STAGE_ALIGN * STAGE_ALIGN;
+                jobs.push(UploadJob {
+                    target: UploadTarget::Retained(key),
+                    width: source.pixmap.width(),
+                    height: source.pixmap.height(),
+                    offset: aligned,
+                });
+                offset = aligned
+                    + source.pixmap.width() as u64 * source.pixmap.height() as u64 * 4;
+            }
+            if !jobs.is_empty() {
+                self.ensure_atlas_stage_size(offset)?;
+                let stage = self.atlas_stage.as_ref().unwrap();
+                for job in &jobs {
+                    match job.target {
+                        UploadTarget::Atlas(_) => stage.write_at(job.offset, &prepared.atlas_data),
+                        UploadTarget::Retained(key) => {
+                            if let Some(source) =
+                                prepared.textures.iter().find(|source| source.key == key)
+                            {
+                                stage.write_at(job.offset, source.pixmap.data());
+                            }
+                        }
+                    }
+                }
             }
             self.ensure_vertex_buffer(&prepared.vertices)?;
-            Ok((generation, upload_atlas))
+            Ok(PassUploads {
+                atlas_generation: generation,
+                jobs,
+            })
         }
     }
 
@@ -942,7 +1035,7 @@ impl Renderer {
         height: u32,
     ) -> Result<(), String> {
         unsafe {
-            let (generation, upload_atlas) = self.prepare_pass(prepared)?;
+            let pass = self.prepare_pass(prepared)?;
             self.ensure_target(width, height)?;
             self.ensure_readback(width, height)?;
             let (framebuffer, image) = {
@@ -955,9 +1048,8 @@ impl Renderer {
             self.record_and_submit(
                 width,
                 height,
-                prepared.vertices.len(),
-                generation,
-                upload_atlas,
+                prepared,
+                &pass,
                 framebuffer,
                 image,
                 true,
@@ -996,7 +1088,7 @@ impl Renderer {
         height: u32,
     ) -> Result<(), String> {
         unsafe {
-            let (generation, upload_atlas) = self.prepare_pass(prepared)?;
+            let pass = self.prepare_pass(prepared)?;
             let (framebuffer, image) = {
                 let target = self
                     .dmabuf_targets
@@ -1004,16 +1096,7 @@ impl Renderer {
                     .ok_or_else(|| "missing dmabuf target".to_string())?;
                 (target.framebuffer, target.image)
             };
-            self.record_and_submit(
-                width,
-                height,
-                prepared.vertices.len(),
-                generation,
-                upload_atlas,
-                framebuffer,
-                image,
-                false,
-            )
+            self.record_and_submit(width, height, prepared, &pass, framebuffer, image, false)
         }
     }
 
@@ -1198,7 +1281,7 @@ impl Renderer {
         }
     }
 
-    fn update_descriptor(&self, view: vk::ImageView) {
+    fn update_descriptor(&self, set: vk::DescriptorSet, view: vk::ImageView) {
         let image_info = vk::DescriptorImageInfo {
             sampler: vk::Sampler::null(),
             image_view: view,
@@ -1211,12 +1294,12 @@ impl Renderer {
         };
         let writes = [
             vk::WriteDescriptorSet::default()
-                .dst_set(self.descriptor_set)
+                .dst_set(set)
                 .dst_binding(0)
                 .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
                 .image_info(slice::from_ref(&image_info)),
             vk::WriteDescriptorSet::default()
-                .dst_set(self.descriptor_set)
+                .dst_set(set)
                 .dst_binding(1)
                 .descriptor_type(vk::DescriptorType::SAMPLER)
                 .image_info(slice::from_ref(&sampler_info)),
@@ -1228,8 +1311,33 @@ impl Renderer {
         }
     }
 
+    unsafe fn allocate_texture_descriptor(
+        &self,
+        view: vk::ImageView,
+    ) -> Result<vk::DescriptorSet, String> {
+        unsafe {
+            let alloc_info = vk::DescriptorSetAllocateInfo::default()
+                .descriptor_pool(self.descriptor_pool)
+                .set_layouts(slice::from_ref(&self.descriptor_set_layout));
+            let set = self
+                .ctx
+                .device
+                .allocate_descriptor_sets(&alloc_info)
+                .map_err(|err| format!("allocate descriptor set: {}", err))?
+                .into_iter()
+                .next()
+                .ok_or_else(|| "no descriptor set".to_string())?;
+            self.update_descriptor(set, view);
+            Ok(set)
+        }
+    }
+
     unsafe fn destroy_atlas(&self, atlas: Atlas) {
         unsafe {
+            let _ = self.ctx.device.free_descriptor_sets(
+                self.descriptor_pool,
+                slice::from_ref(&atlas.descriptor_set),
+            );
             self.ctx.device.destroy_image_view(atlas.view, None);
             self.ctx.device.destroy_image(atlas.image, None);
             self.ctx.device.free_memory(atlas.memory, None);
@@ -1252,8 +1360,64 @@ impl Renderer {
                         self.destroy_atlas(old);
                     }
                 }
-                if self.bound_atlas == Some(old_key) {
-                    self.bound_atlas = None;
+            }
+        }
+        let (image, memory) = unsafe {
+            self.ctx.create_image(
+                width,
+                height,
+                vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
+            )
+        }?;
+        let view = match unsafe { self.ctx.create_image_view(image) } {
+            Ok(view) => view,
+            Err(err) => {
+                unsafe {
+                    self.ctx.device.destroy_image(image, None);
+                    self.ctx.device.free_memory(memory, None);
+                }
+                return Err(err);
+            }
+        };
+        let descriptor_set = match unsafe { self.allocate_texture_descriptor(view) } {
+            Ok(set) => set,
+            Err(err) => {
+                unsafe {
+                    self.ctx.device.destroy_image_view(view, None);
+                    self.ctx.device.destroy_image(image, None);
+                    self.ctx.device.free_memory(memory, None);
+                }
+                return Err(err);
+            }
+        };
+        self.atlases.insert(
+            generation,
+            Atlas {
+                image,
+                memory,
+                view,
+                descriptor_set,
+                width,
+                height,
+                layout: vk::ImageLayout::UNDEFINED,
+            },
+        );
+        Ok(())
+    }
+
+    unsafe fn ensure_retained(
+        &mut self,
+        key: TextureKey,
+        width: u32,
+        height: u32,
+    ) -> Result<bool, String> {
+        if let Some(existing) = self.retained.get(&key) {
+            if existing.width == width && existing.height == height {
+                return Ok(false);
+            }
+            if let Some(old) = self.retained.remove(&key) {
+                unsafe {
+                    self.destroy_atlas(old);
                 }
             }
         }
@@ -1274,22 +1438,34 @@ impl Renderer {
                 return Err(err);
             }
         };
-        self.atlases.insert(
-            generation,
+        let descriptor_set = match unsafe { self.allocate_texture_descriptor(view) } {
+            Ok(set) => set,
+            Err(err) => {
+                unsafe {
+                    self.ctx.device.destroy_image_view(view, None);
+                    self.ctx.device.destroy_image(image, None);
+                    self.ctx.device.free_memory(memory, None);
+                }
+                return Err(err);
+            }
+        };
+        self.retained.insert(
+            key,
             Atlas {
                 image,
                 memory,
                 view,
+                descriptor_set,
                 width,
                 height,
                 layout: vk::ImageLayout::UNDEFINED,
             },
         );
-        Ok(())
+        Ok(true)
     }
 
-    unsafe fn ensure_atlas_stage(&mut self, data: &[u8]) -> Result<(), String> {
-        let needed = (data.len() as u64).max(4);
+    unsafe fn ensure_atlas_stage_size(&mut self, size: u64) -> Result<(), String> {
+        let needed = size.max(4);
         let needs_new = self
             .atlas_stage
             .as_ref()
@@ -1307,7 +1483,6 @@ impl Renderer {
             }?;
             self.atlas_stage = Some(buffer);
         }
-        self.atlas_stage.as_ref().unwrap().write(data);
         Ok(())
     }
 
@@ -1478,21 +1653,13 @@ impl Renderer {
         &mut self,
         width: u32,
         height: u32,
-        vertex_count: usize,
-        generation: u64,
-        upload_atlas: bool,
+        prepared: &PreparedScene,
+        uploads: &PassUploads,
         framebuffer: vk::Framebuffer,
         target_image: vk::Image,
         readback: bool,
     ) -> Result<(), String> {
-        let atlas = self
-            .atlases
-            .get(&generation)
-            .ok_or_else(|| "missing atlas".to_string())?;
-        let atlas_image = atlas.image;
-        let atlas_old_layout = atlas.layout;
-        let atlas_width = atlas.width;
-        let atlas_height = atlas.height;
+        let generation = uploads.atlas_generation;
         let readback_buffer = self
             .readback
             .as_ref()
@@ -1515,11 +1682,27 @@ impl Renderer {
                 .device
                 .begin_command_buffer(command_buffer, &begin)
                 .map_err(|err| format!("begin command buffer: {}", err))?;
-            if upload_atlas {
-                if atlas_old_layout == vk::ImageLayout::UNDEFINED {
+            for job in &uploads.jobs {
+                let (image, old_layout) = match job.target {
+                    UploadTarget::Atlas(generation) => {
+                        let atlas = self
+                            .atlases
+                            .get(&generation)
+                            .ok_or_else(|| "missing atlas".to_string())?;
+                        (atlas.image, atlas.layout)
+                    }
+                    UploadTarget::Retained(key) => {
+                        let texture = self
+                            .retained
+                            .get(&key)
+                            .ok_or_else(|| "missing texture".to_string())?;
+                        (texture.image, texture.layout)
+                    }
+                };
+                if old_layout == vk::ImageLayout::UNDEFINED {
                     self.transition(
                         command_buffer,
-                        atlas_image,
+                        image,
                         vk::ImageLayout::UNDEFINED,
                         vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                         vk::PipelineStageFlags::TOP_OF_PIPE,
@@ -1530,8 +1713,8 @@ impl Renderer {
                 } else {
                     self.transition(
                         command_buffer,
-                        atlas_image,
-                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                        image,
+                        old_layout,
                         vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                         vk::PipelineStageFlags::FRAGMENT_SHADER,
                         vk::PipelineStageFlags::TRANSFER,
@@ -1539,8 +1722,8 @@ impl Renderer {
                         vk::AccessFlags::TRANSFER_WRITE,
                     );
                 }
-                let atlas_copy = vk::BufferImageCopy {
-                    buffer_offset: 0,
+                let copy = vk::BufferImageCopy {
+                    buffer_offset: job.offset,
                     buffer_row_length: 0,
                     buffer_image_height: 0,
                     image_subresource: vk::ImageSubresourceLayers {
@@ -1551,21 +1734,21 @@ impl Renderer {
                     },
                     image_offset: vk::Offset3D { x: 0, y: 0, z: 0 },
                     image_extent: vk::Extent3D {
-                        width: atlas_width,
-                        height: atlas_height,
+                        width: job.width,
+                        height: job.height,
                         depth: 1,
                     },
                 };
                 self.ctx.device.cmd_copy_buffer_to_image(
                     command_buffer,
                     stage_buffer.unwrap(),
-                    atlas_image,
+                    image,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    slice::from_ref(&atlas_copy),
+                    slice::from_ref(&copy),
                 );
                 self.transition(
                     command_buffer,
-                    atlas_image,
+                    image,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                     vk::PipelineStageFlags::TRANSFER,
@@ -1611,19 +1794,11 @@ impl Renderer {
             self.ctx
                 .device
                 .cmd_set_scissor(command_buffer, 0, slice::from_ref(&scissor));
-            if vertex_count > 0 {
+            if !prepared.draws.is_empty() {
                 self.ctx.device.cmd_bind_pipeline(
                     command_buffer,
                     vk::PipelineBindPoint::GRAPHICS,
                     self.pipeline,
-                );
-                self.ctx.device.cmd_bind_descriptor_sets(
-                    command_buffer,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    self.pipeline_layout,
-                    0,
-                    slice::from_ref(&self.descriptor_set),
-                    &[],
                 );
                 self.ctx.device.cmd_bind_vertex_buffers(
                     command_buffer,
@@ -1631,13 +1806,35 @@ impl Renderer {
                     slice::from_ref(&vertex_buffer),
                     &[0],
                 );
-                self.ctx.device.cmd_draw(
-                    command_buffer,
-                    vertex_count as u32,
-                    1,
-                    0,
-                    0,
-                );
+                for draw in &prepared.draws {
+                    let set = match draw.texture {
+                        DrawTexture::Atlas => self
+                            .atlases
+                            .get(&generation)
+                            .ok_or_else(|| "missing atlas".to_string())?
+                            .descriptor_set,
+                        DrawTexture::Texture(key) => self
+                            .retained
+                            .get(&key)
+                            .ok_or_else(|| "missing texture".to_string())?
+                            .descriptor_set,
+                    };
+                    self.ctx.device.cmd_bind_descriptor_sets(
+                        command_buffer,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        self.pipeline_layout,
+                        0,
+                        slice::from_ref(&set),
+                        &[],
+                    );
+                    self.ctx.device.cmd_draw(
+                        command_buffer,
+                        draw.count,
+                        1,
+                        draw.first,
+                        0,
+                    );
+                }
             }
             self.ctx.device.cmd_end_render_pass(command_buffer);
             if readback {
@@ -1705,8 +1902,19 @@ impl Renderer {
                 .reset_fences(slice::from_ref(&self.fence))
                 .map_err(|err| format!("reset fence: {}", err))?;
         }
-        if let Some(atlas) = self.atlases.get_mut(&generation) {
-            atlas.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        for job in &uploads.jobs {
+            match job.target {
+                UploadTarget::Atlas(generation) => {
+                    if let Some(atlas) = self.atlases.get_mut(&generation) {
+                        atlas.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+                    }
+                }
+                UploadTarget::Retained(key) => {
+                    if let Some(texture) = self.retained.get_mut(&key) {
+                        texture.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -1724,6 +1932,9 @@ impl Drop for Renderer {
             }
             for (_, atlas) in std::mem::take(&mut self.atlases) {
                 self.destroy_atlas(atlas);
+            }
+            for (_, texture) in std::mem::take(&mut self.retained) {
+                self.destroy_atlas(texture);
             }
             if let Some(buffer) = self.vertex_buffer.take() {
                 destroy_host_buffer(&self.ctx, Some(buffer));

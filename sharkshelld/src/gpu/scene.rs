@@ -86,6 +86,16 @@ pub enum Command {
         opacity: f32,
         filter: Filter,
     },
+    Texture {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        pixmap: Rc<Pixmap>,
+        key: TextureKey,
+        opacity: f32,
+        filter: Filter,
+    },
     Liquid {
         active: Rc<Pixmap>,
         previous: Rc<Pixmap>,
@@ -97,6 +107,12 @@ pub enum Command {
         background: [u8; 4],
         light: bool,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TextureKey {
+    pub id: u64,
+    pub revision: u64,
 }
 
 #[derive(Clone)]
@@ -734,6 +750,45 @@ impl Scene {
                     pixmap: source,
                     opacity,
                     filter,
+                } => {
+                    let source: &Pixmap = source;
+                    let src_w = source.width();
+                    let src_h = source.height();
+                    if *opacity <= 0.0 || *w <= 0.0 || *h <= 0.0 || src_w == 0 || src_h == 0 {
+                        continue;
+                    }
+                    let (w0, h0) = (pixmap.width(), pixmap.height());
+                    let Some(mut canvas) = PixmapMut::from_bytes(pixmap.data_mut(), w0, h0) else {
+                        continue;
+                    };
+                    let paint = PixmapPaint {
+                        quality: match filter {
+                            Filter::Nearest => FilterQuality::Nearest,
+                            Filter::Bilinear => FilterQuality::Bilinear,
+                        },
+                        opacity: opacity.clamp(0.0, 1.0),
+                        ..Default::default()
+                    };
+                    let sx = *w / src_w as f32;
+                    let sy = *h / src_h as f32;
+                    canvas.draw_pixmap(
+                        0,
+                        0,
+                        source.as_ref(),
+                        &paint,
+                        Transform::from_row(sx, 0.0, 0.0, sy, *x, *y),
+                        clip_mask,
+                    );
+                }
+                Command::Texture {
+                    x,
+                    y,
+                    w,
+                    h,
+                    pixmap: source,
+                    opacity,
+                    filter,
+                    ..
                 } => {
                     let source: &Pixmap = source;
                     let src_w = source.width();

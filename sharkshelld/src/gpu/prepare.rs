@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use tiny_skia::Pixmap;
 
-use super::scene::{Command, Filter, Scene};
+use super::scene::{Command, Filter, Scene, TextureKey};
 
 static NEXT_ATLAS_GENERATION: AtomicU64 = AtomicU64::new(1);
 
@@ -81,12 +81,33 @@ impl PartialEq for AtlasKey {
 
 impl Eq for AtlasKey {}
 
+#[derive(Clone)]
+pub struct TextureSource {
+    pub key: TextureKey,
+    pub pixmap: Rc<Pixmap>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawTexture {
+    Atlas,
+    Texture(TextureKey),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DrawRange {
+    pub texture: DrawTexture,
+    pub first: u32,
+    pub count: u32,
+}
+
 pub struct PreparedScene {
     pub vertices: Vec<Vertex>,
     pub atlas_w: u32,
     pub atlas_h: u32,
     pub atlas_data: Vec<u8>,
     pub atlas_generation: u64,
+    pub draws: Vec<DrawRange>,
+    pub textures: Vec<TextureSource>,
     entries: Vec<Entry>,
     command_entries: Vec<Option<usize>>,
     previous_entries: Vec<Option<usize>>,
@@ -105,6 +126,8 @@ impl Default for PreparedScene {
             atlas_h: 1,
             atlas_data: Vec::new(),
             atlas_generation: 0,
+            draws: Vec::new(),
+            textures: Vec::new(),
             entries: Vec::new(),
             command_entries: Vec::new(),
             previous_entries: Vec::new(),
@@ -123,8 +146,9 @@ impl PreparedScene {
         scene: &Scene,
         target: &Pixmap,
         max_tex: u32,
+        max_retained: usize,
     ) -> Result<(), String> {
-        self.prepare_size(scene, target.width(), target.height(), max_tex)
+        self.prepare_size(scene, target.width(), target.height(), max_tex, max_retained)
     }
 
     pub fn prepare_size(
@@ -133,11 +157,14 @@ impl PreparedScene {
         target_w: u32,
         target_h: u32,
         max_tex: u32,
+        max_retained: usize,
     ) -> Result<(), String> {
         if target_w == 0 || target_h == 0 {
             return Err("zero target".to_string());
         }
         self.entries.clear();
+        self.draws.clear();
+        self.textures.clear();
         self.command_entries.clear();
         self.command_entries.resize(scene.commands.len(), None);
         self.previous_entries.clear();
@@ -189,6 +216,42 @@ impl PreparedScene {
                         kind: EntryKind::Rgba,
                     });
                     self.command_entries[idx] = Some(entry_idx);
+                }
+                Command::Texture {
+                    pixmap, key, ..
+                } => {
+                    let (w, h) = (pixmap.width(), pixmap.height());
+                    if w == 0
+                        || h == 0
+                        || pixmap.data().len() < (w as u64 * h as u64 * 4) as usize
+                    {
+                        continue;
+                    }
+                    if self.textures.iter().any(|source| source.key == *key) {
+                        continue;
+                    }
+                    if self.textures.len() < max_retained {
+                        self.textures.push(TextureSource {
+                            key: *key,
+                            pixmap: Rc::clone(pixmap),
+                        });
+                    } else {
+                        let entry_idx = self.entries.len();
+                        self.entries.push(Entry {
+                            command: idx,
+                            which: 0,
+                            w,
+                            h,
+                            kind: EntryKind::Rgba,
+                        });
+                        self.keys.push(AtlasKey {
+                            source: EntrySource::Pixmap(Rc::clone(pixmap)),
+                            w,
+                            h,
+                            kind: EntryKind::Rgba,
+                        });
+                        self.command_entries[idx] = Some(entry_idx);
+                    }
                 }
                 Command::Liquid {
                     active, previous, ..
@@ -250,6 +313,17 @@ impl PreparedScene {
         self.clips.clear();
         for (idx, command) in scene.commands.iter().enumerate() {
             let clip = self.clips.last().copied();
+            let before = self.vertices.len();
+            let texture = match command {
+                Command::Texture { key, .. } => {
+                    if self.command_entries[idx].is_some() {
+                        DrawTexture::Atlas
+                    } else {
+                        DrawTexture::Texture(*key)
+                    }
+                }
+                _ => DrawTexture::Atlas,
+            };
             match command {
                 Command::ClipPush {
                     x,
@@ -505,6 +579,48 @@ impl PreparedScene {
                         clip,
                     );
                 }
+                Command::Texture {
+                    x,
+                    y,
+                    w,
+                    h,
+                    opacity,
+                    filter,
+                    ..
+                } => {
+                    let uv = if let Some(entry_idx) = self.command_entries[idx] {
+                        let p = self.placements[entry_idx];
+                        [
+                            p.x as f32 / aw,
+                            p.y as f32 / ah,
+                            (p.x + p.w) as f32 / aw,
+                            (p.y + p.h) as f32 / ah,
+                        ]
+                    } else {
+                        [0.0, 0.0, 1.0, 1.0]
+                    };
+                    let kind = match filter {
+                        Filter::Nearest => 5.0,
+                        Filter::Bilinear => 6.0,
+                    };
+                    let a = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    push_quad(
+                        &mut self.vertices,
+                        *x,
+                        *y,
+                        x + w,
+                        y + h,
+                        tw,
+                        th,
+                        [*x, *y, *w, *h],
+                        [kind, 0.0, 0.0, 0.0],
+                        [0.0; 4],
+                        [0.0; 4],
+                        [255, 255, 255, a],
+                        uv,
+                        clip,
+                    );
+                }
                 Command::Pixmap {
                     x,
                     y,
@@ -545,6 +661,27 @@ impl PreparedScene {
                         uv,
                         clip,
                     );
+                }
+            }
+            if self.vertices.len() > before {
+                let first = before as u32;
+                let count = (self.vertices.len() - before) as u32;
+                if let Some(last) = self.draws.last_mut() {
+                    if last.texture == texture && last.first + last.count == first {
+                        last.count += count;
+                    } else {
+                        self.draws.push(DrawRange {
+                            texture,
+                            first,
+                            count,
+                        });
+                    }
+                } else {
+                    self.draws.push(DrawRange {
+                        texture,
+                        first,
+                        count,
+                    });
                 }
             }
         }
@@ -627,6 +764,7 @@ impl PreparedScene {
             let data = match (&scene.commands[entry.command], entry.which) {
                 (Command::Glyph { data, .. }, _) => &data[..],
                 (Command::Pixmap { pixmap, .. }, _) => pixmap.data(),
+                (Command::Texture { pixmap, .. }, _) => pixmap.data(),
                 (Command::Liquid { active, .. }, 0) => active.data(),
                 (Command::Liquid { previous, .. }, _) => previous.data(),
                 _ => continue,
@@ -928,7 +1066,7 @@ mod tests {
             ],
         };
         let mut prepared = PreparedScene::default();
-        prepared.prepare(&scene, &target, 4096).unwrap();
+        prepared.prepare(&scene, &target, 4096, 48).unwrap();
         assert_eq!(prepared.placements.len(), 2);
         assert_eq!(prepared.vertices.len(), 6);
         let active_placement = prepared.placements[0];
@@ -1006,7 +1144,7 @@ mod tests {
             }],
         };
         let mut prepared = PreparedScene::default();
-        prepared.prepare(&scene, &target, 4096).unwrap();
+        prepared.prepare(&scene, &target, 4096, 48).unwrap();
         assert_eq!(prepared.placements.len(), 2);
         assert_eq!(prepared.vertices.len(), 6);
         assert_ne!(prepared.vertices[0].uv, prepared.vertices[0].uv2);
@@ -1033,10 +1171,10 @@ mod tests {
             }],
         };
         let mut prepared = PreparedScene::default();
-        prepared.prepare(&scene, &target, 4096).unwrap();
+        prepared.prepare(&scene, &target, 4096, 48).unwrap();
         let generation = prepared.atlas_generation;
         let atlas = prepared.atlas_data.clone();
-        prepared.prepare(&scene, &target, 4096).unwrap();
+        prepared.prepare(&scene, &target, 4096, 48).unwrap();
         assert_eq!(prepared.atlas_generation, generation);
         assert_eq!(prepared.atlas_data, atlas);
         let next = solid(4, 4, [70, 80, 90, 255]);
@@ -1053,7 +1191,72 @@ mod tests {
                 light: false,
             }],
         };
-        prepared.prepare(&changed, &target, 4096).unwrap();
+        prepared.prepare(&changed, &target, 4096, 48).unwrap();
         assert_ne!(prepared.atlas_generation, generation);
+    }
+
+    #[test]
+    fn retained_texture_uses_texture_range_and_no_atlas_entry() {
+        let pix = solid(8, 8, [10, 20, 30, 255]);
+        let target = Pixmap::new(32, 32).unwrap();
+        let key = TextureKey { id: 7, revision: 1 };
+        let scene = Scene {
+            commands: vec![Command::Texture {
+                x: 4.0,
+                y: 6.0,
+                w: 8.0,
+                h: 8.0,
+                pixmap: Rc::clone(&pix),
+                key,
+                opacity: 0.5,
+                filter: Filter::Nearest,
+            }],
+        };
+        let mut prepared = PreparedScene::default();
+        prepared.prepare(&scene, &target, 4096, 48).unwrap();
+        assert_eq!(prepared.textures.len(), 1);
+        assert_eq!(prepared.textures[0].key, key);
+        assert_eq!(prepared.draws.len(), 1);
+        assert_eq!(prepared.draws[0].texture, DrawTexture::Texture(key));
+        assert_eq!(prepared.draws[0].count, 6);
+        assert_eq!(prepared.entries.len(), 0);
+        assert_eq!(prepared.vertices[0].params[0], 5.0);
+        assert_eq!(prepared.vertices[0].uv, [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn texture_overflow_falls_back_to_atlas_range() {
+        let pix = solid(8, 8, [40, 50, 60, 255]);
+        let target = Pixmap::new(32, 32).unwrap();
+        let scene = Scene {
+            commands: vec![Command::Texture {
+                x: 0.0,
+                y: 0.0,
+                w: 8.0,
+                h: 8.0,
+                pixmap: Rc::clone(&pix),
+                key: TextureKey { id: 9, revision: 1 },
+                opacity: 1.0,
+                filter: Filter::Nearest,
+            }],
+        };
+        let mut prepared = PreparedScene::default();
+        prepared.prepare(&scene, &target, 4096, 0).unwrap();
+        assert!(prepared.textures.is_empty());
+        assert_eq!(prepared.entries.len(), 1);
+        assert_eq!(prepared.draws.len(), 1);
+        assert_eq!(prepared.draws[0].texture, DrawTexture::Atlas);
+        let vertex = prepared.vertices[0];
+        let p = prepared.placements[0];
+        let aw = prepared.atlas_w as f32;
+        let ah = prepared.atlas_h as f32;
+        assert_eq!(vertex.uv[0], p.x as f32 / aw);
+        assert_eq!(vertex.uv[1], p.y as f32 / ah);
+        assert_eq!(vertex.uv[2], (p.x + p.w) as f32 / aw);
+        assert_eq!(vertex.uv[3], (p.y + p.h) as f32 / ah);
+        assert_eq!(
+            get_rgba(&prepared.atlas_data, prepared.atlas_w, p.x, p.y),
+            [40, 50, 60, 255]
+        );
     }
 }

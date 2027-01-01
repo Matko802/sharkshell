@@ -1037,6 +1037,10 @@ impl SurfaceBuffers {
         }
         self.dmabuf.render_scene(index, scene)
     }
+
+    pub(crate) fn uses_dmabuf(&self) -> bool {
+        self.dmabuf_active
+    }
 }
 
 struct TrayMenuBackdrop {
@@ -8751,9 +8755,10 @@ impl CompositorHandler for App {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _surface: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         _time: u32,
     ) {
+        self.lock_frame(surface);
     }
 
     fn surface_enter(

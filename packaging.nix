@@ -49,9 +49,12 @@ let
     paths = [ pkgs.quickshell sharkColorsBin sharkshelld ];
     buildInputs = [ pkgs.makeWrapper ];
     postBuild = ''
-      mkdir -p "$out/libexec" "$out/share"
+      mkdir -p "$out/libexec" "$out/share" "$out/share/fonts/sharkshell"
       ln -sfn ${qsConfig}/quickshell "$out/share/quickshell"
       ln -sfn ${matugenConfig}/matugen "$out/share/matugen"
+      cp ${departureFontFile} "$out/share/fonts/sharkshell/DepartureMonoNerdFont-Regular.otf"
+      cp ${./config/fonts/material-icons.ttf} "$out/share/fonts/sharkshell/material-icons.ttf"
+      cp ${./config/fonts/material-icons-outlined.otf} "$out/share/fonts/sharkshell/material-icons-outlined.otf"
       ln -sfn ${pkgs.quickshell}/bin/.quickshell-wrapped "$out/libexec/sharkshell-qs"
       rm -f "$out/bin/quickshell" "$out/bin/qs" "$out/bin/.quickshell-wrapped"
       makeWrapper "$out/libexec/sharkshell-qs" "$out/libexec/sharkshell-ui" \

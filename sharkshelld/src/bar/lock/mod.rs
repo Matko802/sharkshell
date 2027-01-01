@@ -20,6 +20,7 @@ use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_surface_v
 use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_surface_v1::ExtSessionLockSurfaceV1;
 use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::{self, ExtSessionLockV1};
 
+use smithay_client_toolkit::compositor::FrameCallbackData;
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
 use smithay_client_toolkit::seat::keyboard::{KeyEvent, Keysym};
@@ -91,14 +92,41 @@ pub(crate) struct LockSurface {
     height: u32,
     configured: bool,
     pending: bool,
+    frame_callback: bool,
+    redraw_pending: bool,
     applied_scale: Option<(u32, u32, i32, bool)>,
     background_cache: background::BackgroundCache,
     blur_cache: Option<background::BlurCache>,
-    control_cache: Option<Pixmap>,
+    control_cache: Option<Rc<Pixmap>>,
+    control_cache_valid: bool,
     control_layout: Option<ControlLayout>,
-    volume_cache: Option<Pixmap>,
-    brightness_cache: Option<Pixmap>,
-    keyboard_cache: Option<Pixmap>,
+    volume_cache: Option<Rc<Pixmap>>,
+    brightness_cache: Option<Rc<Pixmap>>,
+    keyboard_cache: Option<Rc<Pixmap>>,
+    textures: render::LockTextures,
+}
+
+fn write_lock_canvas(
+    surface: &mut LockSurface,
+    buffer_index: usize,
+    pixmap: &Pixmap,
+) -> bool {
+    match surface.buffers.canvas(buffer_index, &mut surface.pool) {
+        Some(canvas) => {
+            for (dst, px) in canvas
+                .chunks_exact_mut(4)
+                .zip(pixmap.data().chunks_exact(4))
+            {
+                let v = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+                let swapped = (v & 0xFF00_FF00)
+                    | ((v & 0x00FF_0000) >> 16)
+                    | ((v & 0x0000_00FF) << 16);
+                dst.copy_from_slice(&swapped.to_le_bytes());
+            }
+            true
+        }
+        None => false,
+    }
 }
 
 pub(crate) struct LockRuntime {
@@ -127,6 +155,7 @@ pub(crate) struct LockRuntime {
     control_sliders: SliderQueue,
     control_scan_active: bool,
     control_scan_last: Instant,
+    control_was_animating: bool,
     hover: Option<LockHit>,
     top_pressed: Option<LockHit>,
     power: power::PowerMenu,
@@ -137,6 +166,7 @@ pub(crate) struct LockRuntime {
     brightness_pressed: bool,
     pub(crate) keyboard_osd: KeyboardBrightnessOsd,
     keyboard_pressed: bool,
+    next_texture_base: u64,
 }
 
 impl LockRuntime {
@@ -167,6 +197,7 @@ impl LockRuntime {
             control_sliders: SliderQueue::new(super::control_sequence_seed()),
             control_scan_active: false,
             control_scan_last: Instant::now(),
+            control_was_animating: false,
             hover: None,
             top_pressed: None,
             power: power::PowerMenu::default(),
@@ -177,6 +208,7 @@ impl LockRuntime {
             brightness_pressed: false,
             keyboard_osd: KeyboardBrightnessOsd::new(Instant::now()),
             keyboard_pressed: false,
+            next_texture_base: 16,
         }
     }
 }
@@ -570,26 +602,32 @@ impl App {
             return;
         };
         self.lock.state.add_output(output.id().protocol_id());
+        let texture_base = self.lock.next_texture_base;
+        self.lock.next_texture_base = texture_base.wrapping_add(16).max(16);
         self.lock.surfaces.push(LockSurface {
             output: output.clone(),
             lock_surface,
             surface,
             scale,
             pool,
-            buffers: SurfaceBuffers::new(),
+            buffers: SurfaceBuffers::new_dmabuf(),
             scratch: None,
             width: 0,
             height: 0,
             configured: false,
             pending: false,
+            frame_callback: false,
+            redraw_pending: false,
             applied_scale: None,
             background_cache: background::BackgroundCache::default(),
             blur_cache: None,
             control_cache: None,
+            control_cache_valid: false,
             control_layout: None,
             volume_cache: None,
             brightness_cache: None,
             keyboard_cache: None,
+            textures: render::LockTextures::new(texture_base),
         });
         let _ = self.lock_sync_background(Instant::now());
     }
@@ -665,12 +703,45 @@ impl App {
     }
 
     pub(super) fn lock_redraw_all(&mut self) {
-        for index in 0..self.lock.surfaces.len() {
-            self.lock_redraw_surface(index);
+        for surface in &mut self.lock.surfaces {
+            surface.control_cache_valid = false;
+        }
+        self.lock_redraw_all_keep_control();
+    }
+
+    fn lock_redraw_all_keep_control(&mut self) {
+        for surface in &mut self.lock.surfaces {
+            surface.redraw_pending = true;
         }
     }
 
-    pub(super) fn lock_redraw_surface(&mut self, index: usize) -> bool {
+    pub(super) fn lock_frame(&mut self, surface: &WlSurface) {
+        if let Some(lock_surface) = self
+            .lock
+            .surfaces
+            .iter_mut()
+            .find(|candidate| &candidate.surface == surface)
+        {
+            lock_surface.frame_callback = false;
+        }
+    }
+
+    pub(super) fn lock_flush_redraws(&mut self, qh: &QueueHandle<App>) {
+        for index in 0..self.lock.surfaces.len() {
+            let ready = self.lock.surfaces.get(index).is_some_and(|surface| {
+                surface.configured
+                    && surface.width > 0
+                    && surface.height > 0
+                    && surface.redraw_pending
+                    && !surface.frame_callback
+            });
+            if ready {
+                self.lock_redraw_surface(qh, index);
+            }
+        }
+    }
+
+    pub(super) fn lock_redraw_surface(&mut self, qh: &QueueHandle<App>, index: usize) -> bool {
         let Some((logical_w, logical_h, scale, px_w, px_h)) =
             self.lock.surfaces.get(index).and_then(|surface| {
                 if !surface.configured || surface.width == 0 || surface.height == 0 {
@@ -687,14 +758,25 @@ impl App {
         else {
             return false;
         };
+        if self
+            .lock
+            .surfaces
+            .get(index)
+            .is_some_and(|surface| surface.frame_callback)
+        {
+            if let Some(surface) = self.lock.surfaces.get_mut(index) {
+                surface.redraw_pending = true;
+            }
+            return false;
+        }
         let now = Instant::now();
         let _ = self.lock_sync_background(now);
-        let buffer_index = {
+        let (buffer_index, want_gpu) = {
             let Some(surface) = self.lock.surfaces.get_mut(index) else {
                 return false;
             };
             match surface.buffers.acquire(&mut surface.pool, px_w, px_h) {
-                Some(index) => index,
+                Some(buffer_index) => (buffer_index, surface.buffers.uses_dmabuf()),
                 None => {
                     surface.pending = true;
                     return false;
@@ -702,28 +784,36 @@ impl App {
             }
         };
         let (
-            scratch,
+            mut scratch,
             mut background_cache,
             mut blur_cache,
             mut control_cache,
+            mut control_cache_valid,
             mut control_layout,
             mut volume_cache,
             mut brightness_cache,
             mut keyboard_cache,
+            mut textures,
         ) = self
             .lock
             .surfaces
             .get_mut(index)
             .map(|surface| {
+                let textures = std::mem::replace(
+                    &mut surface.textures,
+                    render::LockTextures::new(0),
+                );
                 (
                     surface.scratch.take(),
                     std::mem::take(&mut surface.background_cache),
                     surface.blur_cache.take(),
                     surface.control_cache.take(),
+                    surface.control_cache_valid,
                     surface.control_layout.take(),
                     surface.volume_cache.take(),
                     surface.brightness_cache.take(),
                     surface.keyboard_cache.take(),
+                    textures,
                 )
             })
             .unwrap_or((
@@ -731,10 +821,12 @@ impl App {
                 background::BackgroundCache::default(),
                 None,
                 None,
+                false,
                 None,
                 None,
                 None,
                 None,
+                render::LockTextures::new(0),
             ));
         let scene = render::LockScene {
             width: logical_w as f32,
@@ -756,6 +848,7 @@ impl App {
             blur_cache: &mut blur_cache,
             control: &mut self.lock.control,
             control_cache: &mut control_cache,
+            control_cache_valid: &mut control_cache_valid,
             control_layout: &mut control_layout,
             power: &mut self.lock.power,
             volume_osd: &mut self.lock.volume_osd,
@@ -764,34 +857,60 @@ impl App {
             brightness_cache: &mut brightness_cache,
             keyboard_osd: &mut self.lock.keyboard_osd,
             keyboard_cache: &mut keyboard_cache,
+            textures: &mut textures,
         };
-        let pixmap = render::draw_lock_scene(scene, scratch, px_w, px_h);
-        let wrote = {
-            let Some(surface) = self.lock.surfaces.get_mut(index) else {
-                return false;
-            };
-            match surface.buffers.canvas(buffer_index, &mut surface.pool) {
-                Some(canvas) => {
-                    for (dst, px) in canvas.chunks_exact_mut(4).zip(pixmap.data().chunks_exact(4)) {
-                        dst[0] = px[2];
-                        dst[1] = px[1];
-                        dst[2] = px[0];
-                        dst[3] = px[3];
-                    }
+        let rendered = render::render_lock_scene(
+            scene,
+            &mut scratch,
+            px_w,
+            px_h,
+            want_gpu,
+        );
+        let wrote = match rendered {
+            render::LockRender::Gpu(gpu_scene) => {
+                let Some(surface) = self.lock.surfaces.get_mut(index) else {
+                    return false;
+                };
+                if surface.buffers.render_scene(buffer_index, &gpu_scene) {
                     true
+                } else {
+                    let mut pixmap = match scratch.take() {
+                        Some(pixmap)
+                            if pixmap.width() == px_w && pixmap.height() == px_h =>
+                        {
+                            pixmap
+                        }
+                        _ => Pixmap::new(px_w, px_h)
+                            .unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
+                    };
+                    pixmap.fill(tiny_skia::Color::TRANSPARENT);
+                    crate::gpu::draw_scene(&gpu_scene, &mut pixmap);
+                    let wrote = write_lock_canvas(surface, buffer_index, &pixmap);
+                    scratch = Some(pixmap);
+                    wrote
                 }
-                None => false,
+            }
+            render::LockRender::Cpu(pixmap) => {
+                let wrote = self
+                    .lock
+                    .surfaces
+                    .get_mut(index)
+                    .is_some_and(|surface| write_lock_canvas(surface, buffer_index, &pixmap));
+                scratch = Some(pixmap);
+                wrote
             }
         };
         if let Some(surface) = self.lock.surfaces.get_mut(index) {
-            surface.scratch = Some(pixmap);
+            surface.scratch = scratch;
             surface.background_cache = background_cache;
             surface.blur_cache = blur_cache;
             surface.control_cache = control_cache;
+            surface.control_cache_valid = control_cache_valid;
             surface.control_layout = control_layout;
             surface.volume_cache = volume_cache;
             surface.brightness_cache = brightness_cache;
             surface.keyboard_cache = keyboard_cache;
+            surface.textures = textures;
         }
         if !wrote {
             if let Some(surface) = self.lock.surfaces.get_mut(index) {
@@ -822,13 +941,17 @@ impl App {
             surface.pending = true;
             return false;
         }
+        surface.surface.frame(qh, FrameCallbackData(surface.surface.clone()));
+        surface.frame_callback = true;
         surface.surface.commit();
         surface.pending = false;
+        surface.redraw_pending = false;
         true
     }
 
     fn lock_on_configure(
         &mut self,
+        qh: &QueueHandle<App>,
         proxy: &ExtSessionLockSurfaceV1,
         serial: u32,
         width: u32,
@@ -856,11 +979,12 @@ impl App {
         surface.height = height.max(1);
         surface.configured = true;
         surface.pending = false;
+        surface.redraw_pending = true;
+        surface.control_cache_valid = false;
         if self.lock_refresh_avatar() {
             self.lock_redraw_all();
-        } else {
-            self.lock_redraw_surface(index);
         }
+        self.lock_flush_redraws(qh);
     }
 
     fn lock_reset_control(&mut self) {
@@ -1786,6 +1910,7 @@ impl App {
         }
         if self.lock.state.phase() == LockPhase::Locked && !self.lock.surfaces.is_empty() {
             let mut redraw = false;
+            let mut control_dirty = false;
             let content_shown = self.lock.ui.content_shown();
             if self.lock_sync_background(now) {
                 redraw = true;
@@ -1831,6 +1956,7 @@ impl App {
                 if self.lock.ui.menu_open() {
                     self.lock.ui.close_menu_immediate();
                     self.lock_deactivate_control(now);
+                    control_dirty = true;
                 }
                 let changed = self.lock.ui.wake(now);
                 if changed {
@@ -1877,11 +2003,13 @@ impl App {
                 redraw = true;
             }
             if self.lock.ui.menu_visible(now) {
-                if self.lock.control.animating(now)
-                    || self.lock.control.connecting_animating(&self.state)
-                {
+                let control_animating = self.lock.control.animating(now)
+                    || self.lock.control.connecting_animating(&self.state);
+                if control_animating || (self.lock.control_was_animating && !control_animating) {
                     redraw = true;
+                    control_dirty = true;
                 }
+                self.lock.control_was_animating = control_animating;
                 if self.lock.control_scan_active {
                     let next_scan = self.lock.control_scan_last + Duration::from_secs(15);
                     if now >= next_scan {
@@ -1891,7 +2019,10 @@ impl App {
                 for message in self.lock.control_sliders.flush_due(now) {
                     send_daemon(message);
                     redraw = true;
+                    control_dirty = true;
                 }
+            } else {
+                self.lock.control_was_animating = false;
             }
             if !self.lock.ui.content_shown() && !self.lock.cursor_hidden {
                 if let Some(pointer) = self.themed_pointer.as_ref() {
@@ -1900,15 +2031,17 @@ impl App {
                 self.lock.cursor_hidden = true;
             }
             if redraw {
-                self.lock_redraw_all();
+                if control_dirty {
+                    self.lock_redraw_all();
+                } else {
+                    self.lock_redraw_all_keep_control();
+                }
             }
         }
-        for index in 0..self.lock.surfaces.len() {
-            if self.lock.surfaces[index].pending {
-                self.lock_redraw_surface(index);
-            }
-        }
+        self.lock_flush_redraws(qh);
         let pending = self.lock.surfaces.iter().any(|surface| surface.pending);
+        let frame_wait =
+            || FRAME_INTERVAL.saturating_sub(now.elapsed()).max(Duration::from_millis(1));
         let mut delay: Option<Duration> = None;
         if let Some(deadline) = self.lock.retry_deadline {
             let wait = deadline
@@ -1917,28 +2050,27 @@ impl App {
             delay = Some(delay.map_or(wait, |existing: Duration| existing.min(wait)));
         }
         if pending {
-            delay = Some(delay.map_or(FRAME_INTERVAL, |existing| existing.min(FRAME_INTERVAL)));
+            let wait = frame_wait();
+            delay = Some(delay.map_or(wait, |existing| existing.min(wait)));
         }
         if self.lock.state.phase() == LockPhase::Locked && !self.lock.surfaces.is_empty() {
             let control_animating = self.lock.ui.menu_visible(now)
                 && (self.lock.control.animating(now)
                     || self.lock.control.connecting_animating(&self.state));
-            if self.lock.ui.animating(now)
+            let animating = self.lock.ui.animating(now)
                 || self.lock.background.blur_animating(now)
                 || control_animating
                 || self.lock.power.animating(now)
                 || self.lock.volume_osd.animating(now)
                 || self.lock.brightness_osd.animating(now)
-                || self.lock.keyboard_osd.animating(now)
-            {
-                delay = Some(
-                    delay.map_or(FRAME_INTERVAL, |existing| existing.min(FRAME_INTERVAL)),
-                );
-            } else if let Some(deadline) = self.lock.ui.next_deadline(now) {
-                let wait = deadline
-                    .saturating_duration_since(now)
-                    .max(Duration::from_millis(1));
-                delay = Some(delay.map_or(wait, |existing: Duration| existing.min(wait)));
+                || self.lock.keyboard_osd.animating(now);
+            if !animating {
+                if let Some(deadline) = self.lock.ui.next_deadline(now) {
+                    let wait = deadline
+                        .saturating_duration_since(now)
+                        .max(Duration::from_millis(1));
+                    delay = Some(delay.map_or(wait, |existing: Duration| existing.min(wait)));
+                }
             }
             if self.lock.ui.menu_visible(now) {
                 if let Some(deadline) = self.lock.control_sliders.next_due() {
@@ -2367,7 +2499,7 @@ impl Dispatch2<ExtSessionLockSurfaceV1, App> for () {
         proxy: &ExtSessionLockSurfaceV1,
         event: ext_session_lock_surface_v1::Event,
         _conn: &Connection,
-        _qh: &QueueHandle<App>,
+        qh: &QueueHandle<App>,
     ) {
         if let ext_session_lock_surface_v1::Event::Configure {
             serial,
@@ -2375,7 +2507,7 @@ impl Dispatch2<ExtSessionLockSurfaceV1, App> for () {
             height,
         } = event
         {
-            state.lock_on_configure(proxy, serial, width, height);
+            state.lock_on_configure(qh, proxy, serial, width, height);
         }
     }
 }
