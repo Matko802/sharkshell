@@ -233,6 +233,7 @@ pub(crate) enum AppEvent {
     ClockArt(u64, Option<Pixmap>),
     AuthResult(lock::auth::AuthResult),
     LockMediaLoaded(u64, Result<crate::wallpaper_media::LoadedMedia, String>),
+    LockBlurPrewarmed(u64, lock::background::PrewarmBlurKey, Option<Pixmap>),
     LockVideoFrame(u64, u32, u32, Vec<u8>),
     LockVideoExit(u64),
     LockCoverLoaded(u64, String, Result<Pixmap, String>),
@@ -6708,6 +6709,9 @@ impl App {
             AppEvent::LockMediaLoaded(generation, result) => {
                 self.lock_handle_media_loaded(generation, result);
             }
+            AppEvent::LockBlurPrewarmed(generation, key, result) => {
+                self.lock_handle_blur_prewarmed(generation, key, result);
+            }
             AppEvent::LockVideoFrame(generation, width, height, data) => {
                 self.lock_handle_video_frame(generation, width, height, data);
             }
@@ -8817,6 +8821,7 @@ impl OutputHandler for App {
     ) {
         self.ensure_surface(qh, &output);
         self.lock_output_added(qh, &output);
+        self.lock_refresh_prewarm();
     }
 
     fn update_output(
@@ -9094,6 +9099,7 @@ impl OutputHandler for App {
                 }
             }
         }
+        self.lock_refresh_prewarm();
     }
 
     fn output_destroyed(
@@ -9203,6 +9209,7 @@ impl OutputHandler for App {
                 self.sync_launcher(qh);
             }
         }
+        self.lock_refresh_prewarm();
     }
 }
 

@@ -349,9 +349,74 @@ impl App {
         let content_shown = self.lock.ui.content_shown();
         let output_visible = !self.lock.surfaces.is_empty();
         let tx = self.event_tx.clone();
+        let changed = self
+            .lock
+            .background
+            .sync(&self.state, content_shown, locked, output_visible, now, &tx);
+        self.lock_refresh_prewarm();
+        changed
+    }
+
+    fn lock_prewarm_targets(&self) -> Vec<(u32, u32)> {
+        let mut targets = Vec::new();
+        for output in self.output_state.outputs() {
+            let configured = self.lock.surfaces.iter().find_map(|surface| {
+                if surface.output != output
+                    || !surface.configured
+                    || surface.width == 0
+                    || surface.height == 0
+                {
+                    return None;
+                }
+                let scale = surface.scale.render_scale();
+                let px_w = (surface.width as f32 * scale).round().max(1.0) as u32;
+                let px_h = (surface.height as f32 * scale).round().max(1.0) as u32;
+                Some((px_w, px_h))
+            });
+            let size = configured.or_else(|| {
+                let info = self.output_state.info(&output)?;
+                let (logical_w, logical_h) = info.logical_size?;
+                if logical_w <= 0 || logical_h <= 0 {
+                    return None;
+                }
+                let fallback = info.scale_factor.max(1) as f32;
+                let scale = self
+                    .surfaces
+                    .iter()
+                    .find(|surface| surface.output == output)
+                    .map(|surface| surface.scale.render_scale())
+                    .filter(|scale| scale.is_finite() && *scale > 0.0)
+                    .unwrap_or(fallback);
+                let px_w = (logical_w as f32 * scale).round().max(1.0) as u32;
+                let px_h = (logical_h as f32 * scale).round().max(1.0) as u32;
+                Some((px_w, px_h))
+            });
+            if let Some(size) = size {
+                targets.push(size);
+            }
+        }
+        targets.sort_unstable();
+        targets.dedup();
+        targets
+    }
+
+    pub(super) fn lock_refresh_prewarm(&mut self) {
+        let targets = self.lock_prewarm_targets();
+        let tx = self.event_tx.clone();
         self.lock
             .background
-            .sync(&self.state, content_shown, locked, output_visible, now, &tx)
+            .sync_prewarm(&self.state, &targets, &tx);
+    }
+
+    pub(super) fn lock_handle_blur_prewarmed(
+        &mut self,
+        generation: u64,
+        key: background::PrewarmBlurKey,
+        result: Option<Pixmap>,
+    ) {
+        self.lock
+            .background
+            .on_blur_prewarmed(generation, key, result);
     }
 
     pub(super) fn lock_handle_media_loaded(
@@ -731,6 +796,7 @@ impl App {
     pub(super) fn lock_fractional_scale_changed(&mut self) {
         self.lock_refresh_avatar();
         self.lock_redraw_all();
+        self.lock_refresh_prewarm();
     }
 
     fn lock_mark_redraw(&mut self, mode: render::RedrawMode) {
@@ -1091,6 +1157,7 @@ impl App {
         if self.lock_refresh_avatar() {
             self.lock_redraw_all();
         }
+        self.lock_refresh_prewarm();
         self.lock_flush_redraws(qh);
     }
 

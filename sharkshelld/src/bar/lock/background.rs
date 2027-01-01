@@ -16,8 +16,9 @@ use super::super::model::{Color, DaemonState};
 use super::super::AppEvent;
 use crate::gpu::{self, Command as GpuCommand, TextureKey};
 use crate::wallpaper_media::{
-    blur_pixmap, current_source, load_media_without_overviews, push_pixmap_scene, rgba_into_pixmap,
-    spawn_video, video_decode_size, LoadedMedia, Media, MediaKind, StaticSource, VideoEvent,
+    blur_pixmap, current_source, draw_pixmap_cover, load_media_without_overviews,
+    push_pixmap_scene, rgba_into_pixmap, spawn_video, video_decode_size, LoadedMedia, Media,
+    MediaKind, StaticSource, VideoEvent,
 };
 
 pub(crate) const MAX_BLUR_RADIUS: f32 = 32.0;
@@ -514,6 +515,17 @@ pub(crate) struct BlurKey {
     pub radius: u32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct PrewarmBlurKey {
+    source_path: String,
+    media_generation: u64,
+    width: u32,
+    height: u32,
+    pos_x: u32,
+    pos_y: u32,
+    radius: u32,
+}
+
 pub(crate) struct BlurCache {
     pub key: BlurKey,
     pub pixmap: Rc<Pixmap>,
@@ -599,6 +611,11 @@ pub(crate) struct LockBackground {
     liquid_serial: u64,
     blur_serial: u64,
     blur_refreshed_at: Option<Instant>,
+    prewarm_generation: u64,
+    prewarm_keys: Vec<PrewarmBlurKey>,
+    prewarm_pending: Vec<PrewarmBlurKey>,
+    prewarm_failed: Vec<PrewarmBlurKey>,
+    prewarm_cache: Vec<(PrewarmBlurKey, Rc<Pixmap>)>,
     output_visible: bool,
     was_locked: bool,
     was_content_shown: bool,
@@ -626,6 +643,11 @@ impl Default for LockBackground {
             liquid_serial: 0,
             blur_serial: 0,
             blur_refreshed_at: None,
+            prewarm_generation: 0,
+            prewarm_keys: Vec::new(),
+            prewarm_pending: Vec::new(),
+            prewarm_failed: Vec::new(),
+            prewarm_cache: Vec::new(),
             output_visible: false,
             was_locked: false,
             was_content_shown: false,
@@ -653,6 +675,11 @@ impl LockBackground {
         self.media_serial = self.media_serial.wrapping_add(1);
         self.liquid_serial = self.liquid_serial.wrapping_add(1);
         self.invalidate_blur();
+        self.prewarm_generation = self.prewarm_generation.wrapping_add(1);
+        self.prewarm_keys.clear();
+        self.prewarm_pending.clear();
+        self.prewarm_failed.clear();
+        self.prewarm_cache.clear();
         self.output_visible = false;
     }
 
@@ -979,6 +1006,157 @@ impl LockBackground {
             self.invalidate_blur();
         }
         changed
+    }
+
+    fn static_prewarm_source(&self) -> Option<(&str, &Rc<Pixmap>)> {
+        let media = self.media.as_ref()?;
+        match &media.kind {
+            MediaKind::Static(state) => {
+                let source = state.source.as_ref()?;
+                Some((state.source_path.as_str(), source))
+            }
+            _ => None,
+        }
+    }
+
+    fn prewarm_key(
+        &self,
+        source_path: &str,
+        state: &DaemonState,
+        width: u32,
+        height: u32,
+        radius: f32,
+    ) -> PrewarmBlurKey {
+        let (pos_x, pos_y) = effective_position(state);
+        PrewarmBlurKey {
+            source_path: source_path.to_string(),
+            media_generation: self.media_generation,
+            width,
+            height,
+            pos_x: pos_x.to_bits(),
+            pos_y: pos_y.to_bits(),
+            radius: radius.to_bits(),
+        }
+    }
+
+    fn render_prewarm_key(
+        &self,
+        state: &DaemonState,
+        liquid_ready: bool,
+        px_w: u32,
+        px_h: u32,
+        radius: f32,
+    ) -> Option<PrewarmBlurKey> {
+        if liquid_ready {
+            return None;
+        }
+        let (source_path, _) = self.static_prewarm_source()?;
+        let (half_w, half_h) = blur_size(px_w, px_h);
+        Some(self.prewarm_key(source_path, state, half_w, half_h, radius))
+    }
+
+    pub(crate) fn sync_prewarm(
+        &mut self,
+        state: &DaemonState,
+        targets: &[(u32, u32)],
+        tx: &channel::Sender<AppEvent>,
+    ) {
+        let radius = clamp_blur_radius(state.blur_radius);
+        let mut keys = Vec::new();
+        if state.lock_blur_enabled && radius > BLUR_EPSILON && !liquid_active(state) {
+            if let Some((source_path, _)) = self.static_prewarm_source() {
+                let source_path = source_path.to_string();
+                for &(px_w, px_h) in targets {
+                    if px_w == 0 || px_h == 0 {
+                        continue;
+                    }
+                    let (half_w, half_h) = blur_size(px_w, px_h);
+                    keys.push(self.prewarm_key(&source_path, state, half_w, half_h, radius));
+                }
+            }
+        }
+        keys.sort();
+        keys.dedup();
+        if keys != self.prewarm_keys {
+            self.prewarm_keys = keys;
+            self.prewarm_generation = self.prewarm_generation.wrapping_add(1);
+            self.prewarm_pending.clear();
+            self.prewarm_failed.clear();
+            {
+                let keys = &self.prewarm_keys;
+                self.prewarm_cache
+                    .retain(|(key, _)| keys.binary_search(key).is_ok());
+            }
+        }
+        if self.prewarm_keys.is_empty() {
+            return;
+        }
+        let missing: Vec<PrewarmBlurKey> = self
+            .prewarm_keys
+            .iter()
+            .filter(|key| {
+                !self.prewarm_cache.iter().any(|(cached, _)| cached == *key)
+                    && !self.prewarm_pending.iter().any(|pending| pending == *key)
+                    && !self.prewarm_failed.iter().any(|failed| failed == *key)
+            })
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let source = self
+            .static_prewarm_source()
+            .map(|(_, source)| Arc::new(source.as_ref().clone()));
+        let Some(source) = source else {
+            return;
+        };
+        let (pos_x, pos_y) = effective_position(state);
+        let generation = self.prewarm_generation;
+        for key in missing {
+            self.prewarm_pending.push(key.clone());
+            let source = Arc::clone(&source);
+            let tx = tx.clone();
+            thread::spawn(move || {
+                let result = prewarm_blur(&source, &key, pos_x, pos_y, radius);
+                let _ = tx.send(AppEvent::LockBlurPrewarmed(generation, key, result));
+            });
+        }
+    }
+
+    pub(crate) fn on_blur_prewarmed(
+        &mut self,
+        generation: u64,
+        key: PrewarmBlurKey,
+        result: Option<Pixmap>,
+    ) -> bool {
+        if generation != self.prewarm_generation {
+            return false;
+        }
+        self.prewarm_pending.retain(|pending| pending != &key);
+        if self.prewarm_keys.binary_search(&key).is_err() {
+            return false;
+        }
+        match result {
+            Some(pixmap) => {
+                let pixmap = Rc::new(pixmap);
+                if let Some((_, cached)) = self
+                    .prewarm_cache
+                    .iter_mut()
+                    .find(|(cached, _)| cached == &key)
+                {
+                    *cached = pixmap;
+                } else {
+                    self.prewarm_cache.push((key, pixmap));
+                }
+                true
+            }
+            None => {
+                if self.prewarm_failed.iter().all(|failed| failed != &key) {
+                    self.prewarm_failed.push(key);
+                }
+                false
+            }
+        }
     }
 
     pub(crate) fn liquid_wallpaper_paused(&self, state: &DaemonState) -> bool {
@@ -1882,6 +2060,22 @@ impl LockBackground {
                 return Some(Rc::clone(&cached.pixmap));
             }
         }
+        if let Some(prewarm_key) =
+            self.render_prewarm_key(state, liquid_ready, px_w, px_h, radius)
+        {
+            if let Some((_, pixmap)) = self
+                .prewarm_cache
+                .iter()
+                .find(|(cached, _)| cached == &prewarm_key)
+            {
+                let blurred = Rc::clone(pixmap);
+                *cache = Some(BlurCache {
+                    key,
+                    pixmap: Rc::clone(&blurred),
+                });
+                return Some(blurred);
+            }
+        }
         let mut scene = gpu::Scene::new();
         if let Some(frame) = frame {
             scene.commands.push(GpuCommand::Liquid {
@@ -1918,6 +2112,23 @@ impl LockBackground {
         });
         Some(blurred)
     }
+}
+
+fn prewarm_blur(
+    source: &Pixmap,
+    key: &PrewarmBlurKey,
+    pos_x: f32,
+    pos_y: f32,
+    radius: f32,
+) -> Option<Pixmap> {
+    let mut base = Pixmap::new(key.width, key.height)?;
+    let mut canvas = base.as_mut();
+    draw_pixmap_cover(&mut canvas, source, pos_x, pos_y, 1.0);
+    Some(blur_pixmap(
+        &base,
+        key.width.max(key.height),
+        blur_sigma(radius),
+    ))
 }
 
 fn liquid_source_key(serial: u64, frame: &LiquidFrame) -> BlurSourceKey {
@@ -2312,5 +2523,152 @@ mod tests {
             false,
             now + BLUR_REFRESH_INTERVAL
         ));
+    }
+
+    fn static_prewarm_media(path: &str, width: u32, height: u32) -> Media {
+        Media {
+            kind: MediaKind::Static(StaticSource {
+                source: Some(Rc::new(Pixmap::new(width, height).unwrap())),
+                cache_path: None,
+                source_path: path.to_string(),
+            }),
+            overview: None,
+        }
+    }
+
+    fn prewarm_background(media: Media) -> LockBackground {
+        let mut bg = LockBackground::default();
+        bg.media_generation = 7;
+        bg.media = Some(media);
+        bg
+    }
+
+    #[test]
+    fn prewarm_key_tracks_source_position_size_and_radius() {
+        let bg = prewarm_background(static_prewarm_media("/a.png", 8, 8));
+        let mut s = state();
+        let base = bg.prewarm_key("/a.png", &s, 4, 2, 16.0);
+        assert_ne!(base, bg.prewarm_key("/b.png", &s, 4, 2, 16.0));
+        assert_ne!(base, bg.prewarm_key("/a.png", &s, 4, 2, 8.0));
+        assert_ne!(base, bg.prewarm_key("/a.png", &s, 4, 3, 16.0));
+        s.wallpaper_lock_pos_x = 0.25;
+        assert_ne!(base, bg.prewarm_key("/a.png", &s, 4, 2, 16.0));
+        s.wallpaper_lock_pos_x = 0.5;
+        let mut other = prewarm_background(static_prewarm_media("/a.png", 8, 8));
+        other.media_generation += 1;
+        assert_ne!(base, other.prewarm_key("/a.png", &s, 4, 2, 16.0));
+    }
+
+    #[test]
+    fn prewarm_skips_disabled_liquid_and_dynamic_media() {
+        let (tx, _rx) = channel::channel();
+        let mut s = state();
+        let mut bg = prewarm_background(static_prewarm_media("/a.png", 8, 8));
+        s.lock_blur_enabled = false;
+        bg.sync_prewarm(&s, &[(16, 16)], &tx);
+        assert!(bg.prewarm_keys.is_empty());
+        s.lock_blur_enabled = true;
+        s.blur_radius = 0.0;
+        bg.sync_prewarm(&s, &[(16, 16)], &tx);
+        assert!(bg.prewarm_keys.is_empty());
+        s.blur_radius = 16.0;
+        s.vis_follow_music = true;
+        s.theme.cover_path = "/cover.png".into();
+        bg.sync_prewarm(&s, &[(16, 16)], &tx);
+        assert!(bg.prewarm_keys.is_empty());
+        s.vis_follow_music = false;
+        s.theme.cover_path.clear();
+        let mut animated = prewarm_background(Media {
+            kind: MediaKind::Animated {
+                frames: vec![Rc::new(Pixmap::new(8, 8).unwrap())],
+                delays: vec![Duration::from_millis(100)],
+                index: 0,
+                next_at: Instant::now(),
+            },
+            overview: None,
+        });
+        animated.sync_prewarm(&s, &[(16, 16)], &tx);
+        assert!(animated.prewarm_keys.is_empty());
+        let mut video = prewarm_background(Media {
+            kind: MediaKind::Video { frame: None },
+            overview: None,
+        });
+        video.sync_prewarm(&s, &[(16, 16)], &tx);
+        assert!(video.prewarm_keys.is_empty());
+    }
+
+    #[test]
+    fn prewarm_result_is_reused_by_blurred_layer() {
+        let (tx, rx) = channel::channel();
+        let mut bg = prewarm_background(static_prewarm_media("/a.png", 8, 8));
+        let s = state();
+        bg.sync_prewarm(&s, &[(8, 8)], &tx);
+        let started = Instant::now();
+        let event = loop {
+            match rx.try_recv() {
+                Ok(event) => break event,
+                Err(_) if started.elapsed() < Duration::from_secs(2) => {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err(err) => panic!("prewarm event missing: {:?}", err),
+            }
+        };
+        let AppEvent::LockBlurPrewarmed(generation, key, result) = event else {
+            panic!("unexpected prewarm event");
+        };
+        let pixmap = result.expect("prewarm result");
+        assert_eq!((pixmap.width(), pixmap.height()), (4, 4));
+        assert!(bg.on_blur_prewarmed(generation, key, Some(pixmap)));
+        let cached = Rc::clone(&bg.prewarm_cache[0].1);
+        let mut cache = None;
+        let blurred = bg
+            .blurred_layer(&s, false, 8.0, 8.0, 8, 8, 16.0, &mut cache)
+            .unwrap();
+        assert!(Rc::ptr_eq(&blurred, &cached));
+        assert_eq!(cache.as_ref().unwrap().key.width, 4);
+        assert_eq!(cache.as_ref().unwrap().key.height, 4);
+    }
+
+    #[test]
+    fn stale_prewarm_result_is_ignored() {
+        let mut bg = prewarm_background(static_prewarm_media("/a.png", 8, 8));
+        let s = state();
+        let key = bg.prewarm_key("/a.png", &s, 4, 4, 16.0);
+        bg.prewarm_keys = vec![key.clone()];
+        bg.prewarm_generation = 2;
+        assert!(!bg.on_blur_prewarmed(
+            1,
+            key.clone(),
+            Some(Pixmap::new(4, 4).unwrap())
+        ));
+        assert!(bg.prewarm_cache.is_empty());
+        assert!(bg.on_blur_prewarmed(2, key, Some(Pixmap::new(4, 4).unwrap())));
+        assert_eq!(bg.prewarm_cache.len(), 1);
+    }
+
+    #[test]
+    fn prewarm_keys_change_invalidates_cache_and_pending() {
+        let (tx, _rx) = channel::channel();
+        let mut bg = prewarm_background(static_prewarm_media("/a.png", 8, 8));
+        let mut s = state();
+        bg.sync_prewarm(&s, &[(8, 8)], &tx);
+        assert_eq!(bg.prewarm_pending.len(), 1);
+        let key = bg.prewarm_keys[0].clone();
+        let generation = bg.prewarm_generation;
+        assert!(bg.on_blur_prewarmed(
+            generation,
+            key,
+            Some(Pixmap::new(4, 4).unwrap())
+        ));
+        assert_eq!(bg.prewarm_cache.len(), 1);
+        bg.sync_prewarm(&s, &[(8, 8)], &tx);
+        assert_eq!(bg.prewarm_generation, generation);
+        assert_eq!(bg.prewarm_cache.len(), 1);
+        assert!(bg.prewarm_pending.is_empty());
+        s.blur_radius = 8.0;
+        bg.sync_prewarm(&s, &[(8, 8)], &tx);
+        assert_ne!(bg.prewarm_generation, generation);
+        assert!(bg.prewarm_cache.is_empty());
+        assert_eq!(bg.prewarm_pending.len(), 1);
     }
 }
