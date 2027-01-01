@@ -938,7 +938,6 @@ impl App {
                             px.swap(0, 2);
                         }
                     }
-                    release_canvas(target.data_mut());
                     true
                 }
                 None => false,
@@ -978,7 +977,6 @@ impl App {
                             let len = src.len().min(canvas.len());
                             canvas[..len].copy_from_slice(&src[..len]);
                         }
-                        release_canvas(canvas);
                         true
                     }
                     None => false,
@@ -1002,7 +1000,6 @@ impl App {
                             px.swap(0, 2);
                         }
                     }
-                    release_canvas(target.data_mut());
                     true
                 }
                 None => false,

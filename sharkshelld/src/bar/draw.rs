@@ -76,6 +76,53 @@ pub struct BarData<'a> {
     pub clock_text: &'a str,
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn transform_pixmap(
+    pix: &Pixmap,
+    w: f32,
+    h: f32,
+    radius: f32,
+    rotation_deg: f32,
+    cover: bool,
+    scale: f32,
+) -> Option<Pixmap> {
+    if pix.width() == 0 || pix.height() == 0 || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let dw = (w * scale).round().max(1.0);
+    let dh = (h * scale).round().max(1.0);
+    let mut tmp = Pixmap::new(dw as u32, dh as u32)?;
+    let sw = pix.width() as f32;
+    let sh = pix.height() as f32;
+    let sx = dw / sw;
+    let sy = dh / sh;
+    let k = if cover { sx.max(sy) } else { sx.min(sy) };
+    let ox = (dw - sw * k) / 2.0;
+    let oy = (dh - sh * k) / 2.0;
+    let mask = if radius > 0.0 {
+        let r = (radius * scale).round().max(0.0).min(dw / 2.0).min(dh / 2.0);
+        let path = rrect_path(0.0, 0.0, dw, dh, r);
+        let mut mask = Mask::new(dw as u32, dh as u32);
+        if let (Some(path), Some(mask_ref)) = (path, mask.as_mut()) {
+            mask_ref.fill_path(&path, FillRule::Winding, true, Transform::identity());
+        }
+        mask
+    } else {
+        None
+    };
+    let mut transform = Transform::from_row(k, 0.0, 0.0, k, ox, oy);
+    if rotation_deg != 0.0 {
+        transform = transform.post_rotate_at(rotation_deg, dw / 2.0, dh / 2.0);
+    }
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bicubic,
+        ..Default::default()
+    };
+    tmp.as_mut()
+        .draw_pixmap(0, 0, pix.as_ref(), &paint, transform, mask.as_ref());
+    Some(tmp)
+}
+
 pub struct Painter<'a> {
     pixmap: Option<Pixmap>,
     width: u32,
@@ -1321,49 +1368,17 @@ impl<'a> Painter<'a> {
         cover: bool,
         opacity: f32,
     ) {
-        if pix.width() == 0 || pix.height() == 0 || w <= 0.0 || h <= 0.0 {
+        let Some(tmp) = transform_pixmap(
+            pix,
+            w,
+            h,
+            radius,
+            rotation_deg,
+            cover,
+            self.scale,
+        ) else {
             return;
-        }
-        let s = self.scale;
-        let dw = (w * s).round().max(1.0);
-        let dh = (h * s).round().max(1.0);
-        let Some(mut tmp) = Pixmap::new(dw as u32, dh as u32) else {
-            return;
         };
-        let sw = pix.width() as f32;
-        let sh = pix.height() as f32;
-        let sx = dw / sw;
-        let sy = dh / sh;
-        let k = if cover { sx.max(sy) } else { sx.min(sy) };
-        let ox = (dw - sw * k) / 2.0;
-        let oy = (dh - sh * k) / 2.0;
-        let mask = if radius > 0.0 {
-            let r = (radius * s).round().max(0.0).min(dw / 2.0).min(dh / 2.0);
-            let path = rrect_path(0.0, 0.0, dw, dh, r);
-            let mut mask = Mask::new(dw as u32, dh as u32);
-            if let (Some(path), Some(mask_ref)) = (path, mask.as_mut()) {
-                mask_ref.fill_path(&path, FillRule::Winding, true, Transform::identity());
-            }
-            mask
-        } else {
-            None
-        };
-        let mut transform = Transform::from_row(k, 0.0, 0.0, k, ox, oy);
-        if rotation_deg != 0.0 {
-            transform = transform.post_rotate_at(rotation_deg, dw / 2.0, dh / 2.0);
-        }
-        let paint = PixmapPaint {
-            quality: FilterQuality::Bicubic,
-            ..Default::default()
-        };
-        tmp.as_mut().draw_pixmap(
-            0,
-            0,
-            pix.as_ref(),
-            &paint,
-            transform,
-            mask.as_ref(),
-        );
         let rendered = Rc::new(tmp);
         self.draw_pixmap_at_opacity(&rendered, x, y, opacity);
     }

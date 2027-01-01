@@ -23,6 +23,7 @@ const CONTROL_LAYER_ID: u64 = 3;
 const VOLUME_LAYER_ID: u64 = 4;
 const BRIGHTNESS_LAYER_ID: u64 = 5;
 const KEYBOARD_LAYER_ID: u64 = 6;
+const AVATAR_LAYER_ID: u64 = 7;
 
 const CLOCK_PX: f32 = 96.0;
 const USERNAME_PX: f32 = 14.0;
@@ -103,12 +104,23 @@ pub(super) fn build_layout(
 }
 
 #[derive(Clone)]
+struct AvatarCache {
+    source: Rc<Pixmap>,
+    scale_bits: u32,
+    size_bits: u32,
+    radius_bits: u32,
+    pixmap: Rc<Pixmap>,
+}
+
+#[derive(Clone)]
 pub(super) struct LockTextures {
     pub base: u64,
     pub control_revision: u64,
     pub volume_revision: u64,
     pub brightness_revision: u64,
     pub keyboard_revision: u64,
+    avatar_revision: u64,
+    avatar: Option<AvatarCache>,
 }
 
 impl LockTextures {
@@ -119,6 +131,8 @@ impl LockTextures {
             volume_revision: 0,
             brightness_revision: 0,
             keyboard_revision: 0,
+            avatar_revision: 0,
+            avatar: None,
         }
     }
 
@@ -128,6 +142,50 @@ impl LockTextures {
             revision: revision.max(1),
         }
     }
+}
+
+fn prepare_avatar_layer(
+    textures: &mut LockTextures,
+    source: Option<&Rc<Pixmap>>,
+    scale: f32,
+    radius: f32,
+) -> Option<(Rc<Pixmap>, TextureKey)> {
+    let source = source?;
+    let scale_bits = scale.to_bits();
+    let size_bits = input::AVATAR_SIZE.to_bits();
+    let radius_bits = radius.to_bits();
+    let cached = textures.avatar.as_ref().is_some_and(|cache| {
+        Rc::ptr_eq(&cache.source, source)
+            && cache.scale_bits == scale_bits
+            && cache.size_bits == size_bits
+            && cache.radius_bits == radius_bits
+    });
+    if !cached {
+        let Some(pixmap) = draw::transform_pixmap(
+            source,
+            input::AVATAR_SIZE,
+            input::AVATAR_SIZE,
+            radius,
+            0.0,
+            true,
+            scale,
+        ) else {
+            textures.avatar = None;
+            return None;
+        };
+        let pixmap = Rc::new(pixmap);
+        textures.avatar = Some(AvatarCache {
+            source: Rc::clone(source),
+            scale_bits,
+            size_bits,
+            radius_bits,
+            pixmap: Rc::clone(&pixmap),
+        });
+        textures.avatar_revision = textures.avatar_revision.wrapping_add(1).max(1);
+    }
+    let avatar = textures.avatar.as_ref()?;
+    let key = textures.key(AVATAR_LAYER_ID, textures.avatar_revision);
+    Some((Rc::clone(&avatar.pixmap), key))
 }
 
 pub(super) enum LockRender {
@@ -145,8 +203,8 @@ pub(super) struct LockScene<'a> {
     pub ui: &'a UiSession,
     pub clock_text: &'a str,
     pub username: &'a str,
-    pub avatar: Option<&'a Pixmap>,
-    pub logo: Option<&'a Pixmap>,
+    pub avatar: Option<&'a Rc<Pixmap>>,
+    pub logo: Option<&'a Rc<Pixmap>>,
     pub hover: Option<LockHit>,
     pub fonts: &'a Fonts,
     pub icons: &'a mut IconCache,
@@ -414,6 +472,16 @@ pub(super) fn render_lock_scene(
             fade(base, opacity),
         );
     }
+    let avatar_layer = if opacity > 0.01 {
+        prepare_avatar_layer(
+            textures,
+            avatar.or(logo),
+            scale,
+            theme.shape_full(),
+        )
+    } else {
+        None
+    };
     draw_top_section(
         &mut painter,
         &layout,
@@ -423,8 +491,7 @@ pub(super) fn render_lock_scene(
         fonts,
         opacity,
         username,
-        avatar,
-        logo,
+        avatar_layer,
     );
     let clock_mid = layout.clock.y + layout.clock.h / 2.0;
     let clock = clock_text.get(0..5).unwrap_or(clock_text);
@@ -614,8 +681,7 @@ fn draw_top_section(
     fonts: &Fonts,
     opacity: f32,
     username: &str,
-    avatar: Option<&Pixmap>,
-    logo: Option<&Pixmap>,
+    avatar: Option<(Rc<Pixmap>, TextureKey)>,
 ) {
     let top = layout.top_section;
     if top.h <= 0.0 || opacity <= 0.01 {
@@ -648,17 +714,8 @@ fn draw_top_section(
         radius,
         fade(theme.surface_container_highest, opacity),
     );
-    if let Some(pixmap) = avatar.or(logo) {
-        painter.draw_pixmap_rect_opacity(
-            pixmap,
-            ax,
-            y,
-            input::AVATAR_SIZE,
-            input::AVATAR_SIZE,
-            radius,
-            true,
-            opacity,
-        );
+    if let Some((pixmap, key)) = avatar {
+        painter.draw_texture_at_opacity(&pixmap, key, ax, y, opacity);
     }
     y += input::AVATAR_SIZE;
     if !username.is_empty() {

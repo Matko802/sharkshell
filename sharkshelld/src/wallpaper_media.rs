@@ -368,23 +368,6 @@ pub(crate) fn blur_overview(source: &Pixmap, dark: bool) -> Pixmap {
     Pixmap::from_vec(raw, size).unwrap_or_else(|| Pixmap::new(1, 1).unwrap())
 }
 
-pub(crate) fn release_canvas(canvas: &mut [u8]) {
-    if canvas.is_empty() {
-        return;
-    }
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
-    if page == 0 {
-        return;
-    }
-    let start = canvas.as_mut_ptr() as usize & !(page - 1);
-    let end = (canvas.as_mut_ptr() as usize + canvas.len() + page - 1) & !(page - 1);
-    if end > start {
-        unsafe {
-            libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_DONTNEED);
-        }
-    }
-}
-
 pub(crate) fn wallpaper_extension(path: &Path) -> String {
     path.extension()
         .and_then(|ext| ext.to_str())
