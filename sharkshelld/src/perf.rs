@@ -108,31 +108,11 @@ pub(crate) fn apply_mode(mode: &str, has_performance: bool) -> String {
     next
 }
 
-fn ac_online_in(root: &Path) -> Option<bool> {
-    let mut found = false;
-    for entry in fs::read_dir(root).ok()?.flatten() {
-        let dir = entry.path();
-        let kind = fs::read_to_string(dir.join("type")).unwrap_or_default();
-        if kind.trim() == "Battery" {
-            continue;
-        }
-        let Ok(online) = fs::read_to_string(dir.join("online")) else {
-            continue;
-        };
-        found = true;
-        if online.trim() == "1" {
-            return Some(true);
-        }
-    }
-    found.then_some(false)
-}
-
-fn auto_target(ac_online: bool, has_performance: bool) -> &'static str {
-    if ac_online && has_performance {
-        "performance"
-    } else {
-        "balanced"
-    }
+fn saved_mode() -> String {
+    let doc = settings::load();
+    settings::get_str(&doc, "power", "profile")
+        .unwrap_or("balanced")
+        .to_string()
 }
 
 fn publish(ctx: &Ctx, state: &mut PerfState) {
@@ -243,24 +223,15 @@ fn spawn_watchers(wake: mpsc::Sender<()>) {
 pub fn run(ctx: Ctx) {
     let (wake_tx, wake_rx) = mpsc::channel::<()>();
     spawn_watchers(wake_tx);
-    let mut last_ac: Option<bool> = None;
     loop {
-        let ac = ac_online_in(Path::new(POWER_SUPPLY_ROOT));
         {
             let mut state = lock_state();
+            let desired = saved_mode();
             let (mut mode, has_performance, degraded) = collect_profile();
             state.has_performance = has_performance;
             state.degraded = degraded;
-            if let Some(ac) = ac {
-                if last_ac != Some(ac) {
-                    last_ac = Some(ac);
-                    let target = auto_target(ac, has_performance);
-                    if mode != target {
-                        mode = apply_mode(target, has_performance);
-                    }
-                }
-            } else {
-                last_ac = None;
+            if mode != desired {
+                mode = apply_mode(&desired, has_performance);
             }
             state.mode = mode;
             publish(&ctx, &mut state);
@@ -272,71 +243,6 @@ pub fn run(ctx: Ctx) {
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn temp_root(name: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "sharkshell-perf-{}-{}-{}",
-            name,
-            std::process::id(),
-            nanos
-        ));
-        fs::create_dir_all(&root).unwrap();
-        root
-    }
-
-    fn supply(root: &Path, name: &str, kind: &str, online: Option<&str>) {
-        let dir = root.join(name);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("type"), format!("{}\n", kind)).unwrap();
-        if let Some(value) = online {
-            fs::write(dir.join("online"), format!("{}\n", value)).unwrap();
-        }
-    }
-
-    #[test]
-    fn detects_ac_online() {
-        let root = temp_root("online");
-        supply(&root, "BAT0", "Battery", None);
-        supply(&root, "AC", "Mains", Some("1"));
-        assert_eq!(ac_online_in(&root), Some(true));
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn detects_ac_offline() {
-        let root = temp_root("offline");
-        supply(&root, "BAT0", "Battery", None);
-        supply(&root, "AC", "Mains", Some("0"));
-        assert_eq!(ac_online_in(&root), Some(false));
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn returns_none_without_power_supplies() {
-        let root = temp_root("missing");
-        supply(&root, "BAT0", "Battery", None);
-        assert_eq!(ac_online_in(&root), None);
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn maps_ac_state_to_auto_profile() {
-        assert_eq!(auto_target(true, true), "performance");
-        assert_eq!(auto_target(true, false), "balanced");
-        assert_eq!(auto_target(false, true), "balanced");
-        assert_eq!(auto_target(false, false), "balanced");
     }
 }
 

@@ -386,7 +386,9 @@ in {
     services.tlp.enable = lib.mkIf cfg.powerProfiles (lib.mkDefault true);
     services.tlp.pd.enable = lib.mkIf cfg.powerProfiles (lib.mkDefault true);
     services.tlp.settings = lib.mkIf cfg.powerProfiles {
-      TLP_AUTO_SWITCH = lib.mkDefault 1;
+      TLP_AUTO_SWITCH = lib.mkDefault 0;
+      TLP_PROFILE_DEFAULT = lib.mkDefault "BAL";
+      PLATFORM_PROFILE_ON_AC = lib.mkDefault "balanced";
     };
     services.power-profiles-daemon.enable = lib.mkIf cfg.powerProfiles (lib.mkForce false);
     services.upower.enable = lib.mkDefault true;
