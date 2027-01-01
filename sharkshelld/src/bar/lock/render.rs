@@ -61,17 +61,12 @@ pub(super) fn build_layout(
     width: f32,
     height: f32,
     ui: &UiSession,
-    avatar_present: bool,
     username: &str,
     language: &str,
     battery: &BatteryState,
     now: Instant,
 ) -> LockLayout {
-    let avatar_h = if avatar_present {
-        input::AVATAR_SIZE
-    } else {
-        0.0
-    };
+    let avatar_h = input::AVATAR_SIZE;
     let username_h = if username.is_empty() {
         0.0
     } else {
@@ -112,6 +107,7 @@ pub(super) struct LockScene<'a> {
     pub clock_text: &'a str,
     pub username: &'a str,
     pub avatar: Option<&'a Pixmap>,
+    pub logo: Option<&'a Pixmap>,
     pub hover: Option<LockHit>,
     pub fonts: &'a Fonts,
     pub icons: &'a mut IconCache,
@@ -152,6 +148,7 @@ pub(super) fn draw_lock_scene(
         clock_text,
         username,
         avatar,
+        logo,
         hover,
         fonts,
         icons,
@@ -279,7 +276,6 @@ pub(super) fn draw_lock_scene(
         icons,
     );
     let mut painter = Painter::new_on_existing(pixmap, scale, fonts, icons);
-    let avatar_present = !state.avatar_path.is_empty();
     let language = state.language_label();
     let layout = build_layout(
         fonts,
@@ -287,7 +283,6 @@ pub(super) fn draw_lock_scene(
         width,
         height,
         ui,
-        avatar_present,
         username,
         &language,
         battery,
@@ -315,9 +310,9 @@ pub(super) fn draw_lock_scene(
         theme,
         fonts,
         opacity,
-        avatar_present,
         username,
         avatar,
+        logo,
     );
     let clock_mid = layout.clock.y + layout.clock.h / 2.0;
     let clock = clock_text.get(0..5).unwrap_or(clock_text);
@@ -496,9 +491,9 @@ fn draw_top_section(
     theme: &Theme,
     fonts: &Fonts,
     opacity: f32,
-    avatar_present: bool,
     username: &str,
     avatar: Option<&Pixmap>,
+    logo: Option<&Pixmap>,
 ) {
     let top = layout.top_section;
     if top.h <= 0.0 || opacity <= 0.01 {
@@ -521,43 +516,31 @@ fn draw_top_section(
         0.0,
     );
     let mut y = top.y;
-    if avatar_present {
-        let ax = (width - input::AVATAR_SIZE) / 2.0;
-        painter.fill_rrect(
+    let ax = (width - input::AVATAR_SIZE) / 2.0;
+    let radius = theme.shape_full();
+    painter.fill_rrect(
+        ax,
+        y,
+        input::AVATAR_SIZE,
+        input::AVATAR_SIZE,
+        radius,
+        fade(theme.surface_container_highest, opacity),
+    );
+    if let Some(pixmap) = avatar.or(logo) {
+        painter.draw_pixmap_rect_opacity(
+            pixmap,
             ax,
             y,
             input::AVATAR_SIZE,
             input::AVATAR_SIZE,
-            input::AVATAR_SIZE / 2.0,
-            fade(theme.surface_container_highest, opacity),
+            radius,
+            true,
+            opacity,
         );
-        if let Some(pixmap) = avatar {
-            painter.draw_pixmap_rect_opacity(
-                pixmap,
-                ax,
-                y,
-                input::AVATAR_SIZE,
-                input::AVATAR_SIZE,
-                input::AVATAR_SIZE / 2.0,
-                true,
-                opacity,
-            );
-        }
-        painter.stroke_rrect(
-            ax,
-            y,
-            input::AVATAR_SIZE,
-            input::AVATAR_SIZE,
-            input::AVATAR_SIZE / 2.0,
-            2.0,
-            fade(theme.outline_variant_role, opacity),
-        );
-        y += input::AVATAR_SIZE;
     }
+    y += input::AVATAR_SIZE;
     if !username.is_empty() {
-        if avatar_present {
-            y += input::CONTENT_SPACING;
-        }
+        y += input::CONTENT_SPACING;
         let user_h = draw::text_line_height(fonts, USERNAME_PX, scale);
         let text = if painter.text_width(username, USERNAME_PX) > input::CONTENT_WIDTH {
             painter.truncate_elided(username, USERNAME_PX, input::CONTENT_WIDTH)

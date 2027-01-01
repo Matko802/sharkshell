@@ -32,7 +32,7 @@ use super::control_center::{
     ControlHit, ControlLayout, ControlSlider, PasswordKey, SliderQueue,
 };
 use super::model::DaemonState;
-use super::settings_menu::{decode_pixmap_file_cover, send_daemon};
+use super::settings_menu::{decode_pixmap_file_cover, send_daemon, sharkshell_logo};
 use super::osd::{
     outcome_messages, BrightnessOsd, KeyboardBrightnessOsd, OsdHit, OsdOutcome, VolumeOsd,
 };
@@ -115,6 +115,7 @@ pub(crate) struct LockRuntime {
     avatar_key: Option<(String, u32)>,
     avatar_pending_key: Option<(String, u32)>,
     avatar_generation: u64,
+    logo: Option<Rc<Pixmap>>,
     wake_guard: WakeGuard,
     daemon_wake_guard: bool,
     last_activity_sent: Option<Instant>,
@@ -154,6 +155,7 @@ impl LockRuntime {
             avatar_key: None,
             avatar_pending_key: None,
             avatar_generation: 0,
+            logo: sharkshell_logo(),
             wake_guard: WakeGuard::default(),
             daemon_wake_guard: false,
             last_activity_sent: None,
@@ -275,7 +277,6 @@ impl App {
         self.lock.focused_output = None;
         self.lock.daemon_wake_guard = false;
         self.lock.cursor_hidden = false;
-        self.lock.background.reset();
         self.lock_flush_force_close_power();
     }
 
@@ -299,15 +300,10 @@ impl App {
         result: Result<LoadedMedia, String>,
     ) {
         let now = Instant::now();
-        let locked = self.lock_locked();
-        let tx = self.event_tx.clone();
-        let changed = self.lock.background.on_media_loaded(
-            generation,
-            result,
-            locked,
-            &self.state,
-            &tx,
-        );
+        let changed = self
+            .lock
+            .background
+            .on_media_loaded(generation, result, &self.state);
         let _ = self.lock_sync_background(now);
         if changed {
             self.lock_redraw_all();
@@ -461,7 +457,7 @@ impl App {
                 redraw = true;
             }
         }
-        if self.lock_locked() && self.lock_sync_background(now) {
+        if self.lock_sync_background(now) {
             redraw = true;
         }
         if self
@@ -751,6 +747,7 @@ impl App {
             clock_text: &self.clock_text,
             username: &self.lock.username,
             avatar: self.lock.avatar.as_deref(),
+            logo: self.lock.logo.as_deref(),
             hover: self.lock.hover,
             fonts: &self.fonts,
             icons: &mut self.icons,
@@ -2011,7 +2008,6 @@ impl App {
             return None;
         }
         let scale = surface.scale.render_scale();
-        let avatar_present = !self.state.avatar_path.is_empty();
         let language = self.state.language_label();
         Some(render::build_layout(
             &self.fonts,
@@ -2019,7 +2015,6 @@ impl App {
             surface.width as f32,
             surface.height as f32,
             &self.lock.ui,
-            avatar_present,
             &self.lock.username,
             &language,
             &self.battery,

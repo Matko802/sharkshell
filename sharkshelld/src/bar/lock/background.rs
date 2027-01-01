@@ -583,6 +583,10 @@ pub(crate) struct LockBackground {
     blur_serial: u64,
     blur_refreshed_at: Option<Instant>,
     output_visible: bool,
+    was_locked: bool,
+    was_content_shown: bool,
+    video_size: Option<(u32, u32)>,
+    video_attempted: Option<u64>,
 }
 
 impl Default for LockBackground {
@@ -606,6 +610,10 @@ impl Default for LockBackground {
             blur_serial: 0,
             blur_refreshed_at: None,
             output_visible: false,
+            was_locked: false,
+            was_content_shown: false,
+            video_size: None,
+            video_attempted: None,
         }
     }
 }
@@ -722,28 +730,22 @@ impl LockBackground {
         now: Instant,
         tx: &channel::Sender<AppEvent>,
     ) -> bool {
-        if !locked {
-            self.output_visible = false;
-            if self.media.is_some()
-                || self.video.is_some()
-                || !self.requested_path.is_empty()
-                || !self.requested_cover_path.is_empty()
-                || self.liquid.is_ready()
-            {
-                self.reset();
-                return true;
-            }
-            return false;
-        }
+        let was_locked = self.was_locked;
+        let was_content_shown = self.was_content_shown;
+        self.was_locked = locked;
+        self.was_content_shown = content_shown;
+        let output_visible = locked && output_visible;
         let visibility_changed = self.output_visible != output_visible;
         self.output_visible = output_visible;
-        let mut dirty = visibility_changed;
+        let mut dirty = visibility_changed && locked;
         let path = effective_path(state).to_string();
         if path != self.requested_path {
             self.requested_path = path.clone();
             self.media_path = path.clone();
             self.media_generation += 1;
             self.stop_video();
+            self.video_size = None;
+            self.video_attempted = None;
             self.media = None;
             self.load_generation += 1;
             self.media_serial = self.media_serial.wrapping_add(1);
@@ -795,13 +797,32 @@ impl LockBackground {
                 dirty = true;
             }
         }
-        if content_shown {
+        if locked && content_shown {
             let target = clamp_blur_radius(state.blur_radius);
-            if self.blur.set_target(target, now) {
+            let changed = if !was_locked || !was_content_shown {
+                self.blur.snap(target)
+            } else {
+                self.blur.set_target(target, now)
+            };
+            if changed {
                 dirty = true;
             }
         } else if self.blur.snap(0.0) {
             dirty = true;
+        }
+        if locked {
+            if self.video.is_none() && self.video_attempted != Some(self.media_generation) {
+                if let Some((decode_w, decode_h)) = self.video_size {
+                    self.video_attempted = Some(self.media_generation);
+                    let paused = self.wallpaper_paused(state);
+                    let path = self.media_path.clone();
+                    let generation = self.media_generation;
+                    self.start_video(generation, &path, decode_w, decode_h, paused, tx);
+                }
+            }
+        } else if self.video.is_some() {
+            self.stop_video();
+            self.video_attempted = None;
         }
         self.update_video_pause(state);
         dirty
@@ -811,9 +832,7 @@ impl LockBackground {
         &mut self,
         generation: u64,
         result: Result<LoadedMedia, String>,
-        locked: bool,
         state: &DaemonState,
-        tx: &channel::Sender<AppEvent>,
     ) -> bool {
         if generation != self.load_generation {
             return false;
@@ -828,8 +847,8 @@ impl LockBackground {
             }
         };
         self.media_generation += 1;
-        let media_generation = self.media_generation;
         self.stop_video();
+        self.video_attempted = None;
         match loaded {
             LoadedMedia::Static {
                 pixmap,
@@ -869,11 +888,8 @@ impl LockBackground {
                     kind: MediaKind::Video { frame: None },
                     overview: None,
                 });
-                if locked {
-                    let paused = self.wallpaper_paused(state);
-                    let path = self.media_path.clone();
-                    self.start_video(media_generation, &path, decode_w, decode_h, paused, tx);
-                }
+                self.video_size = Some((decode_w, decode_h));
+                self.video_attempted = None;
             }
         }
         self.media_serial = self.media_serial.wrapping_add(1);
@@ -2004,6 +2020,34 @@ mod tests {
         assert!(!bg.blurred_visible(&s, false, done));
         s.lock_blur_enabled = false;
         assert!(!bg.blurred_visible(&s, true, done));
+    }
+
+    #[test]
+    fn lock_entry_snaps_blur_without_animation() {
+        let mut bg = LockBackground::default();
+        let mut s = state();
+        s.lock_blur_enabled = true;
+        s.blur_radius = 16.0;
+        let start = Instant::now();
+        let (tx, _rx) = channel::channel();
+        bg.sync(&s, true, true, true, start, &tx);
+        assert_eq!(bg.blur.value(start), 16.0);
+        assert!(!bg.blur.animating(start));
+        assert!(bg.blurred_visible(&s, true, start));
+    }
+
+    #[test]
+    fn unlock_keeps_preloaded_media() {
+        let mut bg = LockBackground::default();
+        let mut s = state();
+        s.wallpaper_path = "/wall.png".into();
+        bg.requested_path = s.wallpaper_path.clone();
+        bg.media = Some(Media::still(Rc::new(Pixmap::new(2, 2).unwrap())));
+        let (tx, _rx) = channel::channel();
+        let now = Instant::now();
+        bg.sync(&s, true, false, false, now, &tx);
+        assert!(bg.media.is_some());
+        assert!(bg.blur.value(now) == 0.0);
     }
 
     #[test]

@@ -6445,6 +6445,8 @@ impl App {
                     let mut lock_redraw = false;
                     if self.state.locked {
                         lock_redraw = self.lock_sync_daemon_ui(now, true);
+                    } else {
+                        let _ = self.lock_sync_background(now);
                     }
                     let lock_menu_visible =
                         self.state.locked && self.lock.ui.menu_visible(now);

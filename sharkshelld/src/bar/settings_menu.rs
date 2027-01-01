@@ -481,14 +481,18 @@ impl Default for SettingsData {
     }
 }
 
+pub(crate) fn sharkshell_logo() -> Option<Rc<Pixmap>> {
+    image::load_from_memory(include_bytes!("../../assets/watchshark.png"))
+        .ok()
+        .map(|img| img.resize_exact(256, 256, image::imageops::FilterType::Lanczos3))
+        .and_then(|img| rgba_to_pixmap(img.to_rgba8()))
+        .map(Rc::new)
+}
+
 impl SettingsData {
     pub fn new() -> Self {
         let mut data = SettingsData::default();
-        data.logo = image::load_from_memory(include_bytes!("../../assets/watchshark.png"))
-            .ok()
-            .map(|img| img.resize_exact(256, 256, image::imageops::FilterType::Lanczos3))
-            .and_then(|img| rgba_to_pixmap(img.to_rgba8()))
-            .map(Rc::new);
+        data.logo = sharkshell_logo();
         data.reload(true);
         data
     }
