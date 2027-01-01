@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::{null, null_mut};
@@ -72,7 +72,6 @@ pub struct AudioSnapshot {
     pub sinks: Vec<AudioDeviceInfo>,
     pub sources: Vec<AudioDeviceInfo>,
     pub active_playback: bool,
-    pub active_output_stream: bool,
 }
 
 impl Default for AudioSnapshot {
@@ -86,7 +85,6 @@ impl Default for AudioSnapshot {
             sinks: Vec::new(),
             sources: Vec::new(),
             active_playback: false,
-            active_output_stream: false,
         }
     }
 }
@@ -1078,15 +1076,8 @@ fn build_snapshot(watcher: &Watcher) -> AudioSnapshot {
     let default_source_id = resolve_default_id(watcher, false);
     let (vol, muted) = volume_and_mute(watcher, default_sink_id);
     let (mic_vol, mic_muted) = volume_and_mute(watcher, default_source_id);
-    let active_link_nodes: HashSet<u32> = watcher
-        .links
-        .values()
-        .filter(|link| link.state == 4)
-        .filter_map(|link| link.output_node)
-        .collect();
     let mut streams = Vec::new();
     let mut active_playback = false;
-    let mut active_output_stream = false;
     for node in watcher.nodes.values() {
         if node.media_class != "Stream/Output/Audio" {
             continue;
@@ -1099,9 +1090,6 @@ fn build_snapshot(watcher: &Watcher) -> AudioSnapshot {
             && node.state == 3
         {
             active_playback = true;
-        }
-        if !node.corked && active_link_nodes.contains(&node.id) {
-            active_output_stream = true;
         }
         if (node.state == 2 || node.state == 3) && !node.corked && node.id != 0 {
             let level = match props.level() {
@@ -1160,7 +1148,6 @@ fn build_snapshot(watcher: &Watcher) -> AudioSnapshot {
         sinks,
         sources,
         active_playback,
-        active_output_stream,
     }
 }
 

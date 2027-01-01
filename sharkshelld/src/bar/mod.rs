@@ -10542,7 +10542,7 @@ fn audio_thread(tx: channel::Sender<AppEvent>) {
         let state = AudioState {
             vol: snapshot.vol,
             muted: snapshot.muted,
-            has_streams: snapshot.active_output_stream,
+            has_streams: snapshot.active_playback,
             ..Default::default()
         };
         if state != last {

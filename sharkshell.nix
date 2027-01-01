@@ -348,6 +348,16 @@ in {
       BrowserApplication=zen-beta.desktop
     '';
 
+    environment.etc."xdg/gtk-3.0/settings.ini".text = ''
+      [Settings]
+      gtk-theme-name=Adwaita
+      gtk-icon-theme-name=Adwaita
+      gtk-font-name=${cfg.fontName} 10
+      gtk-cursor-theme-name=Adwaita
+      gtk-cursor-theme-size=24
+      gtk-application-prefer-dark-theme=1
+    '';
+
     systemd.user.services.xdg-desktop-portal = {
       overrideStrategy = "asDropin";
       unitConfig.After = [ "xdg-desktop-portal-gnome.service" ];
