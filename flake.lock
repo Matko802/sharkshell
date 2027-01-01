@@ -19,7 +19,7 @@
     "qtengine": {
       "inputs": {
         "nixpkgs": [
-          "nixpkgs-pinned"
+          "nixpkgs"
         ]
       },
       "locked": {
@@ -39,24 +39,7 @@
     "root": {
       "inputs": {
         "nixpkgs": "nixpkgs",
-        "qtengine": "qtengine",
-        "nixpkgs-pinned": "nixpkgs-pinned"
-      }
-    },
-    "nixpkgs-pinned": {
-      "locked": {
-        "lastModified": 1796087880,
-        "narHash": "sha256-P2MPChVGraSc3Lt8RCUpTwu07reSinLxqmVV/rzq2io=",
-        "owner": "nixos",
-        "repo": "nixpkgs",
-        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c",
-        "type": "github"
-      },
-      "original": {
-        "owner": "nixos",
-        "ref": "nixos-unstable",
-        "repo": "nixpkgs",
-        "type": "github"
+        "qtengine": "qtengine"
       }
     }
   },

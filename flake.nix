@@ -8,18 +8,17 @@
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
-    nixpkgs-pinned.url = "github:nixos/nixpkgs/nixos-unstable";
     qtengine = {
       url = "github:kossLAN/qtengine";
-      inputs.nixpkgs.follows = "nixpkgs-pinned";
+      inputs.nixpkgs.follows = "nixpkgs";
     };
   };
 
   outputs =
-    { self, nixpkgs-pinned, qtengine, ... }:
+    { self, nixpkgs, qtengine, ... }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
-      forAllSystems = f: nixpkgs-pinned.lib.genAttrs systems (system: f nixpkgs-pinned.legacyPackages.${system});
+      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
       packages = forAllSystems (pkgs:
