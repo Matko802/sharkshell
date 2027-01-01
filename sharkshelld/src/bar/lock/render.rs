@@ -28,8 +28,10 @@ const AVATAR_LAYER_ID: u64 = 7;
 const CLOCK_PX: f32 = 96.0;
 const USERNAME_PX: f32 = 14.0;
 const PASSWORD_PX: f32 = 14.0;
+const PASSWORD_CELL_PADDING: f32 = 5.0;
+const PASSWORD_DOT_DIAMETER: f32 = 6.0;
+const PASSWORD_TOGGLE_ICON_PX: f32 = 18.0;
 const FAILURE_PX: f32 = 12.0;
-const BULLET: &str = "•";
 const FAILURE_TEXT: &str = "This Password is Incorrect";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -562,6 +564,8 @@ fn draw_overlays(
         fonts,
         ui,
         opacity,
+        now,
+        hover,
     );
     draw_top_controls(
         painter,
@@ -1242,6 +1246,8 @@ fn draw_bottom_section(
     fonts: &Fonts,
     ui: &UiSession,
     opacity: f32,
+    now: Instant,
+    hover: Option<LockHit>,
 ) {
     let bottom = layout.bottom_section;
     if bottom.h <= 0.0 || opacity <= 0.01 {
@@ -1291,18 +1297,85 @@ fn draw_bottom_section(
         border_color,
     );
     let chars = ui.password_chars();
-    if chars > 0 {
-        let bullet_w = painter.text_width(BULLET, PASSWORD_PX).max(1.0);
-        let inner_w = (field.w - 20.0).max(1.0);
-        let max_chars = (inner_w / bullet_w).floor().max(1.0) as usize;
-        let shown = chars.min(max_chars);
-        let text = BULLET.repeat(shown);
-        painter.draw_text_left(
-            &text,
-            field.x + 10.0,
-            field.y + field.h / 2.0,
-            PASSWORD_PX,
-            fade(theme.on_surface, opacity),
+    let glyphs = ui.password_glyphs(now);
+    if chars > 0 || !glyphs.is_empty() {
+        let text_x = field.x + input::PASSWORD_TEXT_PADDING_X;
+        let text_limit = layout.password_toggle.x - input::PASSWORD_TOGGLE_GAP;
+        let text_cy = field.y + field.h / 2.0;
+        let line_h = draw::text_line_height(fonts, PASSWORD_PX, scale);
+        let char_len = painter.text_width("0", PASSWORD_PX).max(1.0);
+        let text_color = fade(theme.on_surface, opacity);
+        let mut cursor = text_x;
+        for glyph in &glyphs {
+            let width_factor = glyph.width.clamp(0.0, 1.0);
+            let cell_w = char_len * width_factor;
+            let slot_w = (char_len + PASSWORD_CELL_PADDING) * width_factor;
+            if cursor >= text_limit || slot_w <= 0.001 {
+                cursor += slot_w;
+                continue;
+            }
+            if cursor + cell_w > text_limit {
+                break;
+            }
+            let cx = cursor + cell_w / 2.0;
+            if glyph.text > 0.001 {
+                let size = PASSWORD_PX * glyph.text;
+                let dy = line_h * 0.8 * glyph.translate_y;
+                let mut buf = [0u8; 4];
+                let text = glyph.ch.encode_utf8(&mut buf);
+                painter.draw_text_centered(
+                    text,
+                    cx,
+                    text_cy + dy,
+                    size,
+                    text_color,
+                );
+            }
+            if glyph.dot > 0.001 {
+                let r = PASSWORD_DOT_DIAMETER / 2.0 * glyph.dot;
+                painter.fill_rrect(
+                    cx - r,
+                    text_cy - r,
+                    r * 2.0,
+                    r * 2.0,
+                    r,
+                    text_color,
+                );
+            }
+            cursor += slot_w;
+        }
+    }
+    let toggle = layout.password_toggle;
+    if toggle.w > 0.0 && toggle.h > 0.0 {
+        let toggle_hover = hover == Some(LockHit::PasswordToggle);
+        if toggle_hover {
+            painter.fill_rrect(
+                toggle.x,
+                toggle.y,
+                toggle.w,
+                toggle.h,
+                theme.shape_full(),
+                fade(theme.on_surface_variant, opacity * 0.14),
+            );
+        }
+        let icon = if ui.show_password() {
+            "visibility_off"
+        } else {
+            "visibility"
+        };
+        let icon_color = if ui.show_password() {
+            theme.primary
+        } else if toggle_hover {
+            theme.on_surface
+        } else {
+            theme.on_surface_variant
+        };
+        painter.draw_material_icon(
+            icon,
+            toggle.x + toggle.w / 2.0,
+            toggle.y + toggle.h / 2.0,
+            PASSWORD_TOGGLE_ICON_PX,
+            fade(icon_color, opacity),
         );
     }
     if ui.failure() && layout.failure.h > 0.0 {

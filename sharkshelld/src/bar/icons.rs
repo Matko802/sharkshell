@@ -301,6 +301,8 @@ pub fn material_codepoint(name: &str) -> Option<u32> {
         "new-releases" => 0xE031,
         "search" => 0xE8B6,
         "push_pin" => 0xF10D,
+        "visibility" => 0xE8F4,
+        "visibility_off" => 0xE8F5,
         _ => return None,
     };
     Some(cp)

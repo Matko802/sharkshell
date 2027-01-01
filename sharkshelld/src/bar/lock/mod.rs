@@ -1519,7 +1519,10 @@ impl App {
             self.lock.hover = hit;
             redraw = true;
         }
-        let mut pointer = matches!(hit, Some(LockHit::Language) | Some(LockHit::Quick));
+        let mut pointer = matches!(
+            hit,
+            Some(LockHit::Language) | Some(LockHit::Quick) | Some(LockHit::PasswordToggle)
+        );
         if self.lock.volume_osd.is_dragging() {
             if let Some((lx, _)) = self.lock_volume_local(index, x, y, now) {
                 let outcome = self.lock.volume_osd.pointer_motion(lx, &self.state.audio, now);
@@ -1783,7 +1786,10 @@ impl App {
                 }
             }
         }
-        if matches!(lock_hit, Some(LockHit::Language) | Some(LockHit::Quick)) {
+        if matches!(
+            lock_hit,
+            Some(LockHit::Language) | Some(LockHit::Quick) | Some(LockHit::PasswordToggle)
+        ) {
             self.lock.top_pressed = lock_hit;
         }
     }
@@ -1915,6 +1921,12 @@ impl App {
                             self.lock_close_menu(now, true);
                         } else {
                             self.lock_open_menu(now);
+                        }
+                    }
+                    LockHit::PasswordToggle => {
+                        if self.lock.ui.toggle_show_password(now) {
+                            let _ = self.lock.ui.wake(now);
+                            self.lock_redraw_all();
                         }
                     }
                     _ => {}

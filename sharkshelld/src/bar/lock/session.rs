@@ -8,7 +8,17 @@ pub const CONTENT_HEIGHT_DURATION: Duration = Duration::from_millis(400);
 pub const CONTENT_OPACITY_DURATION: Duration = Duration::from_millis(250);
 pub const DIM_DURATION: Duration = Duration::from_millis(350);
 pub const MENU_ANIM_DURATION: Duration = Duration::from_millis(500);
+pub const PASSWORD_APPEAR_DURATION: Duration = Duration::from_millis(160);
+pub const PASSWORD_DISAPPEAR_DURATION: Duration = Duration::from_millis(160);
+pub const PASSWORD_DOT_OVERSHOOT_FACTOR: f32 = 1.5;
+pub const PASSWORD_DOT_OVERSHOOT_DURATION: Duration = Duration::from_millis(320);
+pub const PASSWORD_DOT_SETTLE_START: Duration = Duration::from_millis(160);
+pub const PASSWORD_SWAP_DOT_DELAY: Duration = Duration::from_millis(30);
+pub const PASSWORD_RESET_DELAY_PER_ELEMENT: Duration = Duration::from_millis(40);
+pub const PASSWORD_RESET_MAX_DELAY: Duration = Duration::from_millis(200);
 const CURVE_DEFAULT_SPATIAL: [f32; 6] = [0.38, 1.21, 0.22, 1.0, 1.0, 1.0];
+const CURVE_LINEAR_OUT_SLOW_IN: [f32; 6] = [0.2, 0.0, 0.4, 1.0, 1.0, 1.0];
+const CURVE_FAST_OUT_LINEAR_IN: [f32; 6] = [0.4, 0.0, 1.0, 1.0, 1.0, 1.0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LockPhase {
@@ -153,6 +163,25 @@ enum Easing {
     Linear,
     OutCubic,
     DefaultSpatial,
+    LinearOutSlowIn,
+    FastOutLinearIn,
+    AccelerateDecelerate,
+}
+
+impl Easing {
+    fn apply(self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        match self {
+            Easing::Linear => t,
+            Easing::OutCubic => 1.0 - (1.0 - t).powi(3),
+            Easing::DefaultSpatial => bezier_eval(&CURVE_DEFAULT_SPATIAL, t),
+            Easing::LinearOutSlowIn => bezier_eval(&CURVE_LINEAR_OUT_SLOW_IN, t),
+            Easing::FastOutLinearIn => bezier_eval(&CURVE_FAST_OUT_LINEAR_IN, t),
+            Easing::AccelerateDecelerate => {
+                ((t + 1.0) * std::f32::consts::PI).cos() / 2.0 + 0.5
+            }
+        }
+    }
 }
 
 fn bezier_eval(values: &[f32; 6], progress: f32) -> f32 {
@@ -223,11 +252,7 @@ impl Anim {
             return self.to;
         }
         let t = (elapsed / total).clamp(0.0, 1.0);
-        let eased = match self.easing {
-            Easing::Linear => t,
-            Easing::OutCubic => 1.0 - (1.0 - t).powi(3),
-            Easing::DefaultSpatial => bezier_eval(&CURVE_DEFAULT_SPATIAL, t),
-        };
+        let eased = self.easing.apply(t);
         self.from + (self.to - self.from) * eased
     }
 
@@ -281,8 +306,276 @@ impl Anim {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Track {
+    from: f32,
+    to: f32,
+    begin: Option<Instant>,
+    duration: Duration,
+    easing: Easing,
+}
+
+impl Track {
+    fn settled(value: f32) -> Self {
+        Self {
+            from: value,
+            to: value,
+            begin: None,
+            duration: Duration::ZERO,
+            easing: Easing::Linear,
+        }
+    }
+
+    fn timed(
+        from: f32,
+        to: f32,
+        begin: Instant,
+        duration: Duration,
+        easing: Easing,
+    ) -> Self {
+        Self {
+            from,
+            to,
+            begin: Some(begin),
+            duration,
+            easing,
+        }
+    }
+
+    fn value(&self, now: Instant) -> f32 {
+        let Some(begin) = self.begin else {
+            return self.to;
+        };
+        if (self.to - self.from).abs() <= f32::EPSILON {
+            return self.to;
+        }
+        if now <= begin {
+            return self.from;
+        }
+        let total = self.duration.as_secs_f32();
+        if total <= 0.0 {
+            return self.to;
+        }
+        let elapsed = now.saturating_duration_since(begin).as_secs_f32();
+        if elapsed >= total {
+            return self.to;
+        }
+        self.from + (self.to - self.from) * self.easing.apply(elapsed / total)
+    }
+
+    fn animating(&self, now: Instant) -> bool {
+        if (self.to - self.from).abs() <= f32::EPSILON {
+            return false;
+        }
+        match self.begin {
+            Some(begin) => now < begin + self.duration,
+            None => false,
+        }
+    }
+}
+
+fn scaled_duration(duration: Duration, factor: f32) -> Duration {
+    Duration::from_secs_f32((duration.as_secs_f32() * factor.clamp(0.0, 1.0)).max(0.0))
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CharAnim {
+    ch: char,
+    alive: bool,
+    dot: Track,
+    dot_settle: Option<Track>,
+    text: Track,
+    text_translate: Track,
+    width: Track,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PasswordGlyph {
+    pub ch: char,
+    pub dot: f32,
+    pub text: f32,
+    pub translate_y: f32,
+    pub width: f32,
+}
+
+impl CharAnim {
+    fn new(ch: char) -> Self {
+        Self {
+            ch,
+            alive: true,
+            dot: Track::settled(0.0),
+            dot_settle: None,
+            text: Track::settled(0.0),
+            text_translate: Track::settled(1.0),
+            width: Track::settled(0.0),
+        }
+    }
+
+    fn dot_value(&self, now: Instant) -> f32 {
+        if let Some(settle) = self.dot_settle {
+            if settle.begin.is_some_and(|begin| now >= begin) {
+                return settle.value(now);
+            }
+        }
+        self.dot.value(now)
+    }
+
+    fn dot_disappearing(&self, now: Instant) -> bool {
+        self.dot_settle.is_none() && self.dot.animating(now) && self.dot.to <= 0.0
+    }
+
+    fn text_disappearing(&self, now: Instant) -> bool {
+        self.text.animating(now) && self.text.to <= 0.0
+    }
+
+    fn width_disappearing(&self, now: Instant) -> bool {
+        self.width.animating(now) && self.width.to <= 0.0
+    }
+
+    fn start_dot_appear(&mut self, now: Instant, delay: Duration) {
+        let current = self.dot_value(now);
+        let begin = now + delay;
+        let overshoot = PASSWORD_DOT_OVERSHOOT_DURATION - PASSWORD_DOT_SETTLE_START;
+        self.dot = Track::timed(
+            current,
+            PASSWORD_DOT_OVERSHOOT_FACTOR,
+            begin,
+            PASSWORD_DOT_SETTLE_START,
+            Easing::LinearOutSlowIn,
+        );
+        self.dot_settle = Some(Track::timed(
+            PASSWORD_DOT_OVERSHOOT_FACTOR,
+            1.0,
+            begin + PASSWORD_DOT_SETTLE_START,
+            overshoot,
+            Easing::AccelerateDecelerate,
+        ));
+    }
+
+    fn start_dot_disappear(&mut self, now: Instant, delay: Duration) {
+        let current = self.dot_value(now);
+        self.dot_settle = None;
+        let duration = scaled_duration(PASSWORD_DISAPPEAR_DURATION, current.min(1.0));
+        self.dot = Track::timed(
+            current,
+            0.0,
+            now + delay,
+            duration,
+            Easing::FastOutLinearIn,
+        );
+    }
+
+    fn start_text_appear(&mut self, now: Instant, delay: Duration) {
+        let current = self.text.value(now);
+        let duration = scaled_duration(PASSWORD_APPEAR_DURATION, 1.0 - current);
+        let begin = now + delay;
+        self.text = Track::timed(
+            current,
+            1.0,
+            begin,
+            duration,
+            Easing::LinearOutSlowIn,
+        );
+        self.text_translate = Track::timed(
+            1.0,
+            0.0,
+            begin,
+            PASSWORD_APPEAR_DURATION,
+            Easing::LinearOutSlowIn,
+        );
+    }
+
+    fn start_text_disappear(&mut self, now: Instant, delay: Duration) {
+        let current = self.text.value(now);
+        let duration = scaled_duration(PASSWORD_DISAPPEAR_DURATION, current);
+        self.text = Track::timed(
+            current,
+            0.0,
+            now + delay,
+            duration,
+            Easing::FastOutLinearIn,
+        );
+    }
+
+    fn start_width_appear(&mut self, now: Instant, delay: Duration) {
+        let current = self.width.value(now);
+        let duration = scaled_duration(PASSWORD_APPEAR_DURATION, 1.0 - current);
+        self.width = Track::timed(
+            current,
+            1.0,
+            now + delay,
+            duration,
+            Easing::AccelerateDecelerate,
+        );
+    }
+
+    fn start_width_disappear(&mut self, now: Instant, delay: Duration) {
+        let current = self.width.value(now);
+        let duration = scaled_duration(PASSWORD_DISAPPEAR_DURATION, current);
+        self.width = Track::timed(
+            current,
+            0.0,
+            now + delay,
+            duration,
+            Easing::AccelerateDecelerate,
+        );
+    }
+
+    fn start_appear(&mut self, now: Instant, show_password: bool) {
+        if show_password {
+            self.start_text_appear(now, Duration::ZERO);
+        } else {
+            self.start_dot_appear(now, Duration::ZERO);
+        }
+        self.start_width_appear(now, Duration::ZERO);
+    }
+
+    fn start_remove(&mut self, now: Instant, start_delay: Duration, width_delay: Duration) {
+        if self.dot_value(now) > 0.0 && !self.dot_disappearing(now) {
+            self.start_dot_disappear(now, start_delay);
+        }
+        if self.text.value(now) > 0.0 && !self.text_disappearing(now) {
+            self.start_text_disappear(now, start_delay);
+        }
+        if self.width.value(now) > 0.0 && !self.width_disappearing(now) {
+            self.start_width_disappear(now, width_delay);
+        }
+        self.alive = false;
+    }
+
+    fn show_text(&mut self, now: Instant) {
+        self.start_dot_disappear(now, Duration::ZERO);
+        self.start_text_appear(now, PASSWORD_SWAP_DOT_DELAY);
+    }
+
+    fn hide_text(&mut self, now: Instant) {
+        self.start_text_disappear(now, Duration::ZERO);
+        self.start_dot_appear(now, PASSWORD_SWAP_DOT_DELAY);
+    }
+
+    fn animating(&self, now: Instant) -> bool {
+        self.dot.animating(now)
+            || self.dot_settle.is_some_and(|settle| settle.animating(now))
+            || self.text.animating(now)
+            || self.text_translate.animating(now)
+            || self.width.animating(now)
+    }
+
+    fn glyph(&self, now: Instant) -> PasswordGlyph {
+        PasswordGlyph {
+            ch: self.ch,
+            dot: self.dot_value(now).max(0.0),
+            text: self.text.value(now).clamp(0.0, 1.0),
+            translate_y: self.text_translate.value(now),
+            width: self.width.value(now).clamp(0.0, 1.0),
+        }
+    }
+}
+
 pub struct UiSession {
     password: Vec<u8>,
+    chars: Vec<CharAnim>,
+    show_password: bool,
     failure: bool,
     auth_in_progress: bool,
     content_shown: bool,
@@ -299,6 +592,8 @@ impl Default for UiSession {
     fn default() -> Self {
         Self {
             password: Vec::new(),
+            chars: Vec::new(),
+            show_password: false,
             failure: false,
             auth_in_progress: false,
             content_shown: true,
@@ -327,6 +622,59 @@ impl UiSession {
             }
         }
         self.password.clear();
+        for anim in self.chars.iter_mut() {
+            anim.ch = '\0';
+            anim.alive = false;
+        }
+        self.chars.clear();
+    }
+
+    fn clear_password_bytes(&mut self) {
+        for byte in self.password.iter_mut() {
+            unsafe {
+                std::ptr::write_volatile(byte, 0);
+            }
+        }
+        self.password.clear();
+    }
+
+    fn prune_chars(&mut self, now: Instant) {
+        self.chars.retain_mut(|anim| {
+            let keep = anim.alive || anim.animating(now);
+            if !keep {
+                anim.ch = '\0';
+            }
+            keep
+        });
+    }
+
+    pub fn show_password(&self) -> bool {
+        self.show_password
+    }
+
+    pub fn toggle_show_password(&mut self, now: Instant) -> bool {
+        if self.auth_in_progress {
+            return false;
+        }
+        self.show_password = !self.show_password;
+        if self.show_password {
+            for anim in self.chars.iter_mut().filter(|anim| anim.alive) {
+                anim.show_text(now);
+            }
+        } else {
+            for anim in self.chars.iter_mut().filter(|anim| anim.alive) {
+                anim.hide_text(now);
+            }
+        }
+        true
+    }
+
+    pub fn password_glyphs(&self, now: Instant) -> Vec<PasswordGlyph> {
+        self.chars
+            .iter()
+            .filter(|anim| anim.alive || anim.animating(now))
+            .map(|anim| anim.glyph(now))
+            .collect()
     }
 
     pub fn content_shown(&self) -> bool {
@@ -400,10 +748,15 @@ impl UiSession {
         self.menu_offset.snap(1.0);
     }
 
+    pub fn password_animating(&self, now: Instant) -> bool {
+        self.chars.iter().any(|anim| anim.animating(now))
+    }
+
     pub fn chrome_animating(&self, now: Instant) -> bool {
         self.height_anim.animating(now)
             || self.opacity_anim.animating(now)
             || self.dim_anim.animating(now)
+            || self.password_animating(now)
     }
 
     pub fn menu_animating(&self, now: Instant) -> bool {
@@ -434,6 +787,7 @@ impl UiSession {
 
     pub fn reset_for_lock(&mut self, now: Instant) {
         self.clear_password();
+        self.show_password = false;
         self.failure = false;
         self.auth_in_progress = false;
         self.content_shown = true;
@@ -447,6 +801,7 @@ impl UiSession {
 
     pub fn reset_for_unlock(&mut self) {
         self.clear_password();
+        self.show_password = false;
         self.failure = false;
         self.auth_in_progress = false;
         self.idle_deadline = None;
@@ -483,6 +838,7 @@ impl UiSession {
     }
 
     pub fn tick(&mut self, now: Instant) -> bool {
+        self.prune_chars(now);
         let Some(deadline) = self.idle_deadline else {
             return false;
         };
@@ -515,9 +871,13 @@ impl UiSession {
         if self.auth_in_progress || ch.is_control() {
             return false;
         }
+        self.prune_chars(now);
         let mut buf = [0u8; 4];
         let encoded = ch.encode_utf8(&mut buf);
         self.password.extend_from_slice(encoded.as_bytes());
+        let mut anim = CharAnim::new(ch);
+        anim.start_appear(now, self.show_password);
+        self.chars.push(anim);
         self.failure = false;
         self.wake(now);
         true
@@ -547,6 +907,9 @@ impl UiSession {
             }
         }
         self.password.truncate(new_len);
+        if let Some(anim) = self.chars.iter_mut().rev().find(|anim| anim.alive) {
+            anim.start_remove(now, Duration::ZERO, Duration::ZERO);
+        }
         self.failure = false;
         self.wake(now);
         true
@@ -573,13 +936,36 @@ impl UiSession {
     pub fn on_auth_success(&mut self) {
         self.auth_in_progress = false;
         self.failure = false;
+        self.show_password = false;
         self.clear_password();
         self.idle_deadline = None;
     }
 
     pub fn on_auth_failure(&mut self, now: Instant) {
         self.auth_in_progress = false;
-        self.clear_password();
+        self.clear_password_bytes();
+        self.show_password = false;
+        let length = self.chars.len();
+        if length > 0 {
+            let middle = (length - 1) / 2;
+            let per = PASSWORD_RESET_DELAY_PER_ELEMENT;
+            let max_delay = PASSWORD_RESET_MAX_DELAY;
+            let max_width_delay =
+                (per * (length - 1) as u32).min(max_delay) + PASSWORD_DISAPPEAR_DURATION;
+            for (index, anim) in self.chars.iter_mut().enumerate() {
+                if !anim.alive {
+                    continue;
+                }
+                let delay_index = if index <= middle {
+                    index * 2
+                } else {
+                    let dist = index - middle;
+                    (length - 1).saturating_sub(dist.saturating_sub(1) * 2)
+                };
+                let start_delay = (per * delay_index as u32).min(max_delay);
+                anim.start_remove(now, start_delay, max_width_delay);
+            }
+        }
         self.failure = true;
         self.wake(now);
     }
@@ -896,5 +1282,107 @@ mod tests {
         assert!(!ui.content_shown());
         assert!(!ui.menu_open());
         assert_eq!(ui.menu_offset(now + IDLE_TIMEOUT), 1.0);
+    }
+
+    #[test]
+    fn password_dot_appears_with_overshoot_and_settles() {
+        let now = Instant::now();
+        let mut ui = UiSession::default();
+        ui.reset_for_lock(now);
+        assert!(ui.insert_char('a', now));
+        let start = ui.password_glyphs(now);
+        assert_eq!(start.len(), 1);
+        assert_eq!(start[0].dot, 0.0);
+        assert_eq!(start[0].width, 0.0);
+        assert!(ui.password_animating(now));
+        let overshoot = now + PASSWORD_DOT_SETTLE_START;
+        let peak = ui.password_glyphs(overshoot);
+        assert!((peak[0].dot - PASSWORD_DOT_OVERSHOOT_FACTOR).abs() < 0.001);
+        assert_eq!(peak[0].width, 1.0);
+        let middle = ui.password_glyphs(overshoot + Duration::from_millis(80));
+        assert!((middle[0].dot - 1.25).abs() < 0.001);
+        let settled = now + PASSWORD_DOT_OVERSHOOT_DURATION;
+        let done = ui.password_glyphs(settled);
+        assert!((done[0].dot - 1.0).abs() < 0.001);
+        assert!(!ui.password_animating(settled));
+    }
+
+    #[test]
+    fn password_backspace_shrinks_dot_and_slot() {
+        let now = Instant::now();
+        let mut ui = UiSession::default();
+        ui.reset_for_lock(now);
+        assert!(ui.insert_char('a', now));
+        let settled = now + PASSWORD_DOT_OVERSHOOT_DURATION;
+        let remove_at = settled + Duration::from_millis(10);
+        assert!(ui.backspace(remove_at));
+        let start = ui.password_glyphs(remove_at);
+        assert_eq!(start.len(), 1);
+        assert!((start[0].dot - 1.0).abs() < 0.001);
+        assert_eq!(start[0].width, 1.0);
+        let mid = ui.password_glyphs(remove_at + Duration::from_millis(80));
+        assert_eq!(mid.len(), 1);
+        assert!(mid[0].dot > 0.0 && mid[0].dot < 1.0);
+        assert!((mid[0].width - 0.5).abs() < 0.001);
+        let end = remove_at + PASSWORD_DISAPPEAR_DURATION;
+        assert!(!ui.password_animating(end));
+        assert!(ui.password_glyphs(end).is_empty());
+    }
+
+    #[test]
+    fn password_show_toggle_morphs_between_dots_and_text() {
+        let now = Instant::now();
+        let mut ui = UiSession::default();
+        ui.reset_for_lock(now);
+        assert!(ui.insert_char('x', now));
+        let settled = now + PASSWORD_DOT_OVERSHOOT_DURATION;
+        assert!(!ui.show_password());
+        let hidden = ui.password_glyphs(settled);
+        assert!((hidden[0].dot - 1.0).abs() < 0.001);
+        assert_eq!(hidden[0].text, 0.0);
+        assert!(ui.toggle_show_password(settled));
+        assert!(ui.show_password());
+        let morph_start = ui.password_glyphs(settled + PASSWORD_SWAP_DOT_DELAY);
+        assert_eq!(morph_start[0].text, 0.0);
+        assert!(morph_start[0].dot > 0.0);
+        let revealed = settled + PASSWORD_SWAP_DOT_DELAY + PASSWORD_APPEAR_DURATION;
+        let shown = ui.password_glyphs(revealed);
+        assert_eq!(shown[0].ch, 'x');
+        assert_eq!(shown[0].text, 1.0);
+        assert_eq!(shown[0].dot, 0.0);
+        assert_eq!(shown[0].translate_y, 0.0);
+        let hide_at = revealed + Duration::from_millis(10);
+        assert!(ui.toggle_show_password(hide_at));
+        assert!(!ui.show_password());
+        let peak_at = hide_at + PASSWORD_SWAP_DOT_DELAY + PASSWORD_DOT_SETTLE_START;
+        let peak = ui.password_glyphs(peak_at);
+        assert!((peak[0].dot - PASSWORD_DOT_OVERSHOOT_FACTOR).abs() < 0.001);
+        assert_eq!(peak[0].text, 0.0);
+        let done = hide_at + PASSWORD_SWAP_DOT_DELAY + PASSWORD_DOT_OVERSHOOT_DURATION;
+        let dot = ui.password_glyphs(done);
+        assert!((dot[0].dot - 1.0).abs() < 0.001);
+        assert!(!ui.password_animating(done));
+    }
+
+    #[test]
+    fn password_failure_clears_with_staggered_wave() {
+        let now = Instant::now();
+        let mut ui = UiSession::default();
+        ui.reset_for_lock(now);
+        for ch in ['a', 'b', 'c'] {
+            assert!(ui.insert_char(ch, now));
+        }
+        let failure_at = now + PASSWORD_DOT_OVERSHOOT_DURATION + Duration::from_millis(10);
+        assert!(ui.begin_auth(failure_at).is_some());
+        ui.on_auth_failure(failure_at);
+        assert!(ui.password_is_empty());
+        assert!(ui.failure());
+        assert_eq!(ui.password_glyphs(failure_at).len(), 3);
+        assert!(ui.password_animating(failure_at));
+        let cleared = failure_at + Duration::from_millis(450);
+        assert!(!ui.password_animating(cleared));
+        assert!(ui.password_glyphs(cleared).is_empty());
+        ui.tick(cleared);
+        assert!(ui.password_glyphs(cleared).is_empty());
     }
 }

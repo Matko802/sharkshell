@@ -19,6 +19,10 @@ pub const CONTENT_WIDTH: f32 = 280.0;
 pub const AVATAR_SIZE: f32 = 96.0;
 pub const PASSWORD_WIDTH: f32 = 260.0;
 pub const PASSWORD_PADDING_Y: f32 = 20.0;
+pub const PASSWORD_TEXT_PADDING_X: f32 = 10.0;
+pub const PASSWORD_TOGGLE_SIZE: f32 = 28.0;
+pub const PASSWORD_TOGGLE_INSET: f32 = 4.0;
+pub const PASSWORD_TOGGLE_GAP: f32 = 4.0;
 pub const CONTENT_SPACING: f32 = 8.0;
 pub const CARD_PADDING_V: f32 = 48.0;
 
@@ -64,6 +68,7 @@ pub enum LockHit {
     Language,
     Quick,
     Password,
+    PasswordToggle,
     Card,
 }
 
@@ -75,6 +80,7 @@ pub struct LockLayout {
     pub bottom_section: Rect,
     pub password: Rect,
     pub password_full: Rect,
+    pub password_toggle: Rect,
     pub failure: Rect,
     pub top_controls: Rect,
     pub language: Rect,
@@ -117,6 +123,13 @@ impl LockLayout {
         let password_full = Rect::new(password_x, bottom_y, PASSWORD_WIDTH, metrics.password_h);
         let password_visible_h = metrics.password_h.min(bottom_h).max(0.0);
         let password = Rect::new(password_x, bottom_y, PASSWORD_WIDTH, password_visible_h);
+        let toggle_size = PASSWORD_TOGGLE_SIZE.min(metrics.password_h).max(0.0);
+        let password_toggle = Rect::new(
+            password_full.right() - PASSWORD_TOGGLE_INSET - toggle_size,
+            bottom_y + (metrics.password_h - toggle_size) / 2.0,
+            toggle_size,
+            toggle_size,
+        );
         let failure_y = bottom_y + metrics.password_h + CONTENT_SPACING;
         let failure_visible_h = if metrics.failure_h > 0.0 {
             (bottom_h - metrics.password_h - CONTENT_SPACING).clamp(0.0, metrics.failure_h)
@@ -132,6 +145,7 @@ impl LockLayout {
             bottom_section,
             password,
             password_full,
+            password_toggle,
             failure,
             top_controls,
             language: Rect::default(),
@@ -176,6 +190,9 @@ impl LockLayout {
         }
         if self.quick.contains(x, y) {
             return Some(LockHit::Quick);
+        }
+        if self.password_toggle.contains(x, y) {
+            return Some(LockHit::PasswordToggle);
         }
         if self.password.contains(x, y) {
             return Some(LockHit::Password);
@@ -421,6 +438,23 @@ mod tests {
         assert_eq!(layout.hit_at(800.0, 0.0), Some(LockHit::TopControls));
         assert_eq!(layout.hit_at(10.0, 500.0), None);
         assert_eq!(layout.top_controls.h, 30.0);
+        assert_eq!(layout.password_toggle.w, PASSWORD_TOGGLE_SIZE);
+        assert_eq!(layout.password_toggle.h, PASSWORD_TOGGLE_SIZE);
+        assert_eq!(
+            layout.password_toggle.right(),
+            layout.password_full.right() - PASSWORD_TOGGLE_INSET
+        );
+        assert_eq!(
+            layout.hit_at(
+                layout.password_toggle.x + 1.0,
+                layout.password_toggle.y + 1.0
+            ),
+            Some(LockHit::PasswordToggle)
+        );
+        assert_eq!(
+            layout.hit_at(layout.password_toggle.x - 1.0, layout.password_toggle.y + 1.0),
+            Some(LockHit::Password)
+        );
     }
 
     #[test]
