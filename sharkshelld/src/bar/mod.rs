@@ -800,27 +800,6 @@ fn sync_launcher_results(
     launcher.state.results_changed(results, pinned_ids, now)
 }
 
-fn launcher_card_pixel_rect(
-    layout: &launcher::render::LauncherLayout,
-    scale: f32,
-    width: u32,
-    height: u32,
-) -> Option<(i32, i32, i32, i32)> {
-    let card = layout.card;
-    if card.w <= 0.0 || card.h <= 0.0 || !scale.is_finite() || scale <= 0.0 {
-        return None;
-    }
-    let x0 = ((card.x * scale).floor() as i32 - 1).max(0);
-    let y0 = ((card.y * scale).floor() as i32 - 1).max(0);
-    let x1 = ((card.x * scale + card.w * scale).ceil() as i32 + 1).min(width as i32);
-    let y1 = ((card.y * scale + card.h * scale).ceil() as i32 + 1).min(height as i32);
-    if x0 >= x1 || y0 >= y1 {
-        None
-    } else {
-        Some((x0, y0, x1, y1))
-    }
-}
-
 fn card_blit_rect(
     width: u32,
     height: u32,
@@ -3381,6 +3360,16 @@ impl App {
         true
     }
 
+    fn dismiss_control_network_panel(&mut self) {
+        if !self.control.net_expanded {
+            return;
+        }
+        self.control.close_network_panel();
+        let now = Instant::now();
+        self.sync_control_net_scan_panel(now);
+        self.redraw_control();
+    }
+
     fn close_control_center(&mut self, notify: bool) {
         if self.control_surface.is_none() {
             self.control_backdrop = None;
@@ -4764,13 +4753,13 @@ impl App {
         )
         .and_then(|blur| BlurShape::rounded(blur.x, blur.y, blur.w, blur.h, blur.radius));
         self.update_launcher_blur(blur);
+        let card_bounds = launcher::render::card_pixel_bounds(&layout, scale);
         let Some(surface) = self.launcher_surface.as_mut() else {
             return false;
         };
         surface.layout = layout;
         surface.card_cache = Some(pixmap);
         let old_rect = surface.buffer_dirty[index];
-        let card_rect = launcher_card_pixel_rect(&surface.layout, scale, full_w, full_h);
         let patch = {
             let LauncherSurface {
                 buffers,
@@ -4784,8 +4773,24 @@ impl App {
             let Some(frame) = card_cache.as_ref() else {
                 return false;
             };
-            blit_card_to_shm(canvas, full_w, full_h, frame, 0, 0, 1.0);
-            card_rect
+            let Some((card_x, card_y, _, _)) = card_bounds else {
+                return false;
+            };
+            if old_rect.is_none() {
+                canvas.fill(0);
+            }
+            clear_before_card_blit(
+                canvas,
+                full_w,
+                full_h,
+                old_rect,
+                frame.width(),
+                frame.height(),
+                card_x,
+                card_y,
+                1.0,
+            );
+            blit_card_to_shm(canvas, full_w, full_h, frame, card_x, card_y, 1.0)
         };
         let damage = if old_rect.is_none() {
             Some((0, 0, full_w as i32, full_h as i32))
@@ -5026,7 +5031,11 @@ impl App {
             }
             PointerEventKind::Press { button, .. } => {
                 if button == 272 {
-                    self.close_control_center(true);
+                    if self.control.net_expanded {
+                        self.dismiss_control_network_panel();
+                    } else {
+                        self.close_control_center(true);
+                    }
                 }
             }
             _ => {}
@@ -5181,7 +5190,11 @@ impl App {
                     surface.pointer = (x, y);
                 }
                 if !inside {
-                    self.close_control_center(true);
+                    if self.control.net_expanded {
+                        self.dismiss_control_network_panel();
+                    } else {
+                        self.close_control_center(true);
+                    }
                     return;
                 }
                 let Some((hit, rect)) = layout.hit_rect_at(cx, cy) else {
@@ -5303,7 +5316,7 @@ impl App {
                         self.control.net_scroll = next;
                         scrolled = true;
                     }
-                } else if layout.max_scroll > 0.0 {
+                } else if !self.control.net_expanded && layout.max_scroll > 0.0 {
                     let next = (self.control.scroll + notches * 42.0)
                         .clamp(0.0, layout.max_scroll);
                     if (next - self.control.scroll).abs() > 0.001 {

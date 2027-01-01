@@ -1043,7 +1043,7 @@ fn resolve_default_id(watcher: &Watcher, sink: bool) -> Option<u32> {
     }
 }
 
-fn volume_and_mute(watcher: &Watcher, id: Option<u32>, sink: bool) -> (i32, bool) {
+fn volume_and_mute(watcher: &Watcher, id: Option<u32>) -> (i32, bool) {
     let Some(id) = id else {
         return (-1, false);
     };
@@ -1058,11 +1058,7 @@ fn volume_and_mute(watcher: &Watcher, id: Option<u32>, sink: bool) -> (i32, bool
     let volume = match level {
         Some(level) if level.is_finite() => {
             if level > 0.0 {
-                if sink {
-                    sink_level_to_percent(level)
-                } else {
-                    (level.cbrt() * 100.0).round().clamp(0.0, 100.0) as i32
-                }
+                (level.cbrt() * 100.0).round().clamp(0.0, 100.0) as i32
             } else {
                 0
             }
@@ -1080,8 +1076,8 @@ fn volume_and_mute(watcher: &Watcher, id: Option<u32>, sink: bool) -> (i32, bool
 fn build_snapshot(watcher: &Watcher) -> AudioSnapshot {
     let default_sink_id = resolve_default_id(watcher, true);
     let default_source_id = resolve_default_id(watcher, false);
-    let (vol, muted) = volume_and_mute(watcher, default_sink_id, true);
-    let (mic_vol, mic_muted) = volume_and_mute(watcher, default_source_id, false);
+    let (vol, muted) = volume_and_mute(watcher, default_sink_id);
+    let (mic_vol, mic_muted) = volume_and_mute(watcher, default_source_id);
     let active_link_nodes: HashSet<u32> = watcher
         .links
         .values()
@@ -1310,27 +1306,9 @@ unsafe fn set_default_for(watcher: &mut Watcher, id: u32, sink: bool) -> bool {
     }
 }
 
-const SINK_VOLUME_MAX: f32 = 0.3;
-const SINK_VOLUME_EXPONENT: f32 = 1.5;
-
 fn percent_linear(percent: i32) -> f32 {
     let value = percent.clamp(0, 100) as f32 / 100.0;
     value * value * value
-}
-
-fn sink_percent_linear(percent: i32) -> f32 {
-    let value = percent.clamp(0, 100) as f32 / 100.0;
-    SINK_VOLUME_MAX * value.powf(SINK_VOLUME_EXPONENT)
-}
-
-fn sink_level_to_percent(level: f64) -> i32 {
-    if !level.is_finite() || level <= 0.0 {
-        return 0;
-    }
-    let normalized = (level / SINK_VOLUME_MAX as f64).clamp(0.0, 1.0);
-    (normalized.powf(1.0 / SINK_VOLUME_EXPONENT as f64) * 100.0)
-        .round()
-        .clamp(0.0, 100.0) as i32
 }
 
 unsafe fn apply_command(watcher: &mut Watcher, command: AudioCommand) {
@@ -1344,7 +1322,7 @@ unsafe fn apply_command(watcher: &mut Watcher, command: AudioCommand) {
                         true,
                         PropWrite::Volume {
                             channels: 0,
-                            linear: sink_percent_linear(percent),
+                            linear: percent_linear(percent),
                         },
                     );
                 }
@@ -2266,18 +2244,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sink_volume_curve_compresses_low_and_high_end() {
-        assert_eq!(sink_percent_linear(0), 0.0);
-        assert!((sink_percent_linear(100) - SINK_VOLUME_MAX).abs() < 0.0001);
-        assert!(sink_percent_linear(15) > percent_linear(15));
-        assert!(sink_percent_linear(65) < percent_linear(65));
+    fn volume_curve_matches_other_desktops() {
+        assert_eq!(percent_linear(0), 0.0);
+        assert!((percent_linear(100) - 1.0).abs() < 0.0001);
+        assert!((percent_linear(50) - 0.125).abs() < 0.0001);
     }
 
     #[test]
-    fn sink_volume_curve_round_trips() {
+    fn volume_curve_round_trips() {
         for percent in 0..=100 {
-            let linear = sink_percent_linear(percent) as f64;
-            let back = sink_level_to_percent(linear);
+            let linear = percent_linear(percent) as f64;
+            let back = (linear.cbrt() * 100.0).round().clamp(0.0, 100.0) as i32;
             assert!((back - percent).abs() <= 1, "{percent} -> {back}");
         }
     }

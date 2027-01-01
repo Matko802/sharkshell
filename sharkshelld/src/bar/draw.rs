@@ -849,7 +849,6 @@ impl<'a> Painter<'a> {
         size: f32,
         color: Color,
         outlined: bool,
-        fixed_left: Option<f32>,
     ) -> bool {
         let font = if outlined {
             self.material_outlined_font()
@@ -875,10 +874,7 @@ impl<'a> Painter<'a> {
         let (ascent, descent) = Self::line_metrics(font, px);
         let baseline =
             (cy * self.scale + self.offset_y + (ascent + descent) / 2.0).round();
-        let left = match fixed_left {
-            Some(left) => (left * self.scale + self.offset_x).round(),
-            None => (cx * self.scale + self.offset_x - metrics.width as f32 / 2.0).round(),
-        };
+        let left = (cx * self.scale + self.offset_x - metrics.width as f32 / 2.0).round();
         let top = (baseline - (metrics.ymin as f32 + metrics.height as f32)).round();
         self.blend_glyph(
             metrics,
@@ -900,14 +896,6 @@ impl<'a> Painter<'a> {
         }
         if let Some(cp) = material_codepoint(name) {
             if let Some(ch) = char::from_u32(cp) {
-                let fixed_left = matches!(
-                    name,
-                    "audio-volume-low"
-                        | "audio-volume-medium"
-                        | "audio-volume-high"
-                        | "audio-volume-muted"
-                )
-                .then(|| cx - size * 0.3);
                 if self.draw_glyph_centered(
                     ch,
                     cx,
@@ -915,7 +903,6 @@ impl<'a> Painter<'a> {
                     size,
                     color,
                     material_icon_outlined(name),
-                    fixed_left,
                 ) {
                     return;
                 }
@@ -2342,9 +2329,8 @@ mod tests {
     }
 
     #[test]
-    fn volume_icons_keep_the_speaker_anchored() {
+    fn volume_icons_are_centered() {
         let (fonts, mut icons) = painter_setup();
-        let mut lefts = Vec::new();
         for name in [
             "audio-volume-low",
             "audio-volume-medium",
@@ -2357,17 +2343,19 @@ mod tests {
             p.draw_material_icon(name, 20.0, 20.0, 20.0, Color::rgba(255, 255, 255, 255));
             let pix = p.into_pixmap();
             let mut min_x = 40u32;
+            let mut max_x = 0u32;
             for y in 0..40u32 {
                 for x in 0..40u32 {
                     if pix.pixel(x, y).unwrap().alpha() > 0 {
                         min_x = min_x.min(x);
+                        max_x = max_x.max(x);
                     }
                 }
             }
-            assert!(min_x < 40);
-            lefts.push(min_x);
+            assert!(min_x < max_x + 1);
+            let center = (min_x + max_x) as f32 / 2.0;
+            assert!((center - 19.5).abs() <= 1.5, "{name}: {min_x}..{max_x}");
         }
-        assert!(lefts.iter().all(|left| *left == lefts[0]), "{lefts:?}");
     }
 
     #[test]

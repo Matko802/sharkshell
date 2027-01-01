@@ -828,6 +828,25 @@ fn draw_command(
     }
 }
 
+pub fn card_pixel_bounds(
+    layout: &LauncherLayout,
+    scale: f32,
+) -> Option<(i32, i32, i32, i32)> {
+    let card = layout.card;
+    if card.w <= 0.0 || card.h <= 0.0 || !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let x0 = (card.x * scale).floor() as i32 - 1;
+    let y0 = (card.y * scale).floor() as i32 - 1;
+    let x1 = (card.x * scale + card.w * scale).ceil() as i32 + 1;
+    let y1 = (card.y * scale + card.h * scale).ceil() as i32 + 1;
+    if x0 >= x1 || y0 >= y1 {
+        None
+    } else {
+        Some((x0, y0, x1, y1))
+    }
+}
+
 pub fn draw_launcher(
     state: &LauncherState,
     theme: &Theme,
@@ -848,19 +867,16 @@ pub fn draw_launcher(
     };
     let logical_w = if width.is_finite() { width.max(0.0) } else { 0.0 };
     let logical_h = if height.is_finite() { height.max(0.0) } else { 0.0 };
-    let pw = (logical_w * s).round().max(1.0) as u32;
-    let ph = (logical_h * s).round().max(1.0) as u32;
-    let mut pixmap = match reuse {
-        Some(pix) if pix.width() == pw && pix.height() == ph => pix,
-        _ => Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
-    };
-    pixmap.fill(tiny_skia::Color::TRANSPARENT);
     let metrics = {
-        let painter = Painter::new_on_existing(pixmap, s, fonts, icons);
-        let advance = painter.text_width("M", ITEM_FONT_SIZE);
-        let metrics = launcher_metrics(advance, s);
-        pixmap = painter.into_pixmap();
-        metrics
+        let advance = if fonts.text.is_some() {
+            fonts
+                .glyph(false, 'M', ITEM_FONT_SIZE * s)
+                .map(|glyph| glyph.advance / s)
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        launcher_metrics(advance, s)
     };
     let layout = compute_layout(
         logical_w,
@@ -873,8 +889,20 @@ pub fn draw_launcher(
     );
     let opacity = 1.0;
     if opacity <= 0.0 || logical_w <= 0.0 || logical_h <= 0.0 {
+        let pixmap = Pixmap::new(1, 1).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
         return (pixmap, layout);
     }
+    let Some((x0, y0, x1, y1)) = card_pixel_bounds(&layout, s) else {
+        let pixmap = Pixmap::new(1, 1).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+        return (pixmap, layout);
+    };
+    let pw = (x1 - x0).max(1) as u32;
+    let ph = (y1 - y0).max(1) as u32;
+    let mut pixmap = match reuse {
+        Some(pix) if pix.width() == pw && pix.height() == ph => pix,
+        _ => Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
+    };
+    pixmap.fill(tiny_skia::Color::TRANSPARENT);
     let icon_px = (ROW_ICON_SIZE * s).round().max(1.0) as u32;
     let row_icons: Vec<Option<Rc<Pixmap>>> = layout
         .rows
@@ -892,6 +920,7 @@ pub fn draw_launcher(
         })
         .collect();
     let mut painter = Painter::new(pixmap, s, fonts, icons);
+    painter.set_offset_px(-x0 as f32, -y0 as f32);
     let card = layout.card;
     let radius = theme.shape_extra_large();
     let hairline = 1.0 / s;
@@ -1108,10 +1137,14 @@ mod tests {
             None,
         );
         assert!(plain.width() > 0);
+        let (origin_x, origin_y, _, _) = card_pixel_bounds(&layout, 1.0).unwrap();
         let selected_y = layout.rows[0].rect.y + layout.rows[0].rect.h / 2.0;
         let sample_x = layout.rows[0].rect.x + layout.rows[0].rect.w - 8.0;
         let selected = plain
-            .pixel(sample_x.round() as u32, selected_y.round() as u32)
+            .pixel(
+                (sample_x.round() as i32 - origin_x) as u32,
+                (selected_y.round() as i32 - origin_y) as u32,
+            )
             .unwrap();
         assert_eq!(
             (selected.red(), selected.green(), selected.blue(), selected.alpha()),
@@ -1124,7 +1157,10 @@ mod tests {
         );
         let hover_y = layout.rows[1].rect.y + layout.rows[1].rect.h / 2.0;
         let hover = plain
-            .pixel(sample_x.round() as u32, hover_y.round() as u32)
+            .pixel(
+                (sample_x.round() as i32 - origin_x) as u32,
+                (hover_y.round() as i32 - origin_y) as u32,
+            )
             .unwrap();
         assert_eq!(hover.alpha(), 255);
         assert_ne!(
@@ -1165,6 +1201,8 @@ mod tests {
         );
         let pin_rect = pinned_layout.rows[0].rect;
         let unpin_rect = unpinned_layout.rows[0].rect;
+        let (pinned_x, pinned_y, _, _) = card_pixel_bounds(&pinned_layout, 1.0).unwrap();
+        let (unpinned_x, unpinned_y, _, _) = card_pixel_bounds(&unpinned_layout, 1.0).unwrap();
         let x0 = (pin_rect.x + pin_rect.w - 22.0).round().max(0.0) as u32;
         let x1 = (pin_rect.x + pin_rect.w - 6.0).round().max(0.0) as u32;
         let y0 = (pin_rect.y + 4.0).round().max(0.0) as u32;
@@ -1173,8 +1211,12 @@ mod tests {
         for y in y0..y1 {
             for x in x0..x1 {
                 if unpin_rect.x == pin_rect.x && unpin_rect.y == pin_rect.y {
-                    let a = pinned.pixel(x, y).unwrap();
-                    let b = unpinned.pixel(x, y).unwrap();
+                    let a = pinned
+                        .pixel((x as i32 - pinned_x) as u32, (y as i32 - pinned_y) as u32)
+                        .unwrap();
+                    let b = unpinned
+                        .pixel((x as i32 - unpinned_x) as u32, (y as i32 - unpinned_y) as u32)
+                        .unwrap();
                     if (a.red(), a.green(), a.blue(), a.alpha())
                         != (b.red(), b.green(), b.blue(), b.alpha())
                     {
@@ -1207,9 +1249,10 @@ mod tests {
             None,
         );
         let row = layout.rows[0].rect;
-        let x = ((row.x + row.w - 4.0) * 2.0).round() as u32;
-        let y = ((row.y + row.h / 2.0) * 2.0).round() as u32;
-        let pixel = pixmap.pixel(x, y).unwrap();
+        let (origin_x, origin_y, _, _) = card_pixel_bounds(&layout, 2.0).unwrap();
+        let x = ((row.x + row.w - 4.0) * 2.0).round() as i32 - origin_x;
+        let y = ((row.y + row.h / 2.0) * 2.0).round() as i32 - origin_y;
+        let pixel = pixmap.pixel(x as u32, y as u32).unwrap();
         assert_eq!(
             (pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()),
             (

@@ -350,6 +350,8 @@ pub(crate) fn hit_key(hit: &ControlHit) -> String {
         ControlHit::TileResize(id) => format!("tile:{}:resize", id.as_str()),
         ControlHit::TileDrag(id) => format!("tile:{}:drag", id.as_str()),
         ControlHit::UnusedTile(id) => format!("unused:{}", id.as_str()),
+        ControlHit::NetworkBackdrop => "network:backdrop".to_string(),
+        ControlHit::NetworkPanel => "network:panel".to_string(),
         ControlHit::NetworkClose => "network:close".to_string(),
         ControlHit::NetworkRefresh => "network:refresh".to_string(),
         ControlHit::EthernetToggle(device) => format!("eth:{device}"),
@@ -1341,6 +1343,7 @@ pub struct ControlCenter {
     grid_anim: Option<ScalarAnim>,
     seen_tiles: HashSet<TileId>,
     tile_seeded: bool,
+    tile_grid_origin: Option<f32>,
     tile_enter: HashMap<TileId, Instant>,
     tile_snapshots: HashMap<TileId, TileSnapshot>,
     exiting_tiles: Vec<ExitingTile>,
@@ -1405,6 +1408,7 @@ impl Default for ControlCenter {
             grid_anim: None,
             seen_tiles: HashSet::new(),
             tile_seeded: false,
+            tile_grid_origin: None,
             tile_enter: HashMap::new(),
             tile_snapshots: HashMap::new(),
             exiting_tiles: Vec::new(),
@@ -1437,6 +1441,7 @@ impl ControlCenter {
         self.grid_anim = None;
         self.seen_tiles.clear();
         self.tile_seeded = false;
+        self.tile_grid_origin = None;
         self.tile_enter.clear();
         self.tile_snapshots.clear();
         self.exiting_tiles.clear();
@@ -1456,14 +1461,6 @@ impl ControlCenter {
     pub fn sync_from_daemon(&mut self, daemon: &DaemonState) {
         if !self.has_audio_streams(daemon) {
             self.volume_expanded = false;
-        }
-        if !daemon.net_wifi_present
-            && !daemon
-                .net_eth
-                .iter()
-                .any(|device| eth_connected(&device.state))
-        {
-            self.net_expanded = false;
         }
     }
 
@@ -1647,6 +1644,11 @@ impl ControlCenter {
                     ActionOutcome::default()
                 }
             }
+            ControlHit::NetworkBackdrop => {
+                self.close_network_panel();
+                ActionOutcome::default()
+            }
+            ControlHit::NetworkPanel => ActionOutcome::default(),
             ControlHit::NetworkClose => {
                 self.close_network_panel();
                 ActionOutcome::default()
@@ -2195,21 +2197,13 @@ impl ControlCenter {
         let old_seen = std::mem::take(&mut self.seen_tiles);
         let initial_seed = !self.tile_seeded;
         self.tile_seeded = true;
-        let has_eth = daemon
-            .net_eth
-            .iter()
-            .any(|device| eth_connected(&device.state));
+        let grid_origin = layout.grid_top.map(|top| layout.margin + top);
+        let previous_grid_origin = self.tile_grid_origin;
+        self.tile_grid_origin = grid_origin;
         let mut next_snapshots = HashMap::new();
         let mut next_seen = HashSet::new();
         for tile in &self.tiles {
             if tile_slots(tile).is_empty() {
-                continue;
-            }
-            let shown = self.editing
-                || tile.id != TileId::Wifi
-                || daemon.net_wifi_present
-                || has_eth;
-            if !shown {
                 continue;
             }
             let Some(mut rect) = layout.tile_rect(tile) else {
@@ -2229,16 +2223,27 @@ impl ControlCenter {
             let was_seen = old_seen.contains(&tile.id);
             if was_seen {
                 if let Some(previous) = old_snapshots.get(&tile.id) {
-                    if let Some(anim) = previous.move_anim.as_ref() {
-                        if now.saturating_duration_since(anim.start) < DURATION_FAST_SPATIAL {
-                            snapshot.move_anim = Some(anim.clone());
+                    let grid_shift = match (previous_grid_origin, grid_origin) {
+                        (Some(previous_origin), Some(origin)) => {
+                            let shift = origin - previous_origin;
+                            shift.abs() > 0.001
+                                && (previous.rect.x - snapshot.rect.x).abs() <= 0.001
+                                && ((snapshot.rect.y - previous.rect.y) - shift).abs() <= 0.5
                         }
-                    }
-                    if !rect_close(previous.rect, snapshot.rect) {
-                        snapshot.move_anim = Some(TileMove {
-                            from: snapshot_visual_rect(previous, now),
-                            start: now,
-                        });
+                        _ => false,
+                    };
+                    if !grid_shift {
+                        if let Some(anim) = previous.move_anim.as_ref() {
+                            if now.saturating_duration_since(anim.start) < DURATION_FAST_SPATIAL {
+                                snapshot.move_anim = Some(anim.clone());
+                            }
+                        }
+                        if !rect_close(previous.rect, snapshot.rect) {
+                            snapshot.move_anim = Some(TileMove {
+                                from: snapshot_visual_rect(previous, now),
+                                start: now,
+                            });
+                        }
                     }
                 }
             } else {
@@ -2563,6 +2568,8 @@ pub enum ControlHit {
     TileResize(TileId),
     TileDrag(TileId),
     UnusedTile(TileId),
+    NetworkBackdrop,
+    NetworkPanel,
     NetworkClose,
     NetworkRefresh,
     EthernetToggle(String),
@@ -2615,6 +2622,8 @@ pub struct ControlLayout {
     pub net_shown: bool,
     pub net_y: Option<f32>,
     pub net_height: f32,
+    pub net_rect: Option<Rect>,
+    pub net_origin: Option<Rect>,
     pub grid_shown: bool,
     pub net_scroll: f32,
     pub net_list_rect: Option<Rect>,
@@ -2674,6 +2683,34 @@ impl HitCollector {
         self.push_clipped(x, y, w, h, None, hit);
     }
 
+    fn push_card_clipped(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        clip: Option<Rect>,
+        hit: ControlHit,
+    ) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let mut x0 = x;
+        let mut y0 = y;
+        let mut x1 = x + w;
+        let mut y1 = y + h;
+        if let Some(clip) = clip {
+            x0 = x0.max(clip.x);
+            y0 = y0.max(clip.y);
+            x1 = x1.min(clip.x + clip.w);
+            y1 = y1.min(clip.y + clip.h);
+        }
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        self.hits.push((x0, y0, x1 - x0, y1 - y0, hit));
+    }
+
     fn add_slider(&mut self, id: ControlSlider, x: f32, y: f32, w: f32, h: f32) {
         self.add_slider_clipped(id, x, y, w, h, None);
     }
@@ -2696,12 +2733,11 @@ impl HitCollector {
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 struct NetPlan {
-    card_y: f32,
     card_h: f32,
     header_y: f32,
-    eth_label_y: Option<f32>,
+    eth_label_y: f32,
     eth_row_ys: Vec<f32>,
-    wifi_label_y: Option<f32>,
+    eth_empty_y: Option<f32>,
     prompt_y: Option<f32>,
     list_y: Option<f32>,
     list_h: f32,
@@ -2709,37 +2745,10 @@ struct NetPlan {
     empty_y: Option<f32>,
 }
 
-fn plan_network(
-    daemon: &DaemonState,
-    password_for: &str,
-    card_y: f32,
-) -> NetPlan {
-    let mut cursor = card_y + 10.0;
+fn plan_network(daemon: &DaemonState, password_for: &str) -> NetPlan {
+    let mut cursor = 10.0;
     let header_y = cursor;
     cursor += 26.0;
-    let mut eth_label_y = None;
-    let mut eth_row_ys = Vec::new();
-    let eth_count = daemon
-        .net_eth
-        .iter()
-        .filter(|device| eth_connected(&device.state))
-        .count();
-    if eth_count > 0 {
-        cursor += 6.0;
-        eth_label_y = Some(cursor);
-        cursor += LABEL_HEIGHTS;
-        for _ in 0..eth_count {
-            cursor += 6.0;
-            eth_row_ys.push(cursor);
-            cursor += 34.0;
-        }
-    }
-    let mut wifi_label_y = None;
-    if daemon.net_wifi_present {
-        cursor += 6.0;
-        wifi_label_y = Some(cursor);
-        cursor += LABEL_HEIGHTS;
-    }
     let mut prompt_y = None;
     if !password_for.is_empty() && daemon.net_wifi_present {
         cursor += 6.0;
@@ -2750,28 +2759,46 @@ fn plan_network(
     let mut list_h = 0.0;
     let mut list_content_height = 0.0;
     let mut empty_y = None;
-    if daemon.net_wifi_present {
-        if !daemon.net_networks.is_empty() {
-            cursor += 6.0;
-            list_y = Some(cursor);
-            let count = daemon.net_networks.len() as f32;
-            list_content_height = count * 28.0 + (count - 1.0).max(0.0) * 2.0;
-            list_h = list_content_height.min(150.0);
-            cursor += list_h;
-        } else {
-            cursor += 6.0;
-            empty_y = Some(cursor);
-            cursor += LABEL_HEIGHTS;
-        }
+    if daemon.net_wifi_present && !daemon.net_networks.is_empty() {
+        cursor += 6.0;
+        list_y = Some(cursor);
+        let count = daemon.net_networks.len() as f32;
+        list_content_height = count * 28.0 + (count - 1.0).max(0.0) * 2.0;
+        list_h = list_content_height.min(150.0);
+        cursor += list_h;
+    } else {
+        cursor += 6.0;
+        empty_y = Some(cursor);
+        cursor += LABEL_HEIGHTS;
     }
-    let card_h = (cursor - (card_y + 10.0)) + 20.0;
+    cursor += 6.0;
+    let eth_label_y = cursor;
+    cursor += LABEL_HEIGHTS;
+    let mut eth_row_ys = Vec::new();
+    let eth_count = daemon
+        .net_eth
+        .iter()
+        .filter(|device| eth_connected(&device.state))
+        .count();
+    let mut eth_empty_y = None;
+    if eth_count > 0 {
+        for _ in 0..eth_count {
+            cursor += 6.0;
+            eth_row_ys.push(cursor);
+            cursor += 34.0;
+        }
+    } else {
+        cursor += 6.0;
+        eth_empty_y = Some(cursor);
+        cursor += LABEL_HEIGHTS;
+    }
+    let card_h = cursor + 10.0;
     NetPlan {
-        card_y,
         card_h,
         header_y,
         eth_label_y,
         eth_row_ys,
-        wifi_label_y,
+        eth_empty_y,
         prompt_y,
         list_y,
         list_h,
@@ -2791,15 +2818,7 @@ impl ControlLayout {
             .max(0.0);
         let tile_step = slot_size + TILE_GAP;
         let has_streams = !daemon.audio.streams.is_empty();
-        let has_eth = daemon
-            .net_eth
-            .iter()
-            .any(|device| eth_connected(&device.state));
-        let grid_shown = !tiles.is_empty()
-            && (params.editing
-                || tiles
-                    .iter()
-                    .any(|tile| tile.id != TileId::Wifi || daemon.net_wifi_present || has_eth));
+        let grid_shown = !tiles.is_empty();
         let mut max_row: i64 = -1;
         for tile in tiles {
             for slot in tile_slots(tile) {
@@ -2860,9 +2879,7 @@ impl ControlLayout {
             params.unused_height.unwrap_or(0.0)
         };
         let unused_active = unused_shown || unused_used_h > 0.5;
-        let net_shown = params.net_expanded
-            && !params.editing
-            && (has_eth || (daemon.net_wifi_present && wifi_toggle_checked(daemon)));
+        let net_shown = params.net_expanded && !params.editing;
         let net_override = params.net_height.unwrap_or(0.0);
         let net_active = net_shown || net_override > 0.5;
         let mut cursor = 0.0_f32;
@@ -2907,19 +2924,14 @@ impl ControlLayout {
             None
         };
         let mut net_plan = None;
-        let mut net_y = None;
         let mut net_used_h = 0.0;
         if net_active {
-            let y = cursor + 10.0;
-            let plan = plan_network(daemon, &params.password_for, y);
-            let used_h = if net_shown {
+            let plan = plan_network(daemon, &params.password_for);
+            net_used_h = if net_shown {
                 params.net_height.unwrap_or(plan.card_h)
             } else {
                 net_override
             };
-            cursor = y + used_h;
-            net_y = Some(y);
-            net_used_h = used_h;
             net_plan = Some(plan);
         }
         let net_list_content_height = net_plan
@@ -2942,7 +2954,28 @@ impl ControlLayout {
         let max_card_height = params
             .max_card_height
             .unwrap_or_else(|| 320.0_f32.max(640.0_f32.min(screen_height - 80.0)));
-        let card_height = snap((content_height + 32.0).min(max_card_height), dpr);
+        let base_card_height = snap((content_height + 32.0).min(max_card_height), dpr);
+        let (card_height, net_rect) = if let Some(plan) = &net_plan {
+            let target_card_height = snap(
+                (content_height + 32.0)
+                    .max(plan.card_h + 2.0 * margin)
+                    .min(max_card_height),
+                dpr,
+            );
+            let current_card_height = snap(
+                (content_height + 32.0)
+                    .max(2.0 * margin + net_used_h)
+                    .min(max_card_height),
+                dpr,
+            );
+            let panel_h = (target_card_height - 2.0 * margin).max(0.0);
+            (
+                current_card_height,
+                Some(Rect::new(margin, margin, content_width, panel_h)),
+            )
+        } else {
+            (base_card_height, None)
+        };
         let viewport_height = (card_height - 2.0 * margin).max(0.0);
         let max_scroll = (content_height - viewport_height).max(0.0);
         let scroll = params.scroll.clamp(0.0, max_scroll);
@@ -3026,13 +3059,6 @@ impl ControlLayout {
                 if slots.is_empty() {
                     continue;
                 }
-                let shown_tile = params.editing
-                    || tile.id != TileId::Wifi
-                    || daemon.net_wifi_present
-                    || has_eth;
-                if !shown_tile {
-                    continue;
-                }
                 let span = clamped_span(tile.span);
                 let mut x = slot_col(tile.slot) as f32 * tile_step;
                 let mut y = grid_top + slot_row(tile.slot) as f32 * tile_step;
@@ -3114,26 +3140,47 @@ impl ControlLayout {
                 );
             }
         }
+        let mut net_list_rect = None;
         if let Some(plan) = &net_plan {
-            let inner_x = 10.0;
+            let panel = net_rect.unwrap_or(Rect::new(
+                margin,
+                margin,
+                content_width,
+                (card_height - 2.0 * margin).max(0.0),
+            ));
+            collector.hits.push((
+                0.0,
+                0.0,
+                card_width,
+                card_height.max(0.0),
+                ControlHit::NetworkBackdrop,
+            ));
+            collector.hits.push((
+                panel.x,
+                panel.y,
+                panel.w,
+                panel.h,
+                ControlHit::NetworkPanel,
+            ));
+            let inner_x = margin + 10.0;
             let inner_width = (content_width - 20.0).max(0.0);
-            let panel_clip = net_y.map(|y| (y, y + net_used_h));
             let close_x = inner_x + inner_width - 26.0;
-            collector.push_clipped(
+            let header_y_abs = panel.y + plan.header_y;
+            collector.push_card_clipped(
                 close_x,
-                plan.header_y,
+                header_y_abs,
                 26.0,
                 26.0,
-                panel_clip,
+                Some(panel),
                 ControlHit::NetworkClose,
             );
             if daemon.net_wifi_present {
-                collector.push_clipped(
+                collector.push_card_clipped(
                     close_x - 6.0 - 26.0,
-                    plan.header_y,
+                    header_y_abs,
                     26.0,
                     26.0,
-                    panel_clip,
+                    Some(panel),
                     ControlHit::NetworkRefresh,
                 );
             }
@@ -3143,57 +3190,63 @@ impl ControlLayout {
                 .filter(|device| eth_connected(&device.state))
                 .enumerate()
             {
-                let Some(row_y) = plan.eth_row_ys.get(index).copied() else {
+                let Some(row_top) = plan.eth_row_ys.get(index).copied() else {
                     continue;
                 };
                 if eth_usable(&device.state) {
-                    collector.push_clipped(
+                    collector.push_card_clipped(
                         inner_x + inner_width - 4.0 - 52.0,
-                        row_y + 2.0,
+                        panel.y + row_top + 2.0,
                         52.0,
                         30.0,
-                        panel_clip,
+                        Some(panel),
                         ControlHit::EthernetToggle(device.name.clone()),
                     );
                 }
             }
             if let Some(y) = plan.prompt_y {
-                let input_y = y + LABEL_HEIGHTS + 6.0;
-                collector.push_clipped(
+                let prompt_top = panel.y + y;
+                let input_y = prompt_top + LABEL_HEIGHTS + 6.0;
+                collector.push_card_clipped(
                     inner_x,
                     input_y,
                     inner_width,
                     30.0,
-                    panel_clip,
+                    Some(panel),
                     ControlHit::PasswordInput,
                 );
                 let buttons_y = input_y + 30.0 + 6.0;
-                collector.push_clipped(
+                collector.push_card_clipped(
                     inner_x + inner_width - 148.0,
                     buttons_y,
                     64.0,
                     28.0,
-                    panel_clip,
+                    Some(panel),
                     ControlHit::PasswordCancel,
                 );
-                collector.push_clipped(
+                collector.push_card_clipped(
                     inner_x + inner_width - 76.0,
                     buttons_y,
                     76.0,
                     28.0,
-                    panel_clip,
+                    Some(panel),
                     ControlHit::PasswordConnect,
                 );
             }
             if let Some(list_y) = plan.list_y {
-                let panel = panel_clip.unwrap_or((f32::NEG_INFINITY, f32::INFINITY));
-                let clip = Some((
-                    list_y.max(panel.0),
-                    (list_y + plan.list_h).min(panel.1),
-                ));
+                let list_top = panel.y + list_y;
+                let list_rect = Rect::new(inner_x, list_top, inner_width, plan.list_h);
+                net_list_rect = Some(list_rect);
+                let clip_y0 = list_top.max(panel.y);
+                let clip_y1 = (list_top + plan.list_h).min(panel.y + panel.h);
+                let clip = if clip_y1 > clip_y0 {
+                    Some(Rect::new(inner_x, clip_y0, inner_width, clip_y1 - clip_y0))
+                } else {
+                    None
+                };
                 for (index, network) in daemon.net_networks.iter().enumerate() {
-                    let row_y = list_y + index as f32 * 30.0 - net_scroll;
-                    collector.push_clipped(
+                    let row_y = list_top + index as f32 * 30.0 - net_scroll;
+                    collector.push_card_clipped(
                         inner_x,
                         row_y,
                         inner_width,
@@ -3205,7 +3258,7 @@ impl ControlLayout {
                     let (forget_rect, disconnect_rect) =
                         network_row_action_rects(daemon, network, row);
                     if let Some(rect) = disconnect_rect {
-                        collector.push_clipped(
+                        collector.push_card_clipped(
                             rect.x,
                             rect.y,
                             rect.w,
@@ -3215,7 +3268,7 @@ impl ControlLayout {
                         );
                     }
                     if let Some(rect) = forget_rect {
-                        collector.push_clipped(
+                        collector.push_card_clipped(
                             rect.x,
                             rect.y,
                             rect.w,
@@ -3227,17 +3280,8 @@ impl ControlLayout {
                 }
             }
         }
-        let net_list_rect = net_plan.as_ref().and_then(|plan| {
-            plan.list_y.map(|list_y| {
-                Rect::new(
-                    margin + 10.0,
-                    margin + list_y - scroll,
-                    (content_width - 20.0).max(0.0),
-                    plan.list_h,
-                )
-            })
-        });
-        ControlLayout {
+        let net_y = net_rect.map(|rect| rect.y);
+        let mut layout = ControlLayout {
             hits: collector.hits,
             sliders: collector.sliders,
             net_plan,
@@ -3270,13 +3314,26 @@ impl ControlLayout {
             net_shown,
             net_y,
             net_height: if net_active { net_used_h } else { 0.0 },
+            net_rect,
+            net_origin: None,
             grid_shown,
             net_scroll,
             net_list_rect,
             net_list_content_height,
             net_max_scroll,
             volume_y,
+        };
+        if let Some(rect) = net_rect {
+            if let Some(tile) = tiles.iter().find(|tile| tile.id == TileId::Wifi) {
+                if let Some(tile_rect) = layout.tile_rect(tile) {
+                    layout.net_origin = Some(tile_rect);
+                }
+            }
+            if layout.net_origin.is_none() {
+                layout.net_origin = Some(rect);
+            }
         }
+        layout
     }
 
     pub fn hit_at(&self, x: f32, y: f32) -> Option<ControlHit> {
@@ -5052,43 +5109,78 @@ fn draw_network(
     card_r_px: f32,
     now: Instant,
 ) {
-    let Some(net_top) = layout.net_y else {
+    let _ = (card_w_px, card_h_px, card_r_px);
+    let Some(plan) = layout.net_plan.as_ref() else {
         return;
     };
     if layout.net_height <= 0.5 {
         return;
     }
+    let Some(target) = layout.net_rect else {
+        return;
+    };
     let opacity = state.panel_opacity("net", now);
     if opacity <= 0.001 {
         return;
     }
-    let Some(plan) = layout.net_plan.as_ref() else {
-        return;
+    let progress = if plan.card_h > 0.0 {
+        (layout.net_height / plan.card_h).clamp(0.0, 1.0)
+    } else {
+        1.0
     };
-    let origin_x = layout.margin;
-    let origin_y = layout.content_y;
+    let origin = layout.net_origin.unwrap_or(target);
+    let rect = rect_lerp(origin, target, progress);
+    if rect.w <= 0.5 || rect.h <= 0.5 {
+        return;
+    }
+    let origin_radius =
+        control_radius(theme, origin.w, origin.h).min(origin.w.min(origin.h) / 2.0);
+    let target_radius = theme.shape_extra_large().min(target.w.min(target.h) / 2.0);
+    let radius = origin_radius + (target_radius - origin_radius) * progress;
+    let scrim_alpha = (opacity * progress * 0.45).clamp(0.0, 1.0);
+    if scrim_alpha > 0.001 {
+        painter.fill_rrect(
+            layout.margin,
+            layout.margin,
+            layout.content_width,
+            layout.viewport_height,
+            theme.shape_extra_large(),
+            Color::rgba(0, 0, 0, (scrim_alpha * 255.0).round() as u8),
+        );
+    }
+    painter.fill_rrect(
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        radius,
+        fade(theme.surface_container_highest, opacity),
+    );
+    let s = scale.max(0.01);
+    let offset_x = (rect.x - target.x) * s;
+    let offset_y = (rect.y - target.y) * s;
+    painter.set_offset_px(offset_x, offset_y);
+    let clip_x = target.x * s;
+    let clip_y = target.y * s;
+    let clip_w = (rect.w * s).max(1.0);
+    let clip_h = (rect.h * s).max(1.0);
+    let clip_r = (radius * s).max(0.0);
+    painter.set_clip_rounded(
+        clip_x,
+        clip_y,
+        clip_w,
+        clip_h,
+        clip_x,
+        clip_y,
+        clip_w,
+        clip_h,
+        clip_r,
+    );
+    let origin_x = target.x;
+    let origin_y = target.y;
     let inner_x = origin_x + 10.0;
     let inner_width = (layout.content_width - 20.0).max(0.0);
     let inner_right = inner_x + inner_width;
-    let y = origin_y + net_top;
-    set_content_clip(
-        painter,
-        layout,
-        card_w_px,
-        card_h_px,
-        card_r_px,
-        scale,
-        y,
-        y + layout.net_height,
-    );
-    painter.fill_rrect(
-        origin_x,
-        y,
-        layout.content_width,
-        plan.card_h,
-        theme.shape_extra_large(),
-        fade(theme.surface_container_highest, opacity),
-    );
     let on = fade(theme.on_surface, opacity);
     let muted = fade(theme.on_surface_variant, opacity);
     let accent = fade(theme.primary, opacity);
@@ -5097,7 +5189,7 @@ fn draw_network(
     let header_mid = header_y + 13.0;
     let title_color =
         animated_label_color(state, "net:header:title", theme.on_surface, now, opacity);
-    let network_width = painter.draw_text_left("Network", inner_x, header_mid, 12.0, title_color);
+    let title_width = painter.draw_text_left("Wi-Fi", inner_x, header_mid, 12.0, title_color);
     let close_rect = Rect::new(inner_x + inner_width - 26.0, header_y, 26.0, 26.0);
     draw_round_control(
         painter,
@@ -5107,7 +5199,7 @@ fn draw_network(
         control_radius(theme, 26.0, 26.0),
         Color::TRANSPARENT,
         theme.on_surface,
-        "pan-up",
+        "close",
         16.0,
         0.0,
         true,
@@ -5164,7 +5256,7 @@ fn draw_network(
         String::new()
     };
     if !status_text.is_empty() {
-        let status_x = inner_x + network_width + 6.0;
+        let status_x = inner_x + title_width + 6.0;
         let status_width = (status_right - status_x).min(130.0).max(0.0);
         if status_width > 0.0 {
             let status_color = animated_label_color(
@@ -5183,125 +5275,6 @@ fn draw_network(
                 status_width,
             );
         }
-    }
-    if let Some(label_y) = plan.eth_label_y {
-        let eth_title_color = animated_label_color(
-            state,
-            "net:eth:label",
-            theme.on_surface_variant,
-            now,
-            opacity,
-        );
-        painter.draw_text_left(
-            "Ethernet",
-            inner_x,
-            origin_y + label_y + LABEL_HEIGHTS / 2.0,
-            11.0,
-            eth_title_color,
-        );
-    }
-    for (index, device) in daemon
-        .net_eth
-        .iter()
-        .filter(|device| eth_connected(&device.state))
-        .enumerate()
-    {
-        let Some(row_top) = plan.eth_row_ys.get(index).copied() else {
-            continue;
-        };
-        let row_y = origin_y + row_top;
-        let row_rect = Rect::new(inner_x, row_y, inner_width, 34.0);
-        let row_radius = control_radius(theme, row_rect.w, row_rect.h);
-        painter.fill_rrect(
-            row_rect.x,
-            row_rect.y,
-            row_rect.w,
-            row_rect.h,
-            row_radius,
-            fade(blend(theme.on_surface, 0.04), opacity),
-        );
-        let active = eth_checked(daemon, &device.name);
-        let usable = eth_usable(&device.state);
-        let state_label = if active {
-            "Connected"
-        } else if device.state == "unavailable" {
-            "Unavailable"
-        } else if device.state == "unmanaged" {
-            "Unmanaged"
-        } else {
-            "Disconnected"
-        };
-        let mid_y = row_y + row_rect.h / 2.0;
-        painter.draw_material_icon(
-            "network-wired",
-            inner_x + 10.0 + 7.5,
-            mid_y,
-            15.0,
-            if active { accent } else { muted },
-        );
-        let text_x = inner_x + 10.0 + 15.0 + 8.0;
-        let text_width = (inner_right - 4.0 - 52.0 - 8.0 - text_x).max(0.0);
-        if text_width > 0.0 {
-            let name_color = animated_label_color(
-                state,
-                &format!("net:eth:{}:name", device.name),
-                theme.on_surface,
-                now,
-                opacity,
-            );
-            let state_color = animated_label_color(
-                state,
-                &format!("net:eth:{}:state", device.name),
-                theme.on_surface_variant,
-                now,
-                opacity,
-            );
-            painter.draw_text_elided(
-                &device.name,
-                text_x,
-                row_y + 11.5,
-                12.0,
-                name_color,
-                text_width,
-            );
-            painter.draw_text_elided(
-                state_label,
-                text_x,
-                row_y + 24.5,
-                10.0,
-                state_color,
-                text_width,
-            );
-        }
-        let toggle_rect = Rect::new(inner_right - 4.0 - 52.0, row_y + 2.0, 52.0, 30.0);
-        draw_eth_toggle(
-            painter,
-            state,
-            theme,
-            &ControlHit::EthernetToggle(device.name.clone()),
-            toggle_rect,
-            active,
-            usable,
-            scale,
-            now,
-            opacity,
-        );
-    }
-    if let Some(label_y) = plan.wifi_label_y {
-        let wifi_title_color = animated_label_color(
-            state,
-            "net:wifi:label",
-            theme.on_surface_variant,
-            now,
-            opacity,
-        );
-        painter.draw_text_left(
-            "Wi-Fi",
-            inner_x,
-            origin_y + label_y + LABEL_HEIGHTS / 2.0,
-            11.0,
-            wifi_title_color,
-        );
     }
     if let Some(prompt_top) = plan.prompt_y {
         let label_top = origin_y + prompt_top;
@@ -5414,13 +5387,8 @@ fn draw_network(
         let list_top = origin_y + list_top;
         let list_x = inner_x;
         let list_width = inner_width;
-        let s = scale.max(0.01);
-        let clip_top = list_top
-            .max(y)
-            .max(layout.margin);
-        let clip_bottom = (list_top + plan.list_h)
-            .min(y + layout.net_height)
-            .min(layout.margin + layout.viewport_height);
+        let clip_top = list_top.max(target.y);
+        let clip_bottom = (list_top + plan.list_h).min(target.y + rect.h);
         if clip_bottom > clip_top {
             painter.set_clip_rounded(
                 (list_x * s).round(),
@@ -5442,9 +5410,22 @@ fn draw_network(
                 draw_network_row(painter, daemon, state, theme, network, row, now, opacity);
             }
         }
+        painter.set_clip_rounded(
+            clip_x,
+            clip_y,
+            clip_w,
+            clip_h,
+            clip_x,
+            clip_y,
+            clip_w,
+            clip_h,
+            clip_r,
+        );
     }
     if let Some(empty_top) = plan.empty_y {
-        let text = if daemon.net_scanning {
+        let text = if !daemon.net_wifi_present {
+            "No Wi-Fi device"
+        } else if daemon.net_scanning {
             "Scanning..."
         } else {
             "No networks found"
@@ -5464,16 +5445,125 @@ fn draw_network(
             empty_color,
         );
     }
-    set_content_clip(
-        painter,
-        layout,
-        card_w_px,
-        card_h_px,
-        card_r_px,
-        scale,
-        f32::NEG_INFINITY,
-        f32::INFINITY,
+    let eth_title_color = animated_label_color(
+        state,
+        "net:eth:label",
+        theme.on_surface_variant,
+        now,
+        opacity,
     );
+    painter.draw_text_left(
+        "Ethernet",
+        inner_x,
+        origin_y + plan.eth_label_y + LABEL_HEIGHTS / 2.0,
+        11.0,
+        eth_title_color,
+    );
+    for (index, device) in daemon
+        .net_eth
+        .iter()
+        .filter(|device| eth_connected(&device.state))
+        .enumerate()
+    {
+        let Some(row_top) = plan.eth_row_ys.get(index).copied() else {
+            continue;
+        };
+        let row_y = origin_y + row_top;
+        let row_rect = Rect::new(inner_x, row_y, inner_width, 34.0);
+        let row_radius = control_radius(theme, row_rect.w, row_rect.h);
+        painter.fill_rrect(
+            row_rect.x,
+            row_rect.y,
+            row_rect.w,
+            row_rect.h,
+            row_radius,
+            fade(blend(theme.on_surface, 0.04), opacity),
+        );
+        let active = eth_checked(daemon, &device.name);
+        let usable = eth_usable(&device.state);
+        let state_label = if active {
+            "Connected"
+        } else if device.state == "unavailable" {
+            "Unavailable"
+        } else if device.state == "unmanaged" {
+            "Unmanaged"
+        } else {
+            "Disconnected"
+        };
+        let mid_y = row_y + row_rect.h / 2.0;
+        painter.draw_material_icon(
+            "network-wired",
+            inner_x + 10.0 + 7.5,
+            mid_y,
+            15.0,
+            if active { accent } else { muted },
+        );
+        let text_x = inner_x + 10.0 + 15.0 + 8.0;
+        let text_width = (inner_right - 4.0 - 52.0 - 8.0 - text_x).max(0.0);
+        if text_width > 0.0 {
+            let name_color = animated_label_color(
+                state,
+                &format!("net:eth:{}:name", device.name),
+                theme.on_surface,
+                now,
+                opacity,
+            );
+            let state_color = animated_label_color(
+                state,
+                &format!("net:eth:{}:state", device.name),
+                theme.on_surface_variant,
+                now,
+                opacity,
+            );
+            painter.draw_text_elided(
+                &device.name,
+                text_x,
+                row_y + 11.5,
+                12.0,
+                name_color,
+                text_width,
+            );
+            painter.draw_text_elided(
+                state_label,
+                text_x,
+                row_y + 24.5,
+                10.0,
+                state_color,
+                text_width,
+            );
+        }
+        let toggle_rect = Rect::new(inner_right - 4.0 - 52.0, row_y + 2.0, 52.0, 30.0);
+        draw_eth_toggle(
+            painter,
+            state,
+            theme,
+            &ControlHit::EthernetToggle(device.name.clone()),
+            toggle_rect,
+            active,
+            usable,
+            scale,
+            now,
+            opacity,
+        );
+    }
+    if let Some(eth_empty_top) = plan.eth_empty_y {
+        let empty_color = animated_label_color(
+            state,
+            "net:eth:empty",
+            theme.on_surface_variant,
+            now,
+            opacity,
+        );
+        painter.draw_text_centered(
+            "No Ethernet connected",
+            inner_x + inner_width / 2.0,
+            origin_y + eth_empty_top + LABEL_HEIGHTS / 2.0,
+            11.0,
+            empty_color,
+        );
+    }
+    painter.clear_clip();
+    painter.clear_offset();
 }
 
 pub fn draw_control_center(
@@ -5988,7 +6078,7 @@ mod tests {
         assert!(center.has_audio_streams(&state));
         center.sync_from_daemon(&daemon());
         assert!(!center.volume_expanded);
-        assert!(!center.net_expanded);
+        assert!(center.net_expanded);
         assert!(!center.has_audio_streams(&daemon()));
         center.set_active(false);
         assert!(!center.active);
@@ -6825,7 +6915,14 @@ mod tests {
             layout.hit_at(200.0, 180.0),
             Some(ControlHit::TileBody(TileId::Bluetooth))
         );
-        assert_eq!(layout.hit_at(40.0, 180.0), None);
+        assert_eq!(
+            layout.hit_at(40.0, 180.0),
+            Some(ControlHit::TileCircle(TileId::Wifi))
+        );
+        assert_eq!(
+            layout.hit_at(100.0, 180.0),
+            Some(ControlHit::TileBody(TileId::Wifi))
+        );
         state.bluetooth.available = false;
         let layout = center.layout(&state, 900.0, 1.0);
         assert_eq!(layout.hit_at(200.0, 180.0), None);
@@ -6989,83 +7086,94 @@ mod tests {
         center.password_for = "Home".to_string();
         let layout = center.layout(&state, 900.0, 1.0);
         assert!(layout.net_shown);
-        approx(layout.content_height, 435.5);
-        approx(layout.card_height, 468.0);
+        approx(layout.content_height, 205.5);
+        approx(layout.card_height, 272.0);
+        assert_rect(layout.net_rect.unwrap(), 16.0, 16.0, 324.0, 240.0);
+        assert_rect(layout.net_origin.unwrap(), 16.0, 148.0, 157.0, 73.5);
         assert_eq!(layout.net_scroll, 0.0);
         assert_eq!(layout.net_max_scroll, 0.0);
         assert_eq!(layout.net_list_content_height, 58.0);
-        assert_rect(
-            layout.net_list_rect.unwrap(),
-            26.0,
-            383.5,
-            304.0,
-            58.0,
+        assert_rect(layout.net_list_rect.unwrap(), 26.0, 148.0, 304.0, 58.0);
+        assert_eq!(
+            layout.hit_at(8.0, 8.0),
+            Some(ControlHit::NetworkBackdrop)
         );
         assert_eq!(
-            layout.hit_at(310.0, 250.0),
+            layout.hit_at(100.0, 240.0),
+            Some(ControlHit::NetworkPanel)
+        );
+        assert_eq!(
+            layout.hit_at(317.0, 39.0),
             Some(ControlHit::NetworkClose)
         );
         assert_eq!(
-            layout.hit_at(280.0, 250.0),
+            layout.hit_at(285.0, 39.0),
             Some(ControlHit::NetworkRefresh)
         );
         assert_eq!(
-            layout.hit_at(100.0, 320.0),
+            layout.hit_at(100.0, 90.0),
             Some(ControlHit::PasswordInput)
         );
         assert_eq!(
-            layout.hit_at(190.0, 360.0),
+            layout.hit_at(200.0, 128.0),
             Some(ControlHit::PasswordCancel)
         );
         assert_eq!(
-            layout.hit_at(260.0, 360.0),
+            layout.hit_at(300.0, 128.0),
             Some(ControlHit::PasswordConnect)
         );
         assert_eq!(
-            layout.hit_at(100.0, 390.0),
+            layout.hit_at(100.0, 160.0),
             Some(ControlHit::NetworkRow("Home".to_string()))
         );
         assert_eq!(
-            layout.hit_at(310.0, 395.0),
+            layout.hit_at(313.0, 160.0),
             Some(ControlHit::NetworkForget("Home".to_string()))
         );
         assert_eq!(
-            layout.hit_at(100.0, 420.0),
+            layout.hit_at(100.0, 190.0),
             Some(ControlHit::NetworkRow("Cafe".to_string()))
         );
         assert_eq!(
-            layout.hit_at(310.0, 425.0),
+            layout.hit_at(313.0, 190.0),
             Some(ControlHit::NetworkRow("Cafe".to_string()))
         );
 
         center.password_for.clear();
         let layout = center.layout(&state, 900.0, 1.0);
-        approx(layout.content_height, 345.5);
+        approx(layout.content_height, 205.5);
+        approx(layout.card_height, 238.0);
+        assert_rect(layout.net_rect.unwrap(), 16.0, 16.0, 324.0, 206.0);
+        assert_rect(layout.net_list_rect.unwrap(), 26.0, 58.0, 304.0, 58.0);
         assert_eq!(
-            layout.hit_at(100.0, 320.0),
+            layout.hit_at(100.0, 70.0),
             Some(ControlHit::NetworkRow("Home".to_string()))
         );
         assert_eq!(
-            layout.hit_at(310.0, 300.0),
+            layout.hit_at(313.0, 70.0),
             Some(ControlHit::NetworkForget("Home".to_string()))
         );
         assert_eq!(
-            layout.hit_at(310.0, 250.0),
+            layout.hit_at(100.0, 100.0),
+            Some(ControlHit::NetworkRow("Cafe".to_string()))
+        );
+        assert_eq!(
+            layout.hit_at(317.0, 39.0),
             Some(ControlHit::NetworkClose)
         );
 
         state.net_active_ssid = "Home".to_string();
         let layout = center.layout(&state, 900.0, 1.0);
         assert_eq!(
-            layout.hit_at(283.0, 300.0),
+            layout.hit_at(283.0, 70.0),
             Some(ControlHit::NetworkDisconnect("Home".to_string()))
         );
         assert_eq!(
-            layout.hit_at(310.0, 300.0),
+            layout.hit_at(313.0, 70.0),
             Some(ControlHit::NetworkForget("Home".to_string()))
         );
         assert_eq!(
-            layout.hit_at(100.0, 320.0),
+            layout.hit_at(100.0, 70.0),
             Some(ControlHit::NetworkRow("Home".to_string()))
         );
     }
@@ -7085,18 +7193,33 @@ mod tests {
         assert_eq!(layout.net_list_rect, None);
         assert_eq!(layout.net_list_content_height, 0.0);
         assert_eq!(layout.net_max_scroll, 0.0);
+        approx(layout.content_height, 205.5);
+        approx(layout.card_height, 238.0);
+        assert_rect(layout.net_rect.unwrap(), 16.0, 16.0, 324.0, 206.0);
         assert_eq!(
-            layout.hit_at(310.0, 250.0),
+            layout.hit_at(8.0, 8.0),
+            Some(ControlHit::NetworkBackdrop)
+        );
+        assert_eq!(
+            layout.hit_at(317.0, 39.0),
             Some(ControlHit::NetworkClose)
         );
-        assert_eq!(layout.hit_at(280.0, 250.0), None);
         assert_eq!(
-            layout.hit_at(280.0, 300.0),
+            layout.hit_at(285.0, 39.0),
+            Some(ControlHit::NetworkPanel)
+        );
+        assert_eq!(
+            layout.hit_at(290.0, 115.0),
             Some(ControlHit::EthernetToggle("eth0".to_string()))
         );
-        assert_eq!(layout.hit_at(280.0, 340.0), None);
-        assert_eq!(layout.hit_at(280.0, 380.0), None);
-        assert_eq!(layout.hit_at(20.0, 300.0), None);
+        assert_eq!(
+            layout.hit_at(100.0, 115.0),
+            Some(ControlHit::NetworkPanel)
+        );
+        assert_eq!(
+            layout.hit_at(100.0, 190.0),
+            Some(ControlHit::NetworkPanel)
+        );
         assert_eq!(
             layout
                 .net_plan
@@ -7110,6 +7233,7 @@ mod tests {
         center.editing = true;
         let layout = center.layout(&state, 900.0, 1.0);
         assert!(!layout.net_shown);
+        assert_eq!(layout.net_rect, None);
         center.editing = false;
         center.net_expanded = false;
         let layout = center.layout(&state, 900.0, 1.0);
@@ -7120,7 +7244,7 @@ mod tests {
         wifi_only.net_wifi_present = true;
         wifi_only.net_radio = "disabled".to_string();
         let layout = center.layout(&wifi_only, 900.0, 1.0);
-        assert!(!layout.net_shown);
+        assert!(layout.net_shown);
         wifi_only.net_wifi_pending = "on".to_string();
         let layout = center.layout(&wifi_only, 900.0, 1.0);
         assert!(layout.net_shown);
@@ -7128,16 +7252,22 @@ mod tests {
         let mut wired = daemon();
         wired.net_eth.push(eth("eth0", "disconnected"));
         let layout = center.layout(&wired, 900.0, 1.0);
-        assert!(!layout.net_shown);
+        assert!(layout.net_shown);
 
         center.password_for = "Home".to_string();
         let layout = center.layout(&wired, 900.0, 1.0);
-        assert_eq!(layout.hit_at(100.0, 360.0), None);
+        assert!(layout.net_shown);
+        assert!(!layout.hits.iter().any(|(_, _, _, _, hit)| matches!(
+            hit,
+            ControlHit::PasswordInput
+                | ControlHit::PasswordCancel
+                | ControlHit::PasswordConnect
+        )));
 
         let mut hidden_center = ControlCenter::default();
         hidden_center.net_expanded = true;
         hidden_center.sync_from_daemon(&wired);
-        assert!(!hidden_center.net_expanded);
+        assert!(hidden_center.net_expanded);
         wired.net_eth[0].state = "connected".to_string();
         let mut connected_center = ControlCenter::default();
         connected_center.net_expanded = true;
@@ -7160,34 +7290,47 @@ mod tests {
         assert_eq!(layout.net_max_scroll, 148.0);
         assert_eq!(layout.net_scroll, 30.0);
         assert_eq!(layout.net_list_content_height, 298.0);
-        assert_eq!(layout.hit_at(100.0, 280.0), None);
+        approx(layout.card_height, 274.0);
+        assert_rect(layout.net_rect.unwrap(), 16.0, 16.0, 324.0, 242.0);
+        assert_rect(layout.net_list_rect.unwrap(), 26.0, 58.0, 304.0, 150.0);
         assert_eq!(
-            layout.hit_at(100.0, 300.0),
+            layout.hit_at(100.0, 50.0),
+            Some(ControlHit::NetworkPanel)
+        );
+        assert_eq!(
+            layout.hit_at(100.0, 70.0),
             Some(ControlHit::NetworkRow("Net1".to_string()))
         );
         assert_eq!(
-            layout.hit_at(100.0, 420.0),
+            layout.hit_at(100.0, 190.0),
             Some(ControlHit::NetworkRow("Net5".to_string()))
         );
-        assert_eq!(layout.hit_at(100.0, 450.0), None);
+        assert_eq!(
+            layout.hit_at(100.0, 210.0),
+            Some(ControlHit::NetworkPanel)
+        );
 
         center.net_scroll = 1000.0;
         let layout = center.layout(&state, 900.0, 1.0);
         assert_eq!(layout.net_scroll, 148.0);
         assert_eq!(
-            layout.hit_at(100.0, 430.0),
+            layout.hit_at(100.0, 194.0),
             Some(ControlHit::NetworkRow("Net9".to_string()))
         );
         assert_eq!(
-            layout.hit_at(100.0, 310.0),
+            layout.hit_at(100.0, 74.0),
             Some(ControlHit::NetworkRow("Net5".to_string()))
         );
-        assert_eq!(layout.hit_at(100.0, 294.0), None);
+        assert_eq!(
+            layout.hit_at(100.0, 59.0),
+            Some(ControlHit::NetworkPanel)
+        );
+        assert_eq!(layout.hit_at(100.0, 300.0), None);
         center.net_scroll = -10.0;
         let layout = center.layout(&state, 900.0, 1.0);
         assert_eq!(layout.net_scroll, 0.0);
         assert_eq!(
-            layout.hit_at(100.0, 300.0),
+            layout.hit_at(100.0, 70.0),
             Some(ControlHit::NetworkRow("Net0".to_string()))
         );
     }
@@ -8552,7 +8695,7 @@ mod tests {
             None,
         );
         assert!(center.tile_snapshots.contains_key(&TileId::Bluetooth));
-        assert!(!center.tile_snapshots.contains_key(&TileId::Wifi));
+        assert!(center.tile_snapshots.contains_key(&TileId::Wifi));
         assert!(center.tile_enter.is_empty());
 
         assert!(center.add_tile(TileId::Dnd));
