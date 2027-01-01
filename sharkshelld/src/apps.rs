@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
@@ -336,6 +336,57 @@ fn data_dirs() -> Vec<PathBuf> {
     dirs.into_iter()
         .filter(|dir| seen.insert(dir.clone()))
         .collect()
+}
+
+fn collect_watch_dirs(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 8 {
+        return;
+    }
+    out.push(dir.to_path_buf());
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = read_dir.flatten().map(|entry| entry.path()).collect();
+    children.sort();
+    for path in children {
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        if name.starts_with('.') {
+            continue;
+        }
+        if fs::metadata(&path).map(|meta| meta.is_dir()).unwrap_or(false) {
+            collect_watch_dirs(&path, depth + 1, out);
+        }
+    }
+}
+
+fn register_desktop_watches(watch: &mut crate::file_watch::WatchSink) {
+    let mut dirs = Vec::new();
+    for dir in data_dirs() {
+        collect_watch_dirs(&dir, 0, &mut dirs);
+    }
+    for dir in dirs {
+        watch.add_dir(&dir);
+    }
+}
+
+fn register_config_watches(watch: &mut crate::file_watch::WatchSink) {
+    watch.add_file(&mimeapps_path());
+    watch.add_file(&settings::settings_path());
+}
+
+fn spawn_watch_forwarder(
+    rx: mpsc::Receiver<()>,
+    tx: mpsc::Sender<Value>,
+    op: &'static str,
+) {
+    thread::spawn(move || {
+        while rx.recv().is_ok() {
+            while rx.try_recv().is_ok() {}
+            if tx.send(json!({ "op": op })).is_err() {
+                break;
+            }
+        }
+    });
 }
 
 fn collect_desktop_files(
@@ -1833,7 +1884,17 @@ fn publish_launcher(state: &mut AppsState, ctx: &Ctx) {
     }
 }
 
-pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
+pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>, wake_tx: mpsc::Sender<Value>) {
+    let (mut desktop_watch, desktop_watch_rx) = crate::file_watch::WatchSink::new();
+    register_desktop_watches(&mut desktop_watch);
+    let (mut config_watch, config_watch_rx) = crate::file_watch::WatchSink::new();
+    register_config_watches(&mut config_watch);
+    spawn_watch_forwarder(
+        desktop_watch_rx,
+        wake_tx.clone(),
+        "apps.fs.desktop",
+    );
+    spawn_watch_forwarder(config_watch_rx, wake_tx.clone(), "apps.fs.config");
     let defaults = thread::spawn(query_system_defaults);
     let (files, sig) = scan_desktop_files();
     let entries = parse_entries(&files);
@@ -1859,16 +1920,10 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
     publish_apps(&mut state, &ctx);
     publish_launcher(&mut state, &ctx);
 
-    let mut next_scan = Instant::now() + Duration::from_secs(2);
-    let mut next_config = Instant::now() + Duration::from_millis(500);
-
     loop {
-        let now = Instant::now();
-        let timeout = next_scan
-            .saturating_duration_since(now)
-            .min(next_config.saturating_duration_since(now))
-            .max(Duration::from_millis(50));
-        match rx.recv_timeout(timeout) {
+        let mut need_scan = false;
+        let mut need_config = false;
+        match rx.recv_timeout(Duration::from_secs(30)) {
             Ok(message) => {
                 let op = message
                     .get("op")
@@ -1879,12 +1934,19 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                 let mut need_launcher = false;
                 let mut force_publish = false;
                 match op.as_str() {
+                    "apps.fs.desktop" => {
+                        need_scan = true;
+                    }
+                    "apps.fs.config" => {
+                        need_config = true;
+                    }
                     "apps.refresh" | "launcher.refresh" => {
                         let (files, sig) = scan_desktop_files();
                         state.entries = parse_entries(&files);
                         state.desktop_sig = sig;
                         reload_config(&mut state, true);
                         recompute_results(&mut state);
+                        register_desktop_watches(&mut desktop_watch);
                         force_publish = true;
                         need_apps = true;
                         need_launcher = true;
@@ -2055,13 +2117,14 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                     publish_launcher(&mut state, &ctx);
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                need_scan = true;
+                need_config = true;
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
 
-        let now = Instant::now();
-        if now >= next_scan {
-            next_scan = now + Duration::from_secs(2);
+        if need_scan {
             let (files, sig) = scan_desktop_files();
             if sig != state.desktop_sig {
                 state.desktop_sig = sig;
@@ -2071,14 +2134,15 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                 publish_apps(&mut state, &ctx);
                 publish_launcher(&mut state, &ctx);
             }
+            register_desktop_watches(&mut desktop_watch);
         }
-        if now >= next_config {
-            next_config = now + Duration::from_secs(2);
+        if need_config {
             if reload_config(&mut state, false) {
                 recompute_results(&mut state);
                 publish_apps(&mut state, &ctx);
                 publish_launcher(&mut state, &ctx);
             }
+            register_config_watches(&mut config_watch);
         }
     }
 }

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -190,6 +190,69 @@ fn worker_loop(hub: Arc<Mutex<Hub>>) {
         }
         let mut guard = hub.lock().unwrap_or_else(|error| error.into_inner());
         dispatch(&mut guard, &buf[..read as usize]);
+    }
+}
+
+pub struct WatchSink {
+    tx: Sender<()>,
+    keys: HashSet<(PathBuf, Option<Vec<u8>>)>,
+}
+
+impl WatchSink {
+    pub fn new() -> (Self, Receiver<()>) {
+        let (tx, rx) = mpsc::channel();
+        (
+            WatchSink {
+                tx,
+                keys: HashSet::new(),
+            },
+            rx,
+        )
+    }
+
+    pub fn add_dir(&mut self, dir: &Path) {
+        if !dir.is_dir() {
+            return;
+        }
+        self.add(dir.to_path_buf(), None);
+    }
+
+    pub fn add_file(&mut self, path: &Path) {
+        let parent = path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        if !parent.is_dir() {
+            return;
+        }
+        let name = path.file_name().map(|name| name.as_bytes().to_vec());
+        self.add(parent, name);
+    }
+
+    fn add(&mut self, dir: PathBuf, name: Option<Vec<u8>>) {
+        if !self.keys.insert((dir.clone(), name.clone())) {
+            return;
+        }
+        let shared = hub();
+        let mut guard = shared.lock().unwrap_or_else(|error| error.into_inner());
+        if !guard.watches.contains_key(&dir) {
+            let wd = add_watch(guard.fd, &dir);
+            guard.watches.insert(
+                dir.clone(),
+                Watch {
+                    dir: dir.clone(),
+                    wd,
+                    subs: Vec::new(),
+                },
+            );
+        }
+        if let Some(entry) = guard.watches.get_mut(&dir) {
+            entry.subs.push(Subscriber {
+                name,
+                tx: self.tx.clone(),
+            });
+        }
+        wake_worker(&guard);
     }
 }
 

@@ -795,6 +795,7 @@ fn serve_daemon(
     let (net_tx, net_rx) = mpsc::channel::<Value>();
     let (media_tx, media_rx) = mpsc::channel::<Value>();
     let (apps_tx, apps_rx) = mpsc::channel::<Value>();
+    let apps_wake = apps_tx.clone();
     let routes = Routes {
         audio: audio_tx,
         idle: idle_tx.clone(),
@@ -846,7 +847,7 @@ fn serve_daemon(
     }
     {
         let ctx = ctx.clone();
-        thread::spawn(move || apps::run(ctx, apps_rx));
+        thread::spawn(move || apps::run(ctx, apps_rx, apps_wake));
     }
     thread::spawn(gamescope_clipboard::watch_gamescope);
 

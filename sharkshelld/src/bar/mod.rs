@@ -311,7 +311,6 @@ struct BarSurface {
     hover: Option<HitKind>,
     pointer: (f32, f32),
     scratch: Option<Pixmap>,
-    vis_scratch: Option<Pixmap>,
     clock_patch: Option<Pixmap>,
     synced: [bool; 2],
     applied_scale: Option<(u32, u32, i32, bool)>,
@@ -774,6 +773,31 @@ impl ClockSurface {
     }
 }
 
+#[inline]
+fn swizzle_rgba_to_bgra(dst: &mut [u8], src: &[u8]) {
+    let bytes = dst.len().min(src.len()) & !3;
+    let dst = &mut dst[..bytes];
+    let src = &src[..bytes];
+    let (sp, sw, ss) = unsafe { src.align_to::<u32>() };
+    let (dp, dw, ds) = unsafe { dst.align_to_mut::<u32>() };
+    if sp.is_empty() && ss.is_empty() && dp.is_empty() && ds.is_empty() {
+        for (s, d) in sw.iter().zip(dw.iter_mut()) {
+            let v = u32::from_le_bytes(s.to_ne_bytes());
+            let out = (v & 0xFF00_FF00)
+                | ((v & 0x00FF_0000) >> 16)
+                | ((v & 0x0000_00FF) << 16);
+            *d = u32::from_ne_bytes(out.to_le_bytes());
+        }
+    } else {
+        for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+            d[0] = s[2];
+            d[1] = s[1];
+            d[2] = s[0];
+            d[3] = s[3];
+        }
+    }
+}
+
 fn clear_shm_rect(canvas: &mut [u8], width: u32, height: u32, rect: (i32, i32, i32, i32)) {
     let x0 = rect.0.max(0).min(width as i32) as usize;
     let x1 = rect.2.max(0).min(width as i32) as usize;
@@ -871,16 +895,7 @@ fn blit_card_to_shm(
             let src_row = &src_data[s_base * 4..(s_base + cols) * 4];
             let d_start = (((y0 as usize) + row) * width as usize + x0 as usize) * 4;
             let dst_row = &mut canvas[d_start..d_start + cols * 4];
-            for (s, d) in src_row
-                .chunks_exact(4)
-                .zip(dst_row.chunks_exact_mut(4))
-            {
-                let v = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
-                let out = (v & 0xFF00_FF00)
-                    | ((v & 0x00FF_0000) >> 16)
-                    | ((v & 0x0000_00FF) << 16);
-                d.copy_from_slice(&out.to_le_bytes());
-            }
+            swizzle_rgba_to_bgra(dst_row, src_row);
         }
     } else {
         let mut lut = [0u8; 256];
@@ -913,6 +928,7 @@ pub(crate) struct SurfaceBuffers {
     dmabuf_enabled: bool,
     size: (u32, u32),
     next: usize,
+    recent: Option<usize>,
     slot_generation: u64,
 }
 
@@ -925,6 +941,7 @@ impl SurfaceBuffers {
             dmabuf_enabled: false,
             size: (0, 0),
             next: 0,
+            recent: None,
             slot_generation: 0,
         }
     }
@@ -964,6 +981,7 @@ impl SurfaceBuffers {
                     crate::dmabuf::DmabufAcquire::Acquired(index) => {
                         if !self.dmabuf_active {
                             self.slots = [None, None];
+                            self.recent = None;
                             self.dmabuf_active = true;
                             self.bump_slot_generation();
                         }
@@ -992,6 +1010,7 @@ impl SurfaceBuffers {
             self.slots = [None, None];
             self.size = (width, height);
             self.next = 0;
+            self.recent = None;
             self.bump_slot_generation();
         }
         if self.slots.iter().any(|b| b.is_none()) {
@@ -1012,11 +1031,21 @@ impl SurfaceBuffers {
                     Ok((buffer, _)) => self.slots[idx] = Some(buffer),
                     Err(_) => {
                         self.slots = [None, None];
+                        self.recent = None;
                         return None;
                     }
                 }
             }
             self.bump_slot_generation();
+        }
+        if let Some(idx) = self.recent {
+            let free = self.slots[idx]
+                .as_ref()
+                .map_or(false, |b| !b.slot().has_active_buffers());
+            if free {
+                self.next = (idx + 1) % 2;
+                return Some(idx);
+            }
         }
         for offset in 0..2 {
             let idx = (self.next + offset) % 2;
@@ -1024,6 +1053,7 @@ impl SurfaceBuffers {
                 .as_ref()
                 .map_or(false, |b| !b.slot().has_active_buffers());
             if free {
+                self.recent = Some(idx);
                 self.next = (idx + 1) % 2;
                 return Some(idx);
             }
@@ -1288,6 +1318,7 @@ struct App {
     audio: AudioState,
     battery: BatteryState,
     vis: VisRuntime,
+    vis_points: Vec<(f32, f32)>,
     fonts: Fonts,
     icons: IconCache,
     tray_items: Vec<TrayItem>,
@@ -1375,6 +1406,7 @@ impl App {
             audio: AudioState::default(),
             battery: BatteryState::default(),
             vis: VisRuntime::new(),
+            vis_points: Vec::new(),
             fonts: Fonts::load(),
             icons,
             tray_items: Vec::new(),
@@ -1933,12 +1965,7 @@ impl App {
             };
             match surface.buffers.canvas(buffer_index, &mut surface.pool) {
                 Some(canvas) => {
-                    for (dst, px) in canvas.chunks_exact_mut(4).zip(pixmap.data().chunks_exact(4)) {
-                        dst[0] = px[2];
-                        dst[1] = px[1];
-                        dst[2] = px[0];
-                        dst[3] = px[3];
-                    }
+                    swizzle_rgba_to_bgra(canvas, pixmap.data());
                     true
                 }
                 None => false,
@@ -2282,12 +2309,7 @@ impl App {
             };
             match surface.buffers.canvas(buffer_index, &mut surface.pool) {
                 Some(canvas) => {
-                    for (dst, px) in canvas.chunks_exact_mut(4).zip(pixmap.data().chunks_exact(4)) {
-                        dst[0] = px[2];
-                        dst[1] = px[1];
-                        dst[2] = px[0];
-                        dst[3] = px[3];
-                    }
+                    swizzle_rgba_to_bgra(canvas, pixmap.data());
                     true
                 }
                 None => false,
@@ -2791,15 +2813,7 @@ impl App {
                             let so = row * patch_stride;
                             let off = (abs_y as usize + row) * full_stride + abs_x as usize * 4;
                             let row_slice = &mut canvas[off..off + patch_stride];
-                            for (dst, px) in row_slice
-                                .chunks_exact_mut(4)
-                                .zip(src[so..so + patch_stride].chunks_exact(4))
-                            {
-                                dst[0] = px[2];
-                                dst[1] = px[1];
-                                dst[2] = px[0];
-                                dst[3] = px[3];
-                            }
+                            swizzle_rgba_to_bgra(row_slice, &src[so..so + patch_stride]);
                         }
                         wl.damage_buffer(abs_x, abs_y, patch_w as i32, patch_h as i32);
                     }
@@ -5982,12 +5996,7 @@ impl App {
             let Some(canvas) = buffers.canvas(index, pool) else {
                 return;
             };
-            for (dst, px) in canvas.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                dst[0] = px[2];
-                dst[1] = px[1];
-                dst[2] = px[0];
-                dst[3] = px[3];
-            }
+            swizzle_rgba_to_bgra(canvas, src);
         }
         let wl = surface.layer.wl_surface();
         if let Some(viewport) = &surface.scale.viewport {
@@ -6068,7 +6077,6 @@ impl App {
             hover: None,
             pointer: (-1.0, -1.0),
             scratch: None,
-            vis_scratch: None,
             clock_patch: None,
             synced: [false, false],
             applied_scale: None,
@@ -7422,28 +7430,13 @@ impl App {
                 match buffers.canvas(index_buf, pool) {
                     Some(canvas) => {
                         if need_full {
-                            for (dst, px) in
-                                canvas.chunks_exact_mut(4).zip(scratch.data().chunks_exact(4))
-                            {
-                                dst[0] = px[2];
-                                dst[1] = px[1];
-                                dst[2] = px[0];
-                                dst[3] = px[3];
-                            }
+                            swizzle_rgba_to_bgra(canvas, scratch.data());
                         } else {
                             let src = scratch.data();
                             for row in 0..px_h as usize {
                                 let off = row * full_stride + x0 as usize * 4;
                                 let row_slice = &mut canvas[off..off + patch_stride];
-                                for (dst, px) in row_slice
-                                    .chunks_exact_mut(4)
-                                    .zip(src[off..off + patch_stride].chunks_exact(4))
-                                {
-                                    dst[0] = px[2];
-                                    dst[1] = px[1];
-                                    dst[2] = px[0];
-                                    dst[3] = px[3];
-                                }
+                                swizzle_rgba_to_bgra(row_slice, &src[off..off + patch_stride]);
                             }
                         }
                         true
@@ -7508,7 +7501,7 @@ impl App {
     }
 
     fn redraw_surface_visualizer(&mut self, index: usize) {
-        let (width, height, scale, px_w, px_h, rect) = {
+        let (height, scale, px_w, px_h, rect) = {
             let surface = &self.surfaces[index];
             let width = surface.width.max(1) as f32;
             let height = surface.height.max(1) as f32;
@@ -7518,7 +7511,7 @@ impl App {
             let Some(rect) = surface.layout.vis_rect else {
                 return;
             };
-            (width, height, scale, px_w, px_h, rect)
+            (height, scale, px_w, px_h, rect)
         };
         let x0 = ((rect.0 * scale).floor().max(0.0) as u32).min(px_w);
         let x1 = (((rect.0 + rect.2) * scale).ceil().max(0.0) as u32).min(px_w);
@@ -7526,7 +7519,15 @@ impl App {
             return;
         }
         let region_w = x1 - x0;
-        let vis_reuse = self.surfaces[index].vis_scratch.take();
+        let Some(scratch) = self.surfaces[index].scratch.take() else {
+            self.redraw_surface(index);
+            return;
+        };
+        if scratch.width() != px_w || scratch.height() != px_h {
+            self.surfaces[index].scratch = Some(scratch);
+            self.redraw_surface(index);
+            return;
+        }
         let data = BarData {
             state: &self.state,
             audio: &self.audio,
@@ -7538,76 +7539,46 @@ impl App {
             tray: &self.tray_views,
             clock_text: &self.clock_text,
         };
-        let vis_pix = draw_visualizer_region(
+        let scratch = draw_visualizer_region(
             &data,
             &self.fonts,
             &mut self.icons,
+            scratch,
             rect.0,
             rect.2,
             height,
             scale,
             x0,
             region_w,
-            vis_reuse,
+            &mut self.vis_points,
         );
         let surface = &mut self.surfaces[index];
+        surface.scratch = Some(scratch);
         let Some(index_buf) = surface.buffers.acquire(&mut surface.pool, px_w, px_h) else {
-            surface.vis_scratch = Some(vis_pix);
             surface.pending = true;
             return;
         };
         let need_full = !surface.synced[index_buf];
-        {
-            let Some(scratch) = surface.scratch.as_mut() else {
-                surface.vis_scratch = Some(vis_pix);
-                return;
-            };
-            if scratch.width() != px_w || scratch.height() != px_h {
-                surface.vis_scratch = Some(vis_pix);
-                return;
-            }
-            let stride = px_w as usize * 4;
-            let start_x = x0 as usize * 4;
-            let row_bytes = region_w as usize * 4;
-            let src = vis_pix.data();
-            let dst = scratch.data_mut();
-            for row in 0..px_h as usize {
-                let off = row * stride + start_x;
-                dst[off..off + row_bytes]
-                    .copy_from_slice(&src[row * row_bytes..(row + 1) * row_bytes]);
-            }
-        }
         let wrote = {
             let Some(scratch) = surface.scratch.as_ref() else {
-                surface.vis_scratch = Some(vis_pix);
                 return;
             };
             let BarSurface { buffers, pool, .. } = surface;
             match buffers.canvas(index_buf, pool) {
                 Some(canvas) => {
                     if need_full {
-                        for (dst, px) in canvas.chunks_exact_mut(4).zip(scratch.data().chunks_exact(4)) {
-                            dst[0] = px[2];
-                            dst[1] = px[1];
-                            dst[2] = px[0];
-                            dst[3] = px[3];
-                        }
-                    }
-                    let stride = px_w as usize * 4;
-                    let start_x = x0 as usize * 4;
-                    let row_bytes = region_w as usize * 4;
-                    let src = vis_pix.data();
-                    for row in 0..px_h as usize {
-                        let off = row * stride + start_x;
-                        let row_slice = &mut canvas[off..off + row_bytes];
-                        for (dst, px) in row_slice
-                            .chunks_exact_mut(4)
-                            .zip(src[row * row_bytes..(row + 1) * row_bytes].chunks_exact(4))
-                        {
-                            dst[0] = px[2];
-                            dst[1] = px[1];
-                            dst[2] = px[0];
-                            dst[3] = px[3];
+                        swizzle_rgba_to_bgra(canvas, scratch.data());
+                    } else {
+                        let stride = px_w as usize * 4;
+                        let start_x = x0 as usize * 4;
+                        let row_bytes = region_w as usize * 4;
+                        let src = scratch.data();
+                        for row in 0..px_h as usize {
+                            let off = row * stride + start_x;
+                            swizzle_rgba_to_bgra(
+                                &mut canvas[off..off + row_bytes],
+                                &src[off..off + row_bytes],
+                            );
                         }
                     }
                     true
@@ -7615,7 +7586,6 @@ impl App {
                 None => false,
             }
         };
-        surface.vis_scratch = Some(vis_pix);
         if !wrote {
             surface.pending = true;
             return;
@@ -7634,7 +7604,6 @@ impl App {
         }
         surface.layer.commit();
         surface.pending = false;
-        let _ = width;
     }
     fn update_surface_blur(&mut self, index: usize, visible: bool) {
         let supported = self
@@ -7725,6 +7694,8 @@ impl App {
                 height,
                 scale,
                 hover.as_ref(),
+                &mut self.vis_points,
+                None,
                 scratch,
             )
         } else {
@@ -7740,12 +7711,7 @@ impl App {
             let BarSurface { buffers, pool, .. } = surface;
             match buffers.canvas(index_buf, pool) {
                 Some(canvas) => {
-                    for (dst, px) in canvas.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                        dst[0] = px[2];
-                        dst[1] = px[1];
-                        dst[2] = px[0];
-                        dst[3] = px[3];
-                    }
+                    swizzle_rgba_to_bgra(canvas, src);
                     true
                 }
                 None => false,
@@ -7804,6 +7770,136 @@ impl App {
         if !visible {
             surface.hover = None;
         }
+    }
+
+    fn redraw_surface_hover(&mut self, index: usize, old: Option<&HitKind>) {
+        let fallback = match self.surfaces.get(index) {
+            Some(surface) => {
+                !surface.configured
+                    || !self.state.ui.bar_shown
+                    || surface.pending
+                    || surface.scratch.is_none()
+            }
+            None => true,
+        };
+        if fallback {
+            self.redraw_surface(index);
+            return;
+        }
+        let (width, height, scale, px_w, px_h, patch) = {
+            let surface = &self.surfaces[index];
+            let width = surface.width.max(1) as f32;
+            let height = surface.height.max(1) as f32;
+            let scale = surface.scale.render_scale();
+            let px_w = (width * scale).round().max(1.0) as u32;
+            let px_h = (height * scale).round().max(1.0) as u32;
+            let mut min_x = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            for kind in old.into_iter().chain(surface.hover.as_ref()) {
+                for hit in surface.layout.hits.iter().filter(|hit| &hit.kind == kind) {
+                    min_x = min_x.min(hit.x);
+                    max_x = max_x.max(hit.x + hit.w);
+                }
+            }
+            let patch = if min_x.is_finite() && max_x > min_x {
+                let pad = 2.0;
+                let x0 = ((min_x - pad) * scale).floor().max(0.0) as u32;
+                let x1 = (((max_x + pad) * scale).ceil().max(0.0) as u32).min(px_w);
+                Some((x0, x1))
+            } else {
+                None
+            };
+            (width, height, scale, px_w, px_h, patch)
+        };
+        let Some((px0, px1)) = patch else {
+            self.redraw_surface(index);
+            return;
+        };
+        if px1 <= px0 {
+            return;
+        }
+        let hover = self.surfaces[index].hover.clone();
+        let Some(scratch) = self.surfaces[index].scratch.take() else {
+            return;
+        };
+        let data = BarData {
+            state: &self.state,
+            audio: &self.audio,
+            battery: &self.battery,
+            vis: &self.vis.settings,
+            vis_visible: self.vis.topbar_visible(
+                self.state.locked,
+                self.state.ui.clock_open && self.state.ui.clock_tab == 2,
+            ),
+            vis_levels: &self.vis.levels,
+            vis_wave: &self.vis.wave_history,
+            tray: &self.tray_views,
+            clock_text: &self.clock_text,
+        };
+        let (pixmap, _) = draw_bar(
+            &data,
+            &self.fonts,
+            &mut self.icons,
+            width,
+            height,
+            scale,
+            hover.as_ref(),
+            &mut self.vis_points,
+            Some((px0, px1)),
+            Some(scratch),
+        );
+        let surface = &mut self.surfaces[index];
+        surface.scratch = Some(pixmap);
+        let Some(index_buf) = surface.buffers.acquire(&mut surface.pool, px_w, px_h) else {
+            surface.pending = true;
+            return;
+        };
+        let need_full = !surface.synced[index_buf];
+        let wrote = {
+            let Some(scratch) = surface.scratch.as_ref() else {
+                return;
+            };
+            let BarSurface { buffers, pool, .. } = surface;
+            match buffers.canvas(index_buf, pool) {
+                Some(canvas) => {
+                    let stride = px_w as usize * 4;
+                    if need_full {
+                        swizzle_rgba_to_bgra(canvas, scratch.data());
+                    } else {
+                        let start = px0 as usize * 4;
+                        let bytes = (px1 - px0) as usize * 4;
+                        let src = scratch.data();
+                        for row in 0..px_h as usize {
+                            let off = row * stride + start;
+                            swizzle_rgba_to_bgra(
+                                &mut canvas[off..off + bytes],
+                                &src[off..off + bytes],
+                            );
+                        }
+                    }
+                    true
+                }
+                None => false,
+            }
+        };
+        if !wrote {
+            surface.pending = true;
+            return;
+        }
+        surface.synced[index_buf] = true;
+        surface.synced[1 - index_buf] = false;
+        let wl = surface.layer.wl_surface();
+        if need_full {
+            wl.damage_buffer(0, 0, px_w as i32, px_h as i32);
+        } else {
+            wl.damage_buffer(px0 as i32, 0, (px1 - px0) as i32, px_h as i32);
+        }
+        if !surface.buffers.attach(index_buf, &wl) {
+            surface.pending = true;
+            return;
+        }
+        surface.layer.commit();
+        surface.pending = false;
     }
 
     fn invoke_menu(&self, section: &str, index: usize, tab: i64) {
@@ -10160,10 +10256,11 @@ impl PointerHandler for App {
                             s.layout.hit_at(x, y)
                         }
                     };
-                    let changed = self.surfaces[index].hover != hit;
+                    let old = self.surfaces[index].hover.clone();
+                    let changed = old != hit;
                     if changed {
                         self.surfaces[index].hover = hit;
-                        self.redraw_surface(index);
+                        self.redraw_surface_hover(index, old.as_ref());
                     }
                     let cursor = if self.surfaces[index].hover.is_some() {
                         CursorIcon::Pointer
@@ -10173,9 +10270,8 @@ impl PointerHandler for App {
                     self.set_cursor_icon(conn, cursor, force);
                 }
                 PointerEventKind::Leave { .. } => {
-                    if self.surfaces[index].hover.is_some() {
-                        self.surfaces[index].hover = None;
-                        self.redraw_surface(index);
+                    if let Some(old) = self.surfaces[index].hover.take() {
+                        self.redraw_surface_hover(index, Some(&old));
                     }
                     self.set_cursor_icon(conn, CursorIcon::Default, true);
                 }

@@ -1449,6 +1449,128 @@ impl<'a> Painter<'a> {
             self.clip_mask.as_ref(),
         );
     }
+
+    pub(crate) fn stroke_polyline_wave(
+        &mut self,
+        points: &mut Vec<(f32, f32)>,
+        width: f32,
+        color: Color,
+    ) {
+        if points.len() < 2 || color.a == 0 {
+            return;
+        }
+        if self.scene.is_some() || self.clip_mask.is_some() {
+            self.stroke_polyline(points.as_slice(), width, color);
+            return;
+        }
+        let s = self.scale;
+        let width_px = (width * s).round().max(1.0);
+        let half = width_px * 0.5;
+        let ox = self.offset_x;
+        let oy = self.offset_y;
+        for p in points.iter_mut() {
+            let px = (p.0 * s + ox - half).round() + half;
+            let py = (p.1 * s + oy - half).round() + half;
+            *p = (px, py);
+        }
+        let limit = half + 0.5;
+        let limit2 = limit * limit;
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for &(px, py) in points.iter() {
+            min_x = min_x.min(px);
+            max_x = max_x.max(px);
+            min_y = min_y.min(py);
+            max_y = max_y.max(py);
+        }
+        let Some(pixmap) = self.pixmap.as_mut() else {
+            return;
+        };
+        let pw = pixmap.width() as i32;
+        let ph = pixmap.height() as i32;
+        if pw <= 0 || ph <= 0 {
+            return;
+        }
+        let c0 = (min_x - limit).floor().max(0.0) as i32;
+        let c1 = (max_x + limit).ceil().min(pw as f32) as i32;
+        let r0 = (min_y - limit).floor().max(0.0) as i32;
+        let r1 = (max_y + limit).ceil().min(ph as f32) as i32;
+        if c0 >= c1 || r0 >= r1 {
+            return;
+        }
+        let stride = pw as usize * 4;
+        let data = pixmap.data_mut();
+        let seg_count = points.len() - 1;
+        let mut seg_start = 0usize;
+        let mut seg_end = 0usize;
+        for col in c0..c1 {
+            let pxc = col as f32 + 0.5;
+            let xmin = pxc - limit;
+            let xmax = pxc + limit;
+            while seg_start < seg_count && points[seg_start + 1].0 < xmin {
+                seg_start += 1;
+            }
+            if seg_end < seg_start {
+                seg_end = seg_start;
+            }
+            while seg_end < seg_count && points[seg_end].0 <= xmax {
+                seg_end += 1;
+            }
+            if seg_start >= seg_end {
+                continue;
+            }
+            for row in r0..r1 {
+                let pyc = row as f32 + 0.5;
+                let mut best = limit2;
+                let mut hit = false;
+                for i in seg_start..seg_end {
+                    let (ax, ay) = points[i];
+                    let (bx, by) = points[i + 1];
+                    let vx = bx - ax;
+                    let vy = by - ay;
+                    let wx = pxc - ax;
+                    let wy = pyc - ay;
+                    let len2 = vx * vx + vy * vy;
+                    let t = if len2 > 0.0 {
+                        ((wx * vx + wy * vy) / len2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let dx = wx - vx * t;
+                    let dy = wy - vy * t;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 < best {
+                        best = d2;
+                        hit = true;
+                    }
+                }
+                if !hit {
+                    continue;
+                }
+                let d = best.sqrt();
+                let cov = (half + 0.5 - d).clamp(0.0, 1.0);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let off = row as usize * stride + col as usize * 4;
+                let alpha = color.a as f32 / 255.0 * cov;
+                let inv = 1.0 - alpha;
+                let src_r = color.r as f32 * alpha;
+                let src_g = color.g as f32 * alpha;
+                let src_b = color.b as f32 * alpha;
+                let src_a = color.a as f32 * cov;
+                data[off] = (src_r + data[off] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                data[off + 1] =
+                    (src_g + data[off + 1] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                data[off + 2] =
+                    (src_b + data[off + 2] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                data[off + 3] =
+                    (src_a + data[off + 3] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
 }
 
 fn battery_tone(theme: &Theme, battery: &BatteryState, fallback: Color) -> Color {
@@ -1461,19 +1583,62 @@ fn battery_tone(theme: &Theme, battery: &BatteryState, fallback: Color) -> Color
     fallback
 }
 
-pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width: f32, height: f32, scale: f32, hover: Option<&HitKind>, reuse: Option<Pixmap>) -> (Pixmap, Layout) {
+pub fn draw_bar(
+    data: &BarData<'_>,
+    fonts: &Fonts,
+    icons: &mut IconCache,
+    width: f32,
+    height: f32,
+    scale: f32,
+    hover: Option<&HitKind>,
+    vis_points: &mut Vec<(f32, f32)>,
+    patch_px: Option<(u32, u32)>,
+    reuse: Option<Pixmap>,
+) -> (Pixmap, Layout) {
     let pw = (width * scale).round().max(1.0) as u32;
     let ph = (height * scale).round().max(1.0) as u32;
     let mut pixmap = match reuse {
         Some(pixmap) if pixmap.width() == pw && pixmap.height() == ph => pixmap,
         _ => Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
     };
-    pixmap.fill(tiny_skia::Color::TRANSPARENT);
+    if let Some((px0, px1)) = patch_px {
+        let x0 = (px0 as usize).min(pixmap.width() as usize);
+        let x1 = (px1 as usize).min(pixmap.width() as usize);
+        if x1 > x0 {
+            let stride = pixmap.width() as usize * 4;
+            let rows = pixmap.height() as usize;
+            let pixels = pixmap.data_mut();
+            for row in 0..rows {
+                let off = row * stride + x0 * 4;
+                pixels[off..off + (x1 - x0) * 4].fill(0);
+            }
+        }
+    } else {
+        pixmap.fill(tiny_skia::Color::TRANSPARENT);
+    }
     let mut layout = Layout::default();
     let state = data.state;
     let theme = &state.theme;
+    let clip_x = patch_px.map(|(a, b)| (a as f32 / scale, b as f32 / scale));
     let mut painter = Painter::new_on_existing(pixmap, scale, fonts, icons);
-    painter.fill_rect(0.0, 0.0, width, height, theme.bar_bg());
+    if let Some((px0, px1)) = patch_px {
+        let x0 = (px0 as usize).min(pw as usize) as f32;
+        let x1 = (px1 as usize).min(pw as usize) as f32;
+        if x1 > x0 {
+            painter.fill_rect_px(x0, 0.0, x1 - x0, ph as f32, theme.bar_bg());
+        }
+    } else {
+        painter.fill_rect(0.0, 0.0, width, height, theme.bar_bg());
+    }
+    let visible = |x0: f32, x1: f32| -> bool {
+        match clip_x {
+            Some((c0, c1)) => {
+                let pad = 1.0 / scale.max(0.01);
+                x1 >= c0 - pad && x0 <= c1 + pad
+            }
+            None => true,
+        }
+    };
 
     let mid_y = height / 2.0;
 
@@ -1491,45 +1656,47 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
             ws.is_focused || occupied || ws.is_urgent
         }) {
             any_workspace = true;
-            let hovered = hover == Some(&HitKind::Workspace(ws.idx));
-            let color = if ws.is_urgent {
-                theme.error
-            } else if ws.is_focused {
-                theme.outline
-            } else if hovered {
-                theme.border_strong
-            } else {
-                Color::TRANSPARENT
-            };
-            painter.fill_rrect(
-                wx,
-                tile_y,
-                tile_size,
-                tile_size,
-                theme.shape_small(),
-                color,
-            );
-            let text_color = if ws.is_urgent || ws.is_focused {
-                theme.bg
-            } else if hovered {
-                theme.fg
-            } else {
-                theme.muted2
-            };
-            painter.draw_text_centered(
-                &ws.idx.to_string(),
-                wx + tile_size / 2.0,
-                tile_cy,
-                11.0,
-                text_color,
-            );
-            layout.hits.push(HitBox {
-                kind: HitKind::Workspace(ws.idx),
-                x: wx - 4.0,
-                y: tile_y - 4.0,
-                w: tile_size + 8.0,
-                h: tile_size + 8.0,
-            });
+            if visible(wx, wx + tile_size) {
+                let hovered = hover == Some(&HitKind::Workspace(ws.idx));
+                let color = if ws.is_urgent {
+                    theme.error
+                } else if ws.is_focused {
+                    theme.outline
+                } else if hovered {
+                    theme.border_strong
+                } else {
+                    Color::TRANSPARENT
+                };
+                painter.fill_rrect(
+                    wx,
+                    tile_y,
+                    tile_size,
+                    tile_size,
+                    theme.shape_small(),
+                    color,
+                );
+                let text_color = if ws.is_urgent || ws.is_focused {
+                    theme.bg
+                } else if hovered {
+                    theme.fg
+                } else {
+                    theme.muted2
+                };
+                painter.draw_text_centered(
+                    &ws.idx.to_string(),
+                    wx + tile_size / 2.0,
+                    tile_cy,
+                    11.0,
+                    text_color,
+                );
+                layout.hits.push(HitBox {
+                    kind: HitKind::Workspace(ws.idx),
+                    x: wx - 4.0,
+                    y: tile_y - 4.0,
+                    w: tile_size + 8.0,
+                    h: tile_size + 8.0,
+                });
+            }
             wx += tile_size + tile_gap;
         }
         if any_workspace {
@@ -1541,40 +1708,47 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
         left_x += 8.0;
         let app_id = win.app_id.as_str();
         let has_icon = !app_id.is_empty();
-        if has_icon {
-            let icon_size = even(16.0, bar_s);
-            let px = (icon_size * bar_s).round().max(1.0) as u32;
-            if let Some(icon) = painter.icons.app_icon_pixmap(app_id, px) {
-                let cx = snap(left_x + 8.0, bar_s);
-                painter.draw_pixmap_centered(&icon, cx, tile_cy, icon_size, icon_size);
-            }
-            left_x += 16.0 + 8.0;
-        }
-        let long_title;
-        let title = if win.title.chars().count() > 40 {
-            let mut text: String = win.title.chars().take(39).collect();
-            text.push('…');
-            long_title = text;
-            long_title.as_str()
-        } else {
-            win.title.as_str()
-        };
         let max_width = if has_icon { 196.0 } else { 220.0 };
-        painter.draw_text_elided(title, left_x, tile_cy, 12.0, theme.fg, max_width);
+        let section_end = left_x + if has_icon { 24.0 } else { 0.0 } + max_width;
+        if visible(left_x, section_end) {
+            if has_icon {
+                let icon_size = even(16.0, bar_s);
+                let px = (icon_size * bar_s).round().max(1.0) as u32;
+                if let Some(icon) = painter.icons.app_icon_pixmap(app_id, px) {
+                    let cx = snap(left_x + 8.0, bar_s);
+                    painter.draw_pixmap_centered(&icon, cx, tile_cy, icon_size, icon_size);
+                }
+                left_x += 16.0 + 8.0;
+            }
+            let long_title;
+            let title = if win.title.chars().count() > 40 {
+                let mut text: String = win.title.chars().take(39).collect();
+                text.push('…');
+                long_title = text;
+                long_title.as_str()
+            } else {
+                win.title.as_str()
+            };
+            painter.draw_text_elided(title, left_x, tile_cy, 12.0, theme.fg, max_width);
+        }
     }
 
-    let (clock_hit, clock_rect) = draw_bar_clock_segment(
-        &mut painter,
-        fonts,
-        state,
-        data.clock_text,
-        width,
-        height,
-        scale,
-        hover,
-    );
-    layout.hits.push(clock_hit);
-    layout.clock_rect = Some(clock_rect);
+    let clock_patch =
+        bar_clock_patch_rect(fonts, state, data.clock_text, width, height, scale);
+    if visible(clock_patch.0, clock_patch.0 + clock_patch.2) {
+        let (clock_hit, clock_rect) = draw_bar_clock_segment(
+            &mut painter,
+            fonts,
+            state,
+            data.clock_text,
+            width,
+            height,
+            scale,
+            hover,
+        );
+        layout.hits.push(clock_hit);
+        layout.clock_rect = Some(clock_rect);
+    }
 
     let pill_h = even(22.0, bar_s);
     let pill_y = tile_cy - pill_h / 2.0;
@@ -1632,75 +1806,82 @@ pub fn draw_bar(data: &BarData<'_>, fonts: &Fonts, icons: &mut IconCache, width:
             rx += *gap;
         }
         if *kind == 0 {
-            draw_visualizer(
-                &mut painter,
-                data.vis,
-                data.vis_levels,
-                data.vis_wave,
-                rx,
-                0.0,
-                *item_w,
-                height,
-                theme.fg,
-            );
-            layout.vis_rect = Some((rx, 0.0, *item_w, height));
-            layout.hits.push(HitBox {
-                kind: HitKind::Visualizer,
-                x: rx,
-                y: 0.0,
-                w: *item_w,
-                h: height,
-            });
+            if visible(rx, rx + *item_w) {
+                draw_visualizer(
+                    &mut painter,
+                    data.vis,
+                    data.vis_levels,
+                    data.vis_wave,
+                    rx,
+                    0.0,
+                    *item_w,
+                    height,
+                    theme.fg,
+                    vis_points,
+                );
+                layout.vis_rect = Some((rx, 0.0, *item_w, height));
+                layout.hits.push(HitBox {
+                    kind: HitKind::Visualizer,
+                    x: rx,
+                    y: 0.0,
+                    w: *item_w,
+                    h: height,
+                });
+            }
         } else if *kind == 1 {
             let mut tx = rx;
             let tray_icon = even(16.0, bar_s);
             for entry in data.tray.iter() {
-                if let Some(pix) = &entry.pixmap {
-                    painter.draw_pixmap_centered(
-                        pix,
-                        snap(tx + 9.0, bar_s),
-                        tile_cy,
-                        tray_icon,
-                        tray_icon,
-                    );
+                if visible(tx, tx + 18.0) {
+                    if let Some(pix) = &entry.pixmap {
+                        painter.draw_pixmap_centered(
+                            pix,
+                            snap(tx + 9.0, bar_s),
+                            tile_cy,
+                            tray_icon,
+                            tray_icon,
+                        );
+                    }
+                    layout.hits.push(HitBox {
+                        kind: HitKind::Tray(entry.key.clone()),
+                        x: tx,
+                        y: 6.0,
+                        w: 18.0,
+                        h: 18.0,
+                    });
                 }
-                layout.hits.push(HitBox {
-                    kind: HitKind::Tray(entry.key.clone()),
-                    x: tx,
-                    y: 6.0,
-                    w: 18.0,
-                    h: 18.0,
-                });
                 tx += 18.0 + 8.0;
             }
         } else if *kind == 2 {
-            let lang_hover = hover == Some(&HitKind::Language);
-            if lang_hover {
-                painter.fill_rrect(
-                    rx,
-                    pill_y,
-                    *item_w,
-                    pill_h,
-                    theme.shape_full(),
-                    theme.fg,
+            if visible(rx, rx + *item_w) {
+                let lang_hover = hover == Some(&HitKind::Language);
+                if lang_hover {
+                    painter.fill_rrect(
+                        rx,
+                        pill_y,
+                        *item_w,
+                        pill_h,
+                        theme.shape_full(),
+                        theme.fg,
+                    );
+                }
+                let lang_color = if lang_hover { theme.bg } else { theme.fg };
+                painter.draw_text_centered(
+                    &language,
+                    rx + *item_w / 2.0,
+                    tile_cy,
+                    12.0,
+                    lang_color,
                 );
+                layout.hits.push(HitBox {
+                    kind: HitKind::Language,
+                    x: rx,
+                    y: pill_y,
+                    w: *item_w,
+                    h: pill_h,
+                });
             }
-            let lang_color = if lang_hover { theme.bg } else { theme.fg };
-            painter.draw_text_centered(
-                &language,
-                rx + *item_w / 2.0,
-                tile_cy,
-                12.0,
-                lang_color,
-            );
-            layout.hits.push(HitBox {
-                kind: HitKind::Language,
-                x: rx,
-                y: pill_y,
-                w: *item_w,
-                h: pill_h,
-            });
-        } else {
+        } else if visible(rx, rx + *item_w) {
             let qs_hover = hover == Some(&HitKind::Quick);
             let y = pill_y;
             let h = pill_h;
@@ -1895,34 +2076,35 @@ pub fn draw_visualizer_region(
     data: &BarData<'_>,
     fonts: &Fonts,
     icons: &mut IconCache,
+    scratch: Pixmap,
     x: f32,
     width: f32,
     height: f32,
     scale: f32,
     px_x0: u32,
     px_w: u32,
-    reuse: Option<Pixmap>,
+    vis_points: &mut Vec<(f32, f32)>,
 ) -> Pixmap {
-    let ph = (height * scale).round().max(1.0) as u32;
-    let mut pixmap = match reuse {
-        Some(pixmap) if pixmap.width() == px_w && pixmap.height() == ph => pixmap,
-        _ => Pixmap::new(px_w, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
-    };
-    pixmap.fill(tiny_skia::Color::TRANSPARENT);
-    let mut painter = Painter::new_on_existing(pixmap, scale, fonts, icons);
-    let local_w = px_w as f32 / scale;
-    painter.fill_rect(0.0, 0.0, local_w, height, data.state.theme.bar_bg());
-    let local_x = (x * scale - px_x0 as f32) / scale;
+    let ph = scratch.height();
+    let mut painter = Painter::new_on_existing(scratch, scale, fonts, icons);
+    painter.fill_rect_px(
+        px_x0 as f32,
+        0.0,
+        px_w as f32,
+        ph as f32,
+        data.state.theme.bar_bg(),
+    );
     draw_visualizer(
         &mut painter,
         data.vis,
         data.vis_levels,
         data.vis_wave,
-        local_x,
+        x,
         0.0,
         width,
         height,
         data.state.theme.fg,
+        vis_points,
     );
     painter.into_pixmap()
 }
@@ -1937,6 +2119,7 @@ fn draw_visualizer(
     width: f32,
     height: f32,
     color: Color,
+    points: &mut Vec<(f32, f32)>,
 ) {
     match settings.mode {
         VisMode::Bars => {
@@ -1964,7 +2147,8 @@ fn draw_visualizer(
             let span_x = (width - 2.0 * half).max(0.0);
             let span_y = (height - 2.0 * half).max(0.0);
             let count = window.len();
-            let mut pts = Vec::with_capacity(count);
+            points.clear();
+            points.reserve(count);
             for (j, &raw) in window.iter().enumerate() {
                 let px = x + half + (j as f32 / (count - 1) as f32) * span_x;
                 let value = if raw.is_finite() {
@@ -1973,13 +2157,14 @@ fn draw_visualizer(
                     0.0
                 };
                 let py = y + half + (1.0 - value / 100.0) * span_y;
-                pts.push((px, py));
+                points.push((px, py));
             }
-            painter.stroke_polyline(&pts, settings.thickness.max(1) as f32, color);
+            painter.stroke_polyline_wave(points, settings.thickness.max(1) as f32, color);
         }
         VisMode::Oscilloscope => {
             let m = levels.len() / 2;
-            let mut pts = Vec::with_capacity(m);
+            points.clear();
+            points.reserve(m);
             for i in 0..m {
                 let raw_x = levels[2 * i];
                 let raw_y = levels[2 * i + 1];
@@ -1993,12 +2178,12 @@ fn draw_visualizer(
                 } else {
                     0.0
                 };
-                pts.push((
+                points.push((
                     x + vx / 100.0 * width,
                     y + height - vy / 100.0 * height,
                 ));
             }
-            painter.stroke_polyline(&pts, settings.thickness.max(1) as f32, color);
+            painter.stroke_polyline(points.as_slice(), settings.thickness.max(1) as f32, color);
         }
     }
 }
