@@ -256,6 +256,7 @@ struct Slot {
     staging: Vec<u8>,
     swap: bool,
     rendered: bool,
+    initialized: bool,
     attached: bool,
 }
 
@@ -341,6 +342,7 @@ impl DmabufBuffers {
             staging: vec![0u8; len],
             swap,
             rendered: false,
+            initialized: false,
             attached: false,
         })
     }
@@ -416,6 +418,36 @@ impl DmabufBuffers {
             return false;
         }
         slot.rendered = true;
+        slot.initialized = true;
+        true
+    }
+
+    pub(crate) fn slot_initialized(&self, index: usize) -> bool {
+        self.slots
+            .get(index)
+            .and_then(|slot| slot.as_ref())
+            .is_some_and(|slot| slot.initialized)
+    }
+
+    pub(crate) fn render_scene_partial(
+        &mut self,
+        index: usize,
+        scene: &Scene,
+        rects: &[(i32, i32, u32, u32)],
+    ) -> bool {
+        let Some(slot) = self.slots.get_mut(index).and_then(|slot| slot.as_mut()) else {
+            return false;
+        };
+        if !slot.initialized {
+            return false;
+        }
+        if !gpu::render_scene_to_dmabuf_partial(scene, &slot.target, rects) {
+            if let Some(state) = current() {
+                state.fail();
+            }
+            return false;
+        }
+        slot.rendered = true;
         true
     }
 
@@ -457,6 +489,7 @@ impl DmabufBuffers {
                 }
                 return false;
             }
+            slot.initialized = true;
         }
         slot.rendered = false;
         slot.attached = true;

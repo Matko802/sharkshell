@@ -87,7 +87,10 @@ pub(crate) struct LockSurface {
     scale: ScaleState,
     pool: SlotPool,
     buffers: SurfaceBuffers,
-    scratch: Option<Pixmap>,
+    frame_state: render::FrameState,
+    redraw_mode: render::RedrawMode,
+    slot_frames: [u64; 2],
+    buffer_generation: u64,
     width: u32,
     height: u32,
     configured: bool,
@@ -106,27 +109,52 @@ pub(crate) struct LockSurface {
     textures: render::LockTextures,
 }
 
-fn write_lock_canvas(
+fn write_lock_canvas_rects(
     surface: &mut LockSurface,
     buffer_index: usize,
     pixmap: &Pixmap,
+    rects: &[render::RectPx],
 ) -> bool {
-    match surface.buffers.canvas(buffer_index, &mut surface.pool) {
-        Some(canvas) => {
-            for (dst, px) in canvas
-                .chunks_exact_mut(4)
-                .zip(pixmap.data().chunks_exact(4))
-            {
+    let width = pixmap.width() as i32;
+    let height = pixmap.height() as i32;
+    let stride = width.max(0) as usize * 4;
+    let Some(canvas) = surface.buffers.canvas(buffer_index, &mut surface.pool) else {
+        return false;
+    };
+    if canvas.len() < stride.saturating_mul(height.max(0) as usize) {
+        return false;
+    }
+    let src = pixmap.data();
+    for rect in rects {
+        let Some(rect) = rect.clamped(width.max(0) as u32, height.max(0) as u32) else {
+            continue;
+        };
+        let x0 = rect.x as usize;
+        let x1 = rect.right() as usize;
+        for row in rect.y..rect.bottom() {
+            let start = row as usize * stride + x0 * 4;
+            let end = row as usize * stride + x1 * 4;
+            let src_row = &src[start..end];
+            let dst_row = &mut canvas[start..end];
+            for (dst, px) in dst_row.chunks_exact_mut(4).zip(src_row.chunks_exact(4)) {
                 let v = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
                 let swapped = (v & 0xFF00_FF00)
                     | ((v & 0x00FF_0000) >> 16)
                     | ((v & 0x0000_00FF) << 16);
                 dst.copy_from_slice(&swapped.to_le_bytes());
             }
-            true
         }
-        None => false,
     }
+    true
+}
+
+fn write_lock_canvas(
+    surface: &mut LockSurface,
+    buffer_index: usize,
+    pixmap: &Pixmap,
+) -> bool {
+    let full = render::full_rect(pixmap.width(), pixmap.height());
+    write_lock_canvas_rects(surface, buffer_index, pixmap, &[full])
 }
 
 pub(crate) struct LockRuntime {
@@ -611,7 +639,10 @@ impl App {
             scale,
             pool,
             buffers: SurfaceBuffers::new_dmabuf(),
-            scratch: None,
+            frame_state: render::FrameState::default(),
+            redraw_mode: render::RedrawMode::Full,
+            slot_frames: [0; 2],
+            buffer_generation: u64::MAX,
             width: 0,
             height: 0,
             configured: false,
@@ -702,17 +733,35 @@ impl App {
         self.lock_redraw_all();
     }
 
+    fn lock_mark_redraw(&mut self, mode: render::RedrawMode) {
+        for surface in &mut self.lock.surfaces {
+            if !surface.redraw_pending || mode == render::RedrawMode::Full {
+                surface.redraw_mode = mode;
+            }
+            surface.redraw_pending = true;
+        }
+    }
+
     pub(super) fn lock_redraw_all(&mut self) {
         for surface in &mut self.lock.surfaces {
             surface.control_cache_valid = false;
         }
-        self.lock_redraw_all_keep_control();
+        self.lock_mark_redraw(render::RedrawMode::Full);
     }
 
     fn lock_redraw_all_keep_control(&mut self) {
+        self.lock_mark_redraw(render::RedrawMode::Full);
+    }
+
+    fn lock_redraw_partial(&mut self) {
+        self.lock_mark_redraw(render::RedrawMode::Partial);
+    }
+
+    fn lock_redraw_control(&mut self) {
         for surface in &mut self.lock.surfaces {
-            surface.redraw_pending = true;
+            surface.control_cache_valid = false;
         }
+        self.lock_mark_redraw(render::RedrawMode::Partial);
     }
 
     pub(super) fn lock_frame(&mut self, surface: &WlSurface) {
@@ -770,13 +819,31 @@ impl App {
             return false;
         }
         let now = Instant::now();
-        let _ = self.lock_sync_background(now);
-        let (buffer_index, want_gpu) = {
+        let background_changed = self.lock_sync_background(now);
+        let (buffer_index, want_gpu, mode, partial_ready) = {
             let Some(surface) = self.lock.surfaces.get_mut(index) else {
                 return false;
             };
             match surface.buffers.acquire(&mut surface.pool, px_w, px_h) {
-                Some(buffer_index) => (buffer_index, surface.buffers.uses_dmabuf()),
+                Some(buffer_index) => {
+                    let generation = surface.buffers.slot_generation();
+                    if generation != surface.buffer_generation {
+                        surface.buffer_generation = generation;
+                        surface.slot_frames = [0; 2];
+                        surface.redraw_mode = render::RedrawMode::Full;
+                    }
+                    let mode = if background_changed {
+                        render::RedrawMode::Full
+                    } else {
+                        surface.redraw_mode
+                    };
+                    (
+                        buffer_index,
+                        surface.buffers.uses_dmabuf(),
+                        mode,
+                        surface.buffers.partial_ready(buffer_index),
+                    )
+                }
                 None => {
                     surface.pending = true;
                     return false;
@@ -784,7 +851,8 @@ impl App {
             }
         };
         let (
-            mut scratch,
+            mut frame_state,
+            slot_frame,
             mut background_cache,
             mut blur_cache,
             mut control_cache,
@@ -804,7 +872,8 @@ impl App {
                     render::LockTextures::new(0),
                 );
                 (
-                    surface.scratch.take(),
+                    std::mem::take(&mut surface.frame_state),
+                    surface.slot_frames[buffer_index],
                     std::mem::take(&mut surface.background_cache),
                     surface.blur_cache.take(),
                     surface.control_cache.take(),
@@ -817,7 +886,8 @@ impl App {
                 )
             })
             .unwrap_or((
-                None,
+                render::FrameState::default(),
+                0,
                 background::BackgroundCache::default(),
                 None,
                 None,
@@ -861,47 +931,70 @@ impl App {
         };
         let rendered = render::render_lock_scene(
             scene,
-            &mut scratch,
+            &mut frame_state,
             px_w,
             px_h,
             want_gpu,
+            mode,
         );
-        let wrote = match rendered {
+        let render::LockRenderResult { render, full } = rendered;
+        let frame_number = frame_state.frame_number();
+        let slot_damage = frame_state.damage_since(slot_frame, px_w, px_h);
+        let full_buffer = full || slot_damage.is_none() || !partial_ready;
+        let update_rects = match slot_damage {
+            Some(rects) if !full_buffer => rects,
+            _ => vec![render::full_rect(px_w, px_h)],
+        };
+        let rect_tuples: Vec<(i32, i32, u32, u32)> = update_rects
+            .iter()
+            .map(|rect| {
+                (
+                    rect.x,
+                    rect.y,
+                    rect.w.max(0) as u32,
+                    rect.h.max(0) as u32,
+                )
+            })
+            .collect();
+        let wrote = match render {
             render::LockRender::Gpu(gpu_scene) => {
-                let Some(surface) = self.lock.surfaces.get_mut(index) else {
-                    return false;
-                };
-                if surface.buffers.render_scene(buffer_index, &gpu_scene) {
-                    true
-                } else {
-                    let mut pixmap = match scratch.take() {
-                        Some(pixmap)
-                            if pixmap.width() == px_w && pixmap.height() == px_h =>
-                        {
-                            pixmap
-                        }
-                        _ => Pixmap::new(px_w, px_h)
-                            .unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
+                if let Some(surface) = self.lock.surfaces.get_mut(index) {
+                    let rendered = if full_buffer {
+                        surface.buffers.render_scene(buffer_index, &gpu_scene)
+                    } else {
+                        surface
+                            .buffers
+                            .render_scene_partial(buffer_index, &gpu_scene, &rect_tuples)
                     };
-                    pixmap.fill(tiny_skia::Color::TRANSPARENT);
-                    crate::gpu::draw_scene(&gpu_scene, &mut pixmap);
-                    let wrote = write_lock_canvas(surface, buffer_index, &pixmap);
-                    scratch = Some(pixmap);
-                    wrote
+                    if rendered {
+                        true
+                    } else {
+                        let mut pixmap = Pixmap::new(px_w, px_h)
+                            .unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+                        pixmap.fill(tiny_skia::Color::TRANSPARENT);
+                        crate::gpu::draw_scene(&gpu_scene, &mut pixmap);
+                        write_lock_canvas(surface, buffer_index, &pixmap)
+                    }
+                } else {
+                    false
                 }
             }
-            render::LockRender::Cpu(pixmap) => {
-                let wrote = self
-                    .lock
-                    .surfaces
-                    .get_mut(index)
-                    .is_some_and(|surface| write_lock_canvas(surface, buffer_index, &pixmap));
-                scratch = Some(pixmap);
-                wrote
+            render::LockRender::Cpu => {
+                if let (Some(pixmap), Some(surface)) =
+                    (frame_state.frame(), self.lock.surfaces.get_mut(index))
+                {
+                    if full_buffer || surface.buffers.uses_dmabuf() {
+                        write_lock_canvas(surface, buffer_index, pixmap)
+                    } else {
+                        write_lock_canvas_rects(surface, buffer_index, pixmap, &update_rects)
+                    }
+                } else {
+                    false
+                }
             }
         };
         if let Some(surface) = self.lock.surfaces.get_mut(index) {
-            surface.scratch = scratch;
+            surface.frame_state = frame_state;
             surface.background_cache = background_cache;
             surface.blur_cache = blur_cache;
             surface.control_cache = control_cache;
@@ -936,16 +1029,28 @@ impl App {
             }
             surface.applied_scale = Some(scale_key);
         }
-        surface.surface.damage_buffer(0, 0, px_w as i32, px_h as i32);
+        if full_buffer {
+            surface.surface.damage_buffer(0, 0, px_w as i32, px_h as i32);
+        } else {
+            for rect in &update_rects {
+                if rect.w > 0 && rect.h > 0 {
+                    surface
+                        .surface
+                        .damage_buffer(rect.x, rect.y, rect.w, rect.h);
+                }
+            }
+        }
         if !surface.buffers.attach(buffer_index, &surface.surface) {
             surface.pending = true;
             return false;
         }
+        surface.slot_frames[buffer_index] = frame_number;
         surface.surface.frame(qh, FrameCallbackData(surface.surface.clone()));
         surface.frame_callback = true;
         surface.surface.commit();
         surface.pending = false;
         surface.redraw_pending = false;
+        surface.redraw_mode = render::RedrawMode::Full;
         true
     }
 
@@ -980,6 +1085,8 @@ impl App {
         surface.configured = true;
         surface.pending = false;
         surface.redraw_pending = true;
+        surface.redraw_mode = render::RedrawMode::Full;
+        surface.slot_frames = [0; 2];
         surface.control_cache_valid = false;
         if self.lock_refresh_avatar() {
             self.lock_redraw_all();
@@ -1909,46 +2016,47 @@ impl App {
             }
         }
         if self.lock.state.phase() == LockPhase::Locked && !self.lock.surfaces.is_empty() {
-            let mut redraw = false;
+            let mut full_redraw = false;
+            let mut partial_redraw = false;
             let mut control_dirty = false;
             let content_shown = self.lock.ui.content_shown();
             if self.lock_sync_background(now) {
-                redraw = true;
+                full_redraw = true;
             }
             if self
                 .lock
                 .background
                 .tick(&self.state, content_shown, now)
             {
-                redraw = true;
+                full_redraw = true;
             }
             if self.lock.background.blur_animating(now) {
-                redraw = true;
+                full_redraw = true;
             }
             let minute: String = self.clock_text.chars().take(5).collect();
             if minute != self.lock.last_clock {
                 self.lock.last_clock = minute;
-                redraw = true;
+                full_redraw = true;
             }
             if self.lock.ui.tick(now) {
-                redraw = true;
+                full_redraw = true;
             }
             if !self.lock.ui.content_shown() && self.lock.volume_osd.visible(now) {
                 let outcome = self.lock.volume_osd.dismiss(now);
                 if outcome.redraw {
-                    redraw = true;
+                    full_redraw = true;
                 }
             }
             if !self.lock.ui.content_shown() && self.lock.brightness_osd.visible(now) {
                 let outcome = self.lock.brightness_osd.dismiss(now);
                 if outcome.redraw {
-                    redraw = true;
+                    full_redraw = true;
                 }
             }
             if !self.lock.ui.content_shown() && self.lock.keyboard_osd.visible(now) {
                 let outcome = self.lock.keyboard_osd.dismiss(now);
                 if outcome.redraw {
-                    redraw = true;
+                    full_redraw = true;
                 }
             }
             let was_power_visible = self.lock.power.visible();
@@ -1960,7 +2068,7 @@ impl App {
                 }
                 let changed = self.lock.ui.wake(now);
                 if changed {
-                    redraw = true;
+                    full_redraw = true;
                 }
             }
             let power_pending =
@@ -1969,7 +2077,7 @@ impl App {
                 .power
                 .sync(self.state.ui.power_open && self.lock.ui.content_shown(), power_pending, now);
             if self.lock.power.animating(now) {
-                redraw = true;
+                full_redraw = true;
             }
             let volume_outcome = self.lock.volume_osd.tick(now);
             if volume_outcome.slider_delta != 0
@@ -1978,7 +2086,7 @@ impl App {
             {
                 self.apply_lock_volume_outcome(volume_outcome, now);
             } else if volume_outcome.redraw {
-                redraw = true;
+                partial_redraw = true;
             }
             let brightness_outcome = self.lock.brightness_osd.tick(now);
             if brightness_outcome.slider_delta != 0
@@ -1987,7 +2095,7 @@ impl App {
             {
                 self.apply_lock_brightness_outcome(brightness_outcome, now);
             } else if brightness_outcome.redraw {
-                redraw = true;
+                partial_redraw = true;
             }
             let keyboard_outcome = self.lock.keyboard_osd.tick(now);
             if keyboard_outcome.slider_delta != 0
@@ -1996,17 +2104,27 @@ impl App {
             {
                 self.apply_lock_keyboard_outcome(keyboard_outcome, now);
             } else if keyboard_outcome.redraw {
-                redraw = true;
+                partial_redraw = true;
             }
             self.lock_flush_force_close_power();
-            if self.lock.ui.animating(now) {
-                redraw = true;
+            if self.lock.ui.chrome_animating(now) {
+                full_redraw = true;
             }
             if self.lock.ui.menu_visible(now) {
-                let control_animating = self.lock.control.animating(now)
-                    || self.lock.control.connecting_animating(&self.state);
-                if control_animating || (self.lock.control_was_animating && !control_animating) {
-                    redraw = true;
+                let menu_animating = self.lock.ui.menu_animating(now);
+                let control_animating = self.lock.control.animating(now);
+                let connecting_due = self.lock.control.connecting_redraw_needed(&self.state, now);
+                if menu_animating
+                    || control_animating
+                    || connecting_due
+                    || (self.lock.control_was_animating && !control_animating)
+                {
+                    partial_redraw = true;
+                }
+                if control_animating
+                    || connecting_due
+                    || (self.lock.control_was_animating && !control_animating)
+                {
                     control_dirty = true;
                 }
                 self.lock.control_was_animating = control_animating;
@@ -2018,7 +2136,7 @@ impl App {
                 }
                 for message in self.lock.control_sliders.flush_due(now) {
                     send_daemon(message);
-                    redraw = true;
+                    partial_redraw = true;
                     control_dirty = true;
                 }
             } else {
@@ -2030,12 +2148,16 @@ impl App {
                 }
                 self.lock.cursor_hidden = true;
             }
-            if redraw {
+            if full_redraw {
                 if control_dirty {
                     self.lock_redraw_all();
                 } else {
                     self.lock_redraw_all_keep_control();
                 }
+            } else if control_dirty {
+                self.lock_redraw_control();
+            } else if partial_redraw {
+                self.lock_redraw_partial();
             }
         }
         self.lock_flush_redraws(qh);
@@ -2055,9 +2177,8 @@ impl App {
         }
         if self.lock.state.phase() == LockPhase::Locked && !self.lock.surfaces.is_empty() {
             let control_animating = self.lock.ui.menu_visible(now)
-                && (self.lock.control.animating(now)
-                    || self.lock.control.connecting_animating(&self.state));
-            let animating = self.lock.ui.animating(now)
+                && (self.lock.control.animating(now) || self.lock.ui.menu_animating(now));
+            let animating = self.lock.ui.chrome_animating(now)
                 || self.lock.background.blur_animating(now)
                 || control_animating
                 || self.lock.power.animating(now)
@@ -2073,6 +2194,10 @@ impl App {
                 }
             }
             if self.lock.ui.menu_visible(now) {
+                if let Some(wait) = self.lock.control.connecting_next_step_delay(now) {
+                    let wait = wait.max(Duration::from_millis(1));
+                    delay = Some(delay.map_or(wait, |existing: Duration| existing.min(wait)));
+                }
                 if let Some(deadline) = self.lock.control_sliders.next_due() {
                     let wait = deadline
                         .saturating_duration_since(now)
@@ -2279,6 +2404,12 @@ impl App {
                 if self.lock.keyboard_osd.is_dragging() {
                     let outcome = self.lock.keyboard_osd.pointer_cancel();
                     self.apply_lock_keyboard_outcome(outcome, now);
+                }
+                if self.lock.control.slider_dragging.is_some() {
+                    self.finish_lock_slider_drag(now, true);
+                    self.lock.control.pressed = None;
+                    self.lock.control.press_pos = None;
+                    redraw = true;
                 }
                 if redraw {
                     self.lock_redraw_all();

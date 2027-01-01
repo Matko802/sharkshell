@@ -912,6 +912,7 @@ pub(crate) struct SurfaceBuffers {
     dmabuf_enabled: bool,
     size: (u32, u32),
     next: usize,
+    slot_generation: u64,
 }
 
 impl SurfaceBuffers {
@@ -923,7 +924,16 @@ impl SurfaceBuffers {
             dmabuf_enabled: false,
             size: (0, 0),
             next: 0,
+            slot_generation: 0,
         }
+    }
+
+    fn bump_slot_generation(&mut self) {
+        self.slot_generation = self.slot_generation.wrapping_add(1).max(1);
+    }
+
+    pub(crate) fn slot_generation(&self) -> u64 {
+        self.slot_generation
     }
 
     pub(crate) fn new_dmabuf() -> Self {
@@ -954,6 +964,7 @@ impl SurfaceBuffers {
                         if !self.dmabuf_active {
                             self.slots = [None, None];
                             self.dmabuf_active = true;
+                            self.bump_slot_generation();
                         }
                         return Some(index);
                     }
@@ -962,21 +973,25 @@ impl SurfaceBuffers {
                         if self.dmabuf_active {
                             self.dmabuf_active = false;
                             self.dmabuf.clear();
+                            self.bump_slot_generation();
                         }
                     }
                 }
             } else if self.dmabuf_active {
                 self.dmabuf_active = false;
                 self.dmabuf.clear();
+                self.bump_slot_generation();
             }
         } else if self.dmabuf_active {
             self.dmabuf_active = false;
             self.dmabuf.clear();
+            self.bump_slot_generation();
         }
         if self.size != (width, height) {
             self.slots = [None, None];
             self.size = (width, height);
             self.next = 0;
+            self.bump_slot_generation();
         }
         if self.slots.iter().any(|b| b.is_none()) {
             let slot_len = width as usize * height as usize * 4;
@@ -1000,6 +1015,7 @@ impl SurfaceBuffers {
                     }
                 }
             }
+            self.bump_slot_generation();
         }
         for offset in 0..2 {
             let idx = (self.next + offset) % 2;
@@ -1036,6 +1052,22 @@ impl SurfaceBuffers {
             return false;
         }
         self.dmabuf.render_scene(index, scene)
+    }
+
+    pub(crate) fn render_scene_partial(
+        &mut self,
+        index: usize,
+        scene: &gpu::Scene,
+        rects: &[(i32, i32, u32, u32)],
+    ) -> bool {
+        if !self.dmabuf_active {
+            return false;
+        }
+        self.dmabuf.render_scene_partial(index, scene, rects)
+    }
+
+    pub(crate) fn partial_ready(&self, index: usize) -> bool {
+        !self.dmabuf_active || self.dmabuf.slot_initialized(index)
     }
 
     pub(crate) fn uses_dmabuf(&self) -> bool {

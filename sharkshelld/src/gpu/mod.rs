@@ -301,6 +301,24 @@ pub(crate) fn render_scene_to_dmabuf(scene: &Scene, target: &DmabufTarget) -> bo
     renderer.render_scene_to_dmabuf(scene, target.key).is_ok()
 }
 
+pub(crate) fn render_scene_to_dmabuf_partial(
+    scene: &Scene,
+    target: &DmabufTarget,
+    rects: &[(i32, i32, u32, u32)],
+) -> bool {
+    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    ensure_init(&mut state);
+    if state.epoch != target.epoch {
+        return false;
+    }
+    let Some(ActiveRenderer::Vulkan(renderer)) = state.active.as_mut() else {
+        return false;
+    };
+    renderer
+        .render_scene_to_dmabuf_partial(scene, target.key, rects)
+        .is_ok()
+}
+
 pub(crate) fn destroy_dmabuf_target(key: u64, epoch: u64) {
     let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
     if !state.initialized || state.epoch != epoch {

@@ -400,11 +400,19 @@ impl UiSession {
         self.menu_offset.snap(1.0);
     }
 
-    pub fn animating(&self, now: Instant) -> bool {
+    pub fn chrome_animating(&self, now: Instant) -> bool {
         self.height_anim.animating(now)
             || self.opacity_anim.animating(now)
             || self.dim_anim.animating(now)
-            || self.menu_offset.animating(now)
+    }
+
+    pub fn menu_animating(&self, now: Instant) -> bool {
+        self.menu_offset.animating(now)
+    }
+
+    #[cfg(test)]
+    pub fn animating(&self, now: Instant) -> bool {
+        self.chrome_animating(now) || self.menu_animating(now)
     }
 
     pub fn next_deadline(&self, now: Instant) -> Option<Instant> {

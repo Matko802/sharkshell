@@ -107,6 +107,7 @@ struct DmabufTarget {
     memory: vk::DeviceMemory,
     view: vk::ImageView,
     framebuffer: vk::Framebuffer,
+    partial_framebuffer: vk::Framebuffer,
     width: u32,
     height: u32,
 }
@@ -131,6 +132,8 @@ pub struct Renderer {
     pipeline_layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
     render_pass: vk::RenderPass,
+    partial_pipeline: vk::Pipeline,
+    partial_render_pass: vk::RenderPass,
     atlases: HashMap<u64, Atlas>,
     retained: HashMap<TextureKey, Atlas>,
     atlas_stage: Option<HostBuffer>,
@@ -587,6 +590,41 @@ unsafe fn create_render_pass(device: &ash::Device) -> Result<vk::RenderPass, Str
         .map_err(|err| format!("create render pass: {}", err))
 }
 
+unsafe fn create_partial_render_pass(device: &ash::Device) -> Result<vk::RenderPass, String> {
+    let attachment = vk::AttachmentDescription::default()
+        .format(TARGET_FORMAT)
+        .samples(vk::SampleCountFlags::TYPE_1)
+        .load_op(vk::AttachmentLoadOp::LOAD)
+        .store_op(vk::AttachmentStoreOp::STORE)
+        .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
+        .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+        .initial_layout(vk::ImageLayout::GENERAL)
+        .final_layout(vk::ImageLayout::GENERAL);
+    let color_ref = vk::AttachmentReference {
+        attachment: 0,
+        layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+    };
+    let subpass = vk::SubpassDescription::default()
+        .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
+        .color_attachments(slice::from_ref(&color_ref));
+    let dependency = vk::SubpassDependency {
+        src_subpass: vk::SUBPASS_EXTERNAL,
+        dst_subpass: 0,
+        src_stage_mask: vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+        dst_stage_mask: vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+        src_access_mask: vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+        dst_access_mask: vk::AccessFlags::COLOR_ATTACHMENT_READ
+            | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+        dependency_flags: vk::DependencyFlags::empty(),
+    };
+    let info = vk::RenderPassCreateInfo::default()
+        .attachments(slice::from_ref(&attachment))
+        .subpasses(slice::from_ref(&subpass))
+        .dependencies(slice::from_ref(&dependency));
+    unsafe { device.create_render_pass(&info, None) }
+        .map_err(|err| format!("create partial render pass: {}", err))
+}
+
 unsafe fn create_pipeline(
     device: &ash::Device,
     render_pass: vk::RenderPass,
@@ -761,6 +799,7 @@ impl Renderer {
         let ctx = create_context(allow_software)?;
         unsafe {
             let render_pass = create_render_pass(&ctx.device)?;
+            let partial_render_pass = create_partial_render_pass(&ctx.device)?;
             let binding0 = vk::DescriptorSetLayoutBinding::default()
                 .binding(0)
                 .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
@@ -785,6 +824,8 @@ impl Renderer {
                 .create_pipeline_layout(&pipeline_layout_info, None)
                 .map_err(|err| format!("create pipeline layout: {}", err))?;
             let pipeline = create_pipeline(&ctx.device, render_pass, pipeline_layout)?;
+            let partial_pipeline =
+                create_pipeline(&ctx.device, partial_render_pass, pipeline_layout)?;
             let sampler_info = vk::SamplerCreateInfo::default()
                 .mag_filter(vk::Filter::LINEAR)
                 .min_filter(vk::Filter::LINEAR)
@@ -850,6 +891,8 @@ impl Renderer {
                 pipeline_layout,
                 pipeline,
                 render_pass,
+                partial_pipeline,
+                partial_render_pass,
                 atlases: HashMap::new(),
                 retained: HashMap::new(),
                 atlas_stage: None,
@@ -1051,8 +1094,10 @@ impl Renderer {
                 prepared,
                 &pass,
                 framebuffer,
+                vk::Framebuffer::null(),
                 image,
                 true,
+                None,
             )?;
             let readback = self.readback.as_ref().unwrap();
             let bytes = (width as usize)
@@ -1096,7 +1141,69 @@ impl Renderer {
                     .ok_or_else(|| "missing dmabuf target".to_string())?;
                 (target.framebuffer, target.image)
             };
-            self.record_and_submit(width, height, prepared, &pass, framebuffer, image, false)
+            self.record_and_submit(
+                width,
+                height,
+                prepared,
+                &pass,
+                framebuffer,
+                vk::Framebuffer::null(),
+                image,
+                false,
+                None,
+            )
+        }
+    }
+
+    pub fn render_scene_to_dmabuf_partial(
+        &mut self,
+        scene: &Scene,
+        key: u64,
+        rects: &[(i32, i32, u32, u32)],
+    ) -> Result<(), String> {
+        let Some((width, height)) = self
+            .dmabuf_targets
+            .get(&key)
+            .map(|target| (target.width, target.height))
+        else {
+            return Err("missing dmabuf target".to_string());
+        };
+        if rects.is_empty() {
+            return Ok(());
+        }
+        self.prepare_and_run(scene, width, height, |this, prepared, width, height| {
+            this.render_prepared_to_dmabuf_partial(prepared, key, width, height, rects)
+        })
+    }
+
+    fn render_prepared_to_dmabuf_partial(
+        &mut self,
+        prepared: &PreparedScene,
+        key: u64,
+        width: u32,
+        height: u32,
+        rects: &[(i32, i32, u32, u32)],
+    ) -> Result<(), String> {
+        unsafe {
+            let pass = self.prepare_pass(prepared)?;
+            let (framebuffer, partial_framebuffer, image) = {
+                let target = self
+                    .dmabuf_targets
+                    .get(&key)
+                    .ok_or_else(|| "missing dmabuf target".to_string())?;
+                (target.framebuffer, target.partial_framebuffer, target.image)
+            };
+            self.record_and_submit(
+                width,
+                height,
+                prepared,
+                &pass,
+                framebuffer,
+                partial_framebuffer,
+                image,
+                false,
+                Some(rects),
+            )
         }
     }
 
@@ -1249,6 +1356,22 @@ impl Renderer {
                     return Err(format!("create dmabuf framebuffer: {}", err));
                 }
             };
+            let partial_fb_info = vk::FramebufferCreateInfo::default()
+                .render_pass(self.partial_render_pass)
+                .attachments(slice::from_ref(&view))
+                .width(width)
+                .height(height)
+                .layers(1);
+            let partial_framebuffer = match self.ctx.device.create_framebuffer(&partial_fb_info, None) {
+                Ok(framebuffer) => framebuffer,
+                Err(err) => {
+                    self.ctx.device.destroy_framebuffer(framebuffer, None);
+                    self.ctx.device.destroy_image_view(view, None);
+                    self.ctx.device.free_memory(memory, None);
+                    cleanup_image();
+                    return Err(format!("create partial dmabuf framebuffer: {}", err));
+                }
+            };
             let key = NEXT_DMABUF_ID.fetch_add(1, Ordering::Relaxed);
             self.dmabuf_targets.insert(
                 key,
@@ -1257,6 +1380,7 @@ impl Renderer {
                     memory,
                     view,
                     framebuffer,
+                    partial_framebuffer,
                     width,
                     height,
                 },
@@ -1603,6 +1727,7 @@ impl Renderer {
 
     unsafe fn destroy_dmabuf_target_resource(&self, target: DmabufTarget) {
         unsafe {
+            self.ctx.device.destroy_framebuffer(target.partial_framebuffer, None);
             self.ctx.device.destroy_framebuffer(target.framebuffer, None);
             self.ctx.device.destroy_image_view(target.view, None);
             self.ctx.device.destroy_image(target.image, None);
@@ -1656,8 +1781,10 @@ impl Renderer {
         prepared: &PreparedScene,
         uploads: &PassUploads,
         framebuffer: vk::Framebuffer,
+        partial_framebuffer: vk::Framebuffer,
         target_image: vk::Image,
         readback: bool,
+        partial_rects: Option<&[(i32, i32, u32, u32)]>,
     ) -> Result<(), String> {
         let generation = uploads.atlas_generation;
         let readback_buffer = self
@@ -1757,6 +1884,35 @@ impl Renderer {
                     vk::AccessFlags::SHADER_READ,
                 );
             }
+            let is_partial = partial_rects.is_some();
+            if is_partial {
+                self.transition(
+                    command_buffer,
+                    target_image,
+                    vk::ImageLayout::GENERAL,
+                    vk::ImageLayout::GENERAL,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                    vk::AccessFlags::COLOR_ATTACHMENT_READ
+                        | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                );
+            }
+            let render_pass = if is_partial {
+                self.partial_render_pass
+            } else {
+                self.render_pass
+            };
+            let active_framebuffer = if is_partial {
+                partial_framebuffer
+            } else {
+                framebuffer
+            };
+            let pipeline = if is_partial {
+                self.partial_pipeline
+            } else {
+                self.pipeline
+            };
             let clear_values = [vk::ClearValue {
                 color: vk::ClearColorValue {
                     float32: [0.0, 0.0, 0.0, 0.0],
@@ -1767,8 +1923,8 @@ impl Renderer {
                 extent: vk::Extent2D { width, height },
             };
             let render_begin = vk::RenderPassBeginInfo::default()
-                .render_pass(self.render_pass)
-                .framebuffer(framebuffer)
+                .render_pass(render_pass)
+                .framebuffer(active_framebuffer)
                 .render_area(render_area)
                 .clear_values(&clear_values);
             self.ctx.device.cmd_begin_render_pass(
@@ -1784,21 +1940,65 @@ impl Renderer {
                 min_depth: 0.0,
                 max_depth: 1.0,
             };
-            let scissor = vk::Rect2D {
-                offset: vk::Offset2D { x: 0, y: 0 },
-                extent: vk::Extent2D { width, height },
-            };
             self.ctx
                 .device
                 .cmd_set_viewport(command_buffer, 0, slice::from_ref(&viewport));
-            self.ctx
-                .device
-                .cmd_set_scissor(command_buffer, 0, slice::from_ref(&scissor));
+            let partial_scissors = partial_rects.map(|rects| {
+                let mut scissors = Vec::new();
+                for &(x, y, rect_w, rect_h) in rects {
+                    let x0 = x.max(0) as u32;
+                    let y0 = y.max(0) as u32;
+                    let x1 = (x.saturating_add(rect_w as i32)).max(0) as u32;
+                    let y1 = (y.saturating_add(rect_h as i32)).max(0) as u32;
+                    let x1 = x1.min(width);
+                    let y1 = y1.min(height);
+                    if x1 <= x0 || y1 <= y0 {
+                        continue;
+                    }
+                    scissors.push(vk::Rect2D {
+                        offset: vk::Offset2D {
+                            x: x0 as i32,
+                            y: y0 as i32,
+                        },
+                        extent: vk::Extent2D {
+                            width: x1 - x0,
+                            height: y1 - y0,
+                        },
+                    });
+                }
+                scissors
+            });
+            if let Some(scissors) = partial_scissors.as_ref() {
+                if !scissors.is_empty() {
+                    let clear = [vk::ClearAttachment {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        color_attachment: 0,
+                        clear_value: vk::ClearValue {
+                            color: vk::ClearColorValue {
+                                float32: [0.0, 0.0, 0.0, 0.0],
+                            },
+                        },
+                    }];
+                    let clear_rects: Vec<vk::ClearRect> = scissors
+                        .iter()
+                        .map(|rect| vk::ClearRect {
+                            rect: *rect,
+                            base_array_layer: 0,
+                            layer_count: 1,
+                        })
+                        .collect();
+                    self.ctx.device.cmd_clear_attachments(
+                        command_buffer,
+                        &clear,
+                        &clear_rects,
+                    );
+                }
+            }
             if !prepared.draws.is_empty() {
                 self.ctx.device.cmd_bind_pipeline(
                     command_buffer,
                     vk::PipelineBindPoint::GRAPHICS,
-                    self.pipeline,
+                    pipeline,
                 );
                 self.ctx.device.cmd_bind_vertex_buffers(
                     command_buffer,
@@ -1806,34 +2006,53 @@ impl Renderer {
                     slice::from_ref(&vertex_buffer),
                     &[0],
                 );
-                for draw in &prepared.draws {
-                    let set = match draw.texture {
-                        DrawTexture::Atlas => self
-                            .atlases
-                            .get(&generation)
-                            .ok_or_else(|| "missing atlas".to_string())?
-                            .descriptor_set,
-                        DrawTexture::Texture(key) => self
-                            .retained
-                            .get(&key)
-                            .ok_or_else(|| "missing texture".to_string())?
-                            .descriptor_set,
+                let draw_scissor = |scissor: vk::Rect2D| -> Result<(), String> {
+                    self.ctx.device.cmd_set_scissor(
+                        command_buffer,
+                        0,
+                        slice::from_ref(&scissor),
+                    );
+                    for draw in &prepared.draws {
+                        let set = match draw.texture {
+                            DrawTexture::Atlas => self
+                                .atlases
+                                .get(&generation)
+                                .ok_or_else(|| "missing atlas".to_string())?
+                                .descriptor_set,
+                            DrawTexture::Texture(key) => self
+                                .retained
+                                .get(&key)
+                                .ok_or_else(|| "missing texture".to_string())?
+                                .descriptor_set,
+                        };
+                        self.ctx.device.cmd_bind_descriptor_sets(
+                            command_buffer,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            self.pipeline_layout,
+                            0,
+                            slice::from_ref(&set),
+                            &[],
+                        );
+                        self.ctx.device.cmd_draw(
+                            command_buffer,
+                            draw.count,
+                            1,
+                            draw.first,
+                            0,
+                        );
+                    }
+                    Ok(())
+                };
+                if let Some(scissors) = partial_scissors.as_ref() {
+                    for scissor in scissors {
+                        draw_scissor(*scissor)?;
+                    }
+                } else {
+                    let scissor = vk::Rect2D {
+                        offset: vk::Offset2D { x: 0, y: 0 },
+                        extent: vk::Extent2D { width, height },
                     };
-                    self.ctx.device.cmd_bind_descriptor_sets(
-                        command_buffer,
-                        vk::PipelineBindPoint::GRAPHICS,
-                        self.pipeline_layout,
-                        0,
-                        slice::from_ref(&set),
-                        &[],
-                    );
-                    self.ctx.device.cmd_draw(
-                        command_buffer,
-                        draw.count,
-                        1,
-                        draw.first,
-                        0,
-                    );
+                    draw_scissor(scissor)?;
                 }
             }
             self.ctx.device.cmd_end_render_pass(command_buffer);
@@ -1872,7 +2091,7 @@ impl Renderer {
                     readback_buffer,
                     slice::from_ref(&target_copy),
                 );
-            } else {
+            } else if !is_partial {
                 self.transition(
                     command_buffer,
                     target_image,
@@ -1948,8 +2167,10 @@ impl Drop for Renderer {
             self.ctx.device.destroy_fence(self.fence, None);
             self.ctx.device.destroy_sampler(self.sampler, None);
             self.ctx.device.destroy_pipeline(self.pipeline, None);
+            self.ctx.device.destroy_pipeline(self.partial_pipeline, None);
             self.ctx.device.destroy_pipeline_layout(self.pipeline_layout, None);
             self.ctx.device.destroy_render_pass(self.render_pass, None);
+            self.ctx.device.destroy_render_pass(self.partial_render_pass, None);
             self.ctx.device.destroy_descriptor_pool(self.descriptor_pool, None);
             self.ctx
                 .device

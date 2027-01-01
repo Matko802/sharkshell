@@ -32,6 +32,192 @@ const FAILURE_PX: f32 = 12.0;
 const BULLET: &str = "•";
 const FAILURE_TEXT: &str = "This Password is Incorrect";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RectPx {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl RectPx {
+    pub fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub fn right(self) -> i32 {
+        self.x.saturating_add(self.w)
+    }
+
+    pub fn bottom(self) -> i32 {
+        self.y.saturating_add(self.h)
+    }
+
+    pub fn intersect(self, other: Self) -> Option<Self> {
+        let x0 = self.x.max(other.x);
+        let y0 = self.y.max(other.y);
+        let x1 = self.right().min(other.right());
+        let y1 = self.bottom().min(other.bottom());
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        Some(Self::new(x0, y0, x1 - x0, y1 - y0))
+    }
+
+    pub fn union(self, other: Self) -> Self {
+        let x0 = self.x.min(other.x);
+        let y0 = self.y.min(other.y);
+        let x1 = self.right().max(other.right());
+        let y1 = self.bottom().max(other.bottom());
+        Self::new(x0, y0, x1 - x0, y1 - y0)
+    }
+
+    pub fn overlaps(self, other: Self) -> bool {
+        self.intersect(other).is_some()
+    }
+
+    pub fn expand(self, margin: i32) -> Self {
+        Self::new(
+            self.x.saturating_sub(margin),
+            self.y.saturating_sub(margin),
+            self.w.saturating_add(margin.saturating_mul(2)),
+            self.h.saturating_add(margin.saturating_mul(2)),
+        )
+    }
+
+    pub fn clamped(self, width: u32, height: u32) -> Option<Self> {
+        self.intersect(full_rect(width, height))
+    }
+}
+
+pub(super) fn full_rect(width: u32, height: u32) -> RectPx {
+    RectPx::new(0, 0, width.max(1) as i32, height.max(1) as i32)
+}
+
+pub(super) fn merge_rects(rects: Vec<RectPx>, width: u32, height: u32) -> Vec<RectPx> {
+    let mut boxes: Vec<RectPx> = Vec::new();
+    for rect in rects {
+        let Some(mut next) = rect.clamped(width, height) else {
+            continue;
+        };
+        loop {
+            let Some(index) = boxes.iter().position(|existing| existing.overlaps(next)) else {
+                break;
+            };
+            let existing = boxes.swap_remove(index);
+            next = existing.union(next);
+        }
+        boxes.push(next);
+    }
+    boxes.sort_by_key(|rect| (rect.y, rect.x, rect.h, rect.w));
+    boxes
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RedrawMode {
+    Full,
+    Partial,
+}
+
+impl Default for RedrawMode {
+    fn default() -> Self {
+        Self::Full
+    }
+}
+
+const MAX_DAMAGE_HISTORY: usize = 32;
+
+pub(super) struct FrameState {
+    frame: Option<Pixmap>,
+    base: Option<Pixmap>,
+    part: Option<Pixmap>,
+    last_control: Option<RectPx>,
+    last_volume: Option<RectPx>,
+    last_brightness: Option<RectPx>,
+    last_keyboard: Option<RectPx>,
+    size: (u32, u32),
+    scale_bits: u32,
+    gpu_mode: bool,
+    valid: bool,
+    frame_number: u64,
+    history: Vec<(u64, RectPx)>,
+}
+
+impl Default for FrameState {
+    fn default() -> Self {
+        Self {
+            frame: None,
+            base: None,
+            part: None,
+            last_control: None,
+            last_volume: None,
+            last_brightness: None,
+            last_keyboard: None,
+            size: (0, 0),
+            scale_bits: 0,
+            gpu_mode: false,
+            valid: false,
+            frame_number: 0,
+            history: Vec::new(),
+        }
+    }
+}
+
+impl FrameState {
+    pub fn frame(&self) -> Option<&Pixmap> {
+        self.frame.as_ref()
+    }
+
+    pub fn frame_number(&self) -> u64 {
+        self.frame_number
+    }
+
+    pub fn damage_since(
+        &self,
+        frame: u64,
+        width: u32,
+        height: u32,
+    ) -> Option<Vec<RectPx>> {
+        if frame == 0 || frame >= self.frame_number {
+            return if frame == self.frame_number && frame != 0 {
+                Some(Vec::new())
+            } else {
+                None
+            };
+        }
+        let oldest = self.history.first().map(|(frame, _)| *frame);
+        if oldest.is_none_or(|oldest| frame.saturating_add(1) < oldest) {
+            return None;
+        }
+        let mut rects = Vec::new();
+        for (at, rect) in &self.history {
+            if *at > frame {
+                rects.push(*rect);
+            }
+        }
+        Some(merge_rects(rects, width, height))
+    }
+
+    fn record_damage(&mut self, full: bool, damage: &[RectPx]) {
+        self.frame_number = self.frame_number.wrapping_add(1).max(1);
+        if full {
+            self.history.clear();
+        }
+        for rect in damage {
+            self.history.push((self.frame_number, *rect));
+        }
+        while self.history.len() > MAX_DAMAGE_HISTORY {
+            let oldest = self.history[0].0;
+            let end = self
+                .history
+                .iter()
+                .position(|(frame, _)| *frame != oldest)
+                .unwrap_or(self.history.len());
+            self.history.drain(0..end);
+        }
+    }
+}
+
 pub(super) fn lock_background(theme: &Theme) -> Color {
     if theme.transparent {
         theme.bg
@@ -189,8 +375,13 @@ fn prepare_avatar_layer(
 }
 
 pub(super) enum LockRender {
-    Cpu(Pixmap),
+    Cpu,
     Gpu(gpu::Scene),
+}
+
+pub(super) struct LockRenderResult {
+    pub render: LockRender,
+    pub full: bool,
 }
 
 pub(super) struct LockScene<'a> {
@@ -225,30 +416,220 @@ pub(super) struct LockScene<'a> {
     pub textures: &'a mut LockTextures,
 }
 
+fn copy_pixmap_rect(
+    src: &Pixmap,
+    src_rect: RectPx,
+    dst: &mut Pixmap,
+    dst_x: i32,
+    dst_y: i32,
+) {
+    if src_rect.w <= 0 || src_rect.h <= 0 {
+        return;
+    }
+    let sw = src.width() as i32;
+    let sh = src.height() as i32;
+    let dw = dst.width() as i32;
+    let dh = dst.height() as i32;
+    let src_data = src.data();
+    let dst_data = dst.data_mut();
+    let row_bytes = src_rect.w as usize * 4;
+    for row in 0..src_rect.h {
+        let sy = src_rect.y + row;
+        let dy = dst_y + row;
+        if sy < 0 || sy >= sh || dy < 0 || dy >= dh {
+            continue;
+        }
+        let sx = src_rect.x;
+        let dx = dst_x;
+        if sx < 0 || dx < 0 || sx + src_rect.w > sw || dx + src_rect.w > dw {
+            continue;
+        }
+        let src_start = (sy as usize * sw as usize + sx as usize) * 4;
+        let dst_start = (dy as usize * dw as usize + dx as usize) * 4;
+        dst_data[dst_start..dst_start + row_bytes]
+            .copy_from_slice(&src_data[src_start..src_start + row_bytes]);
+    }
+}
+
+fn control_pixel_rect(
+    draw: Option<&(Rc<Pixmap>, input::Rect, f32)>,
+    width: f32,
+    height: f32,
+    scale: f32,
+    px_w: u32,
+    px_h: u32,
+) -> Option<RectPx> {
+    let (pix, card, opacity) = draw?;
+    if *opacity <= 0.0 || pix.width() == 0 || pix.height() == 0 {
+        return None;
+    }
+    let s = scale.max(0.01);
+    let clip_y = (input::TOP_CONTROLS_HEIGHT * s).round() as i32;
+    let clip_bottom = (height * s).round() as i32;
+    let placed = RectPx::new(
+        (card.x * scale).round() as i32,
+        (card.y * scale).round() as i32,
+        pix.width() as i32,
+        pix.height() as i32,
+    );
+    let clip = RectPx::new(
+        0,
+        clip_y,
+        (width * s).round().max(1.0) as i32,
+        (clip_bottom - clip_y).max(1),
+    );
+    placed.intersect(clip)?.clamped(px_w, px_h)
+}
+
+fn texture_pixel_rect(
+    draw: Option<&(Rc<Pixmap>, f32, f32)>,
+    scale: f32,
+    px_w: u32,
+    px_h: u32,
+) -> Option<RectPx> {
+    let (pix, x, y) = draw?;
+    if pix.width() == 0 || pix.height() == 0 {
+        return None;
+    }
+    RectPx::new(
+        (x * scale).round() as i32,
+        (y * scale).round() as i32,
+        pix.width() as i32,
+        pix.height() as i32,
+    )
+    .clamped(px_w, px_h)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_overlays(
+    painter: &mut Painter<'_>,
+    layout: &LockLayout,
+    width: f32,
+    height: f32,
+    scale: f32,
+    state: &DaemonState,
+    battery: &BatteryState,
+    ui: &UiSession,
+    fonts: &Fonts,
+    now: Instant,
+    clock_text: &str,
+    username: &str,
+    avatar_layer: Option<(Rc<Pixmap>, TextureKey)>,
+    language: &str,
+    opacity: f32,
+    hover: Option<LockHit>,
+    control_draw: Option<(&Rc<Pixmap>, input::Rect, f32, TextureKey)>,
+    volume_draw: Option<(&Rc<Pixmap>, f32, f32, TextureKey)>,
+    brightness_draw: Option<(&Rc<Pixmap>, f32, f32, TextureKey)>,
+    keyboard_draw: Option<(&Rc<Pixmap>, f32, f32, TextureKey)>,
+    power: &mut PowerMenu,
+    dim: f32,
+) {
+    let theme = &state.theme;
+    if !state.lock_blur_enabled && opacity > 0.01 {
+        let base = theme
+            .surface_container
+            .with_alpha(theme.surface_alpha());
+        painter.fill_rrect(
+            layout.card.x,
+            layout.card.y,
+            layout.card.w,
+            layout.card.h,
+            theme.shape_extra_large(),
+            fade(base, opacity),
+        );
+    }
+    draw_top_section(
+        painter,
+        layout,
+        width,
+        scale,
+        theme,
+        fonts,
+        opacity,
+        username,
+        avatar_layer,
+    );
+    let clock_mid = layout.clock.y + layout.clock.h / 2.0;
+    let clock = clock_text.get(0..5).unwrap_or(clock_text);
+    painter.draw_text_centered(clock, width / 2.0, clock_mid, CLOCK_PX, theme.on_surface);
+    draw_bottom_section(
+        painter,
+        layout,
+        width,
+        scale,
+        theme,
+        fonts,
+        ui,
+        opacity,
+    );
+    draw_top_controls(
+        painter,
+        layout,
+        state,
+        battery,
+        language,
+        opacity,
+        hover == Some(LockHit::Quick) && !ui.menu_open(),
+    );
+    if power.visible() && ui.content_shown() {
+        power::draw_power_menu(painter, power, width, now, theme);
+    }
+    if let Some((pix, x, y, key)) = volume_draw {
+        painter.draw_texture_at_opacity(pix, key, x, y, 1.0);
+    }
+    if let Some((pix, x, y, key)) = brightness_draw {
+        painter.draw_texture_at_opacity(pix, key, x, y, 1.0);
+    }
+    if let Some((pix, x, y, key)) = keyboard_draw {
+        painter.draw_texture_at_opacity(pix, key, x, y, 1.0);
+    }
+    if let Some((pix, card, control_opacity, key)) = control_draw {
+        if control_opacity > 0.0 {
+            let s = scale.max(0.01);
+            let clip_y = (input::TOP_CONTROLS_HEIGHT * s).round();
+            let clip_bottom = (height * s).round();
+            let clip_h = (clip_bottom - clip_y).max(1.0);
+            painter.set_clip_rounded(
+                0.0,
+                clip_y,
+                (width * s).round().max(1.0),
+                clip_h,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            );
+            painter.draw_texture_at_opacity(pix, key, card.x, card.y, control_opacity);
+            painter.clear_clip();
+        }
+    }
+    if dim > 0.0 {
+        painter.fill_rect(
+            0.0,
+            0.0,
+            width,
+            height,
+            Color::rgba(0, 0, 0, (dim * 255.0).round().clamp(0.0, 255.0) as u8),
+        );
+    }
+}
+
 pub(super) fn render_lock_scene(
     scene: LockScene<'_>,
-    scratch: &mut Option<Pixmap>,
+    frame_state: &mut FrameState,
     px_w: u32,
     px_h: u32,
     want_gpu: bool,
-) -> LockRender {
+    mode: RedrawMode,
+) -> LockRenderResult {
     let mut gpu_scene = if want_gpu {
         gpu::new_scene_for(px_w, px_h)
     } else {
         None
     };
     let use_gpu = gpu_scene.is_some();
-    let mut cpu_pixmap = if use_gpu {
-        None
-    } else {
-        Some(match scratch.take() {
-            Some(pixmap) if pixmap.width() == px_w && pixmap.height() == px_h => pixmap,
-            _ => Pixmap::new(px_w, px_h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
-        })
-    };
-    if let Some(pixmap) = cpu_pixmap.as_mut() {
-        pixmap.fill(tiny_skia::Color::TRANSPARENT);
-    }
     let LockScene {
         width,
         height,
@@ -282,11 +663,13 @@ pub(super) fn render_lock_scene(
     } = scene;
     let texture_base = textures.base;
     let theme = &state.theme;
-    let control_draw = if ui.menu_visible(now) {
+    let control_visible = ui.menu_visible(now);
+    let control_redraw_due = control.connecting_redraw_needed(state, now);
+    let control_draw = if control_visible {
         let offset = ui.menu_offset(now);
         let use_cache = *control_cache_valid
             && !control.animating(now)
-            && !control.connecting_animating(state)
+            && !control_redraw_due
             && control_cache.is_some()
             && control_layout.is_some();
         let (pix, layout) = if use_cache {
@@ -309,7 +692,7 @@ pub(super) fn render_lock_scene(
                 reuse,
             );
             let animating =
-                control.animating(now) || control.connecting_animating(state);
+                control.animating(now) || control.connecting_redraw_needed(state, now);
             *control_cache_valid = !animating;
             *control_layout = Some(layout.clone());
             textures.control_revision = textures.control_revision.wrapping_add(1).max(1);
@@ -396,10 +779,83 @@ pub(super) fn render_lock_scene(
         keyboard_cache.take();
         None
     };
+    let control_rect = control_pixel_rect(control_draw.as_ref(), width, height, scale, px_w, px_h);
+    let volume_rect = texture_pixel_rect(volume_draw.as_ref(), scale, px_w, px_h);
+    let brightness_rect = texture_pixel_rect(brightness_draw.as_ref(), scale, px_w, px_h);
+    let keyboard_rect = texture_pixel_rect(keyboard_draw.as_ref(), scale, px_w, px_h);
+    let size_changed =
+        frame_state.size != (px_w, px_h) || frame_state.scale_bits != scale.to_bits();
+    let missing_cpu = !use_gpu
+        && (frame_state.frame.is_none()
+            || frame_state.base.is_none()
+            || frame_state
+                .frame
+                .as_ref()
+                .is_some_and(|pixmap| pixmap.width() != px_w || pixmap.height() != px_h)
+            || frame_state
+                .base
+                .as_ref()
+                .is_some_and(|pixmap| pixmap.width() != px_w || pixmap.height() != px_h));
+    let full = mode == RedrawMode::Full
+        || !frame_state.valid
+        || size_changed
+        || frame_state.gpu_mode != use_gpu
+        || missing_cpu;
+    let damage = if full {
+        vec![full_rect(px_w, px_h)]
+    } else {
+        let mut dirty = Vec::new();
+        for rect in [
+            frame_state.last_control,
+            control_rect,
+            frame_state.last_volume,
+            volume_rect,
+            frame_state.last_brightness,
+            brightness_rect,
+            frame_state.last_keyboard,
+            keyboard_rect,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            dirty.push(rect.expand(1));
+        }
+        merge_rects(dirty, px_w, px_h)
+    };
     let content_shown = ui.content_shown();
-    if let Some(scene) = gpu_scene.as_mut() {
+    let language = state.language_label();
+    let layout = build_layout(
+        fonts,
+        scale,
+        width,
+        height,
+        ui,
+        username,
+        &language,
+        battery,
+        now,
+    );
+    let opacity = ui.opacity_progress(now);
+    let avatar_layer = if opacity > 0.01 {
+        prepare_avatar_layer(
+            textures,
+            avatar.or(logo),
+            scale,
+            theme.shape_full(),
+        )
+    } else {
+        None
+    };
+    let dim = ui.dim_opacity(now);
+    let control_key = textures.key(CONTROL_LAYER_ID, textures.control_revision);
+    let volume_key = textures.key(VOLUME_LAYER_ID, textures.volume_revision);
+    let brightness_key = textures.key(BRIGHTNESS_LAYER_ID, textures.brightness_revision);
+    let keyboard_key = textures.key(KEYBOARD_LAYER_ID, textures.keyboard_revision);
+
+    let render = if use_gpu {
+        let mut scene = gpu_scene.take().unwrap_or_else(gpu::Scene::new);
         background.draw_cached_scene(
-            scene,
+            &mut scene,
             background_cache,
             blur_cache,
             state,
@@ -414,163 +870,202 @@ pub(super) fn render_lock_scene(
             icons,
             texture_base,
         );
-    } else if let Some(pixmap) = cpu_pixmap.as_mut() {
-        background.draw_cached(
-            pixmap,
-            background_cache,
-            blur_cache,
+        let mut painter = Painter::from_scene(scene, px_w, px_h, scale, fonts, icons);
+        draw_overlays(
+            &mut painter,
+            &layout,
+            width,
+            height,
+            scale,
             state,
-            content_shown,
+            battery,
+            ui,
+            fonts,
             now,
-            width,
-            height,
-            px_w,
-            px_h,
-            scale,
-            fonts,
-            icons,
+            clock_text,
+            username,
+            avatar_layer,
+            &language,
+            opacity,
+            hover,
+            control_draw
+                .as_ref()
+                .map(|(pix, card, opacity)| (pix, *card, *opacity, control_key)),
+            volume_draw
+                .as_ref()
+                .map(|(pix, x, y)| (pix, *x, *y, volume_key)),
+            brightness_draw
+                .as_ref()
+                .map(|(pix, x, y)| (pix, *x, *y, brightness_key)),
+            keyboard_draw
+                .as_ref()
+                .map(|(pix, x, y)| (pix, *x, *y, keyboard_key)),
+            power,
+            dim,
         );
-    }
-    let mut painter = if use_gpu {
-        Painter::from_scene(
-            gpu_scene.take().unwrap_or_else(gpu::Scene::new),
-            px_w,
-            px_h,
-            scale,
-            fonts,
-            icons,
-        )
-    } else {
-        let pixmap = cpu_pixmap
-            .take()
-            .unwrap_or_else(|| Pixmap::new(px_w, px_h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()));
-        Painter::new_on_existing(pixmap, scale, fonts, icons)
-    };
-    let language = state.language_label();
-    let layout = build_layout(
-        fonts,
-        scale,
-        width,
-        height,
-        ui,
-        username,
-        &language,
-        battery,
-        now,
-    );
-    let opacity = ui.opacity_progress(now);
-    if !state.lock_blur_enabled && opacity > 0.01 {
-        let base = theme
-            .surface_container
-            .with_alpha(theme.surface_alpha());
-        painter.fill_rrect(
-            layout.card.x,
-            layout.card.y,
-            layout.card.w,
-            layout.card.h,
-            theme.shape_extra_large(),
-            fade(base, opacity),
-        );
-    }
-    let avatar_layer = if opacity > 0.01 {
-        prepare_avatar_layer(
-            textures,
-            avatar.or(logo),
-            scale,
-            theme.shape_full(),
-        )
-    } else {
-        None
-    };
-    draw_top_section(
-        &mut painter,
-        &layout,
-        width,
-        scale,
-        theme,
-        fonts,
-        opacity,
-        username,
-        avatar_layer,
-    );
-    let clock_mid = layout.clock.y + layout.clock.h / 2.0;
-    let clock = clock_text.get(0..5).unwrap_or(clock_text);
-    painter.draw_text_centered(clock, width / 2.0, clock_mid, CLOCK_PX, theme.on_surface);
-    draw_bottom_section(
-        &mut painter,
-        &layout,
-        width,
-        scale,
-        theme,
-        fonts,
-        ui,
-        opacity,
-    );
-    draw_top_controls(
-        &mut painter,
-        &layout,
-        state,
-        battery,
-        &language,
-        opacity,
-        hover == Some(LockHit::Quick) && !ui.menu_open(),
-    );
-    if power.visible() && ui.content_shown() {
-        power::draw_power_menu(&mut painter, power, width, now, theme);
-    }
-    if let Some((pix, x, y)) = volume_draw {
-        let key = textures.key(VOLUME_LAYER_ID, textures.volume_revision);
-        painter.draw_texture_at_opacity(&pix, key, x, y, 1.0);
-        *volume_cache = Some(pix);
-    }
-    if let Some((pix, x, y)) = brightness_draw {
-        let key = textures.key(BRIGHTNESS_LAYER_ID, textures.brightness_revision);
-        painter.draw_texture_at_opacity(&pix, key, x, y, 1.0);
-        *brightness_cache = Some(pix);
-    }
-    if let Some((pix, x, y)) = keyboard_draw {
-        let key = textures.key(KEYBOARD_LAYER_ID, textures.keyboard_revision);
-        painter.draw_texture_at_opacity(&pix, key, x, y, 1.0);
-        *keyboard_cache = Some(pix);
-    }
-    if let Some((pix, card, opacity)) = control_draw {
-        if opacity > 0.0 {
-            let s = scale.max(0.01);
-            let clip_y = (input::TOP_CONTROLS_HEIGHT * s).round();
-            let clip_bottom = (height * s).round();
-            let clip_h = (clip_bottom - clip_y).max(1.0);
-            painter.set_clip_rounded(
-                0.0,
-                clip_y,
-                (width * s).round().max(1.0),
-                clip_h,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-            );
-            let key = textures.key(CONTROL_LAYER_ID, textures.control_revision);
-            painter.draw_texture_at_opacity(&pix, key, card.x, card.y, opacity);
-            painter.clear_clip();
-        }
-        *control_cache = Some(pix);
-    }
-    let dim = ui.dim_opacity(now);
-    if dim > 0.0 {
-        painter.fill_rect(
-            0.0,
-            0.0,
-            width,
-            height,
-            Color::rgba(0, 0, 0, (dim * 255.0).round().clamp(0.0, 255.0) as u8),
-        );
-    }
-    if use_gpu {
         LockRender::Gpu(painter.into_scene().unwrap_or_else(gpu::Scene::new))
     } else {
-        LockRender::Cpu(painter.into_pixmap())
+        let mut frame = frame_state.frame.take().unwrap_or_else(|| {
+            Pixmap::new(px_w, px_h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap())
+        });
+        if frame.width() != px_w || frame.height() != px_h {
+            frame = Pixmap::new(px_w, px_h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+        }
+        if full {
+            let mut base = match frame_state.base.take() {
+                Some(pixmap) if pixmap.width() == px_w && pixmap.height() == px_h => pixmap,
+                _ => Pixmap::new(px_w, px_h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
+            };
+            base.fill(tiny_skia::Color::TRANSPARENT);
+            background.draw_cached(
+                &mut base,
+                background_cache,
+                blur_cache,
+                state,
+                content_shown,
+                now,
+                width,
+                height,
+                px_w,
+                px_h,
+                scale,
+                fonts,
+                icons,
+            );
+            frame.data_mut().copy_from_slice(base.data());
+            let mut painter = Painter::new_on_existing(frame, scale, fonts, icons);
+            draw_overlays(
+                &mut painter,
+                &layout,
+                width,
+                height,
+                scale,
+                state,
+                battery,
+                ui,
+                fonts,
+                now,
+                clock_text,
+                username,
+                avatar_layer,
+                &language,
+                opacity,
+                hover,
+                control_draw
+                    .as_ref()
+                    .map(|(pix, card, opacity)| (pix, *card, *opacity, control_key)),
+                volume_draw
+                    .as_ref()
+                    .map(|(pix, x, y)| (pix, *x, *y, volume_key)),
+                brightness_draw
+                    .as_ref()
+                    .map(|(pix, x, y)| (pix, *x, *y, brightness_key)),
+                keyboard_draw
+                    .as_ref()
+                    .map(|(pix, x, y)| (pix, *x, *y, keyboard_key)),
+                power,
+                dim,
+            );
+            frame = painter.into_pixmap();
+            frame_state.base = Some(base);
+        } else {
+            let base = frame_state
+                .base
+                .take()
+                .unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+            for rect in &damage {
+                let mut part = match frame_state.part.take() {
+                    Some(pixmap)
+                        if pixmap.width() == rect.w as u32 && pixmap.height() == rect.h as u32 =>
+                    {
+                        pixmap
+                    }
+                    _ => Pixmap::new(rect.w as u32, rect.h as u32)
+                        .unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
+                };
+                copy_pixmap_rect(
+                    &base,
+                    *rect,
+                    &mut part,
+                    0,
+                    0,
+                );
+                let mut painter = Painter::new_on_existing(part, scale, fonts, icons);
+                painter.set_offset_px(-(rect.x as f32), -(rect.y as f32));
+                draw_overlays(
+                    &mut painter,
+                    &layout,
+                    width,
+                    height,
+                    scale,
+                    state,
+                    battery,
+                    ui,
+                    fonts,
+                    now,
+                    clock_text,
+                    username,
+                    avatar_layer.clone(),
+                    &language,
+                    opacity,
+                    hover,
+                    control_draw
+                        .as_ref()
+                        .map(|(pix, card, opacity)| (pix, *card, *opacity, control_key)),
+                    volume_draw
+                        .as_ref()
+                        .map(|(pix, x, y)| (pix, *x, *y, volume_key)),
+                    brightness_draw
+                        .as_ref()
+                        .map(|(pix, x, y)| (pix, *x, *y, brightness_key)),
+                    keyboard_draw
+                        .as_ref()
+                        .map(|(pix, x, y)| (pix, *x, *y, keyboard_key)),
+                    power,
+                    dim,
+                );
+                let part = painter.into_pixmap();
+                copy_pixmap_rect(
+                    &part,
+                    RectPx::new(0, 0, rect.w, rect.h),
+                    &mut frame,
+                    rect.x,
+                    rect.y,
+                );
+                frame_state.part = Some(part);
+            }
+            frame_state.base = Some(base);
+        }
+        frame_state.frame = Some(frame);
+        LockRender::Cpu
+    };
+    if let Some((pix, _, _)) = control_draw {
+        *control_cache = Some(pix);
     }
+    if let Some((pix, _, _)) = volume_draw {
+        *volume_cache = Some(pix);
+    }
+    if let Some((pix, _, _)) = brightness_draw {
+        *brightness_cache = Some(pix);
+    }
+    if let Some((pix, _, _)) = keyboard_draw {
+        *keyboard_cache = Some(pix);
+    }
+    if use_gpu {
+        frame_state.frame = None;
+        frame_state.base = None;
+        frame_state.part = None;
+    }
+    frame_state.last_control = control_rect;
+    frame_state.last_volume = volume_rect;
+    frame_state.last_brightness = brightness_rect;
+    frame_state.last_keyboard = keyboard_rect;
+    frame_state.size = (px_w, px_h);
+    frame_state.scale_bits = scale.to_bits();
+    frame_state.gpu_mode = use_gpu;
+    frame_state.valid = true;
+    frame_state.record_damage(full, &damage);
+    LockRenderResult { render, full }
 }
 
 fn take_cached_pixmap(cache: &mut Option<Rc<Pixmap>>) -> Option<Pixmap> {
@@ -821,4 +1316,116 @@ fn draw_bottom_section(
         );
     }
     painter.clear_clip();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rects_merge_overlaps_and_clip_to_surface() {
+        let merged = merge_rects(
+            vec![
+                RectPx::new(-4, -4, 12, 12),
+                RectPx::new(6, 6, 10, 10),
+                RectPx::new(90, 90, 30, 30),
+            ],
+            100,
+            100,
+        );
+        assert_eq!(
+            merged,
+            vec![RectPx::new(0, 0, 16, 16), RectPx::new(90, 90, 10, 10)]
+        );
+    }
+
+    #[test]
+    fn rects_drop_empty_intersections() {
+        assert!(RectPx::new(0, 0, 5, 5)
+            .intersect(RectPx::new(5, 0, 5, 5))
+            .is_none());
+        assert!(merge_rects(vec![RectPx::new(100, 100, 5, 5)], 100, 100).is_empty());
+    }
+
+    #[test]
+    fn damage_history_reports_union_since_slot_frame() {
+        let mut state = FrameState::default();
+        state.record_damage(true, &[full_rect(100, 100)]);
+        assert_eq!(state.frame_number(), 1);
+        assert_eq!(state.damage_since(0, 100, 100), None);
+        state.record_damage(false, &[RectPx::new(10, 10, 5, 5)]);
+        state.record_damage(false, &[RectPx::new(20, 20, 5, 5)]);
+        assert_eq!(
+            state.damage_since(1, 100, 100),
+            Some(vec![
+                RectPx::new(10, 10, 5, 5),
+                RectPx::new(20, 20, 5, 5)
+            ])
+        );
+        assert_eq!(
+            state.damage_since(2, 100, 100),
+            Some(vec![RectPx::new(20, 20, 5, 5)])
+        );
+        assert_eq!(state.damage_since(3, 100, 100), Some(Vec::new()));
+        assert_eq!(state.damage_since(4, 100, 100), None);
+    }
+
+    #[test]
+    fn full_damage_discards_older_history_and_forces_full_for_stale_slots() {
+        let mut state = FrameState::default();
+        state.record_damage(true, &[full_rect(50, 50)]);
+        let first = state.frame_number();
+        state.record_damage(false, &[RectPx::new(1, 1, 2, 2)]);
+        let second = state.frame_number();
+        state.record_damage(true, &[full_rect(50, 50)]);
+        assert_eq!(state.damage_since(first, 50, 50), None);
+        assert_eq!(
+            state.damage_since(second, 50, 50),
+            Some(vec![full_rect(50, 50)])
+        );
+    }
+
+    #[test]
+    fn damage_history_trims_whole_frames_and_detects_gaps() {
+        let mut state = FrameState::default();
+        state.record_damage(true, &[full_rect(100, 100)]);
+        for index in 0..40 {
+            state.record_damage(false, &[RectPx::new(index, 0, 1, 1)]);
+        }
+        assert_eq!(state.frame_number(), 41);
+        assert_eq!(state.damage_since(8, 100, 100), None);
+        let retained = state.damage_since(9, 100, 100).unwrap();
+        assert_eq!(retained.len(), MAX_DAMAGE_HISTORY);
+        assert_eq!(
+            state.damage_since(40, 100, 100),
+            Some(vec![RectPx::new(39, 0, 1, 1)])
+        );
+    }
+
+    #[test]
+    fn copy_pixmap_rect_copies_only_selected_region() {
+        let mut src = Pixmap::new(4, 4).unwrap();
+        for (index, byte) in src.data_mut().iter_mut().enumerate() {
+            *byte = (index % 251) as u8;
+        }
+        let mut dst = Pixmap::new(4, 4).unwrap();
+        dst.fill(tiny_skia::Color::TRANSPARENT);
+        copy_pixmap_rect(&src, RectPx::new(1, 1, 2, 1), &mut dst, 2, 0);
+        let src_data = src.data();
+        let dst_data = dst.data();
+        for x in 0..4usize {
+            let dst_start = x * 4;
+            if (2..4).contains(&x) {
+                let sx = x - 1;
+                let src_start = (4 + sx) * 4;
+                assert_eq!(
+                    &dst_data[dst_start..dst_start + 4],
+                    &src_data[src_start..src_start + 4]
+                );
+            } else {
+                assert_eq!(&dst_data[dst_start..dst_start + 4], &[0, 0, 0, 0]);
+            }
+        }
+        assert_eq!(&dst_data[16..], vec![0u8; 48].as_slice());
+    }
 }

@@ -1984,6 +1984,12 @@ impl ControlCenter {
     }
 
     pub fn begin_slider_drag(&mut self, id: ControlSlider, value: f32, now: Instant) {
+        if let Some(previous) = self.slider_dragging.take() {
+            let previous_key = slider_key(previous);
+            if matches!(previous, ControlSlider::Volume | ControlSlider::Mic) {
+                self.release_slider_wave(&previous_key, now);
+            }
+        }
         let key = slider_key(id);
         self.slider_held.remove(&key);
         self.slider_dragging = Some(id);
@@ -2263,14 +2269,18 @@ impl ControlCenter {
                 return true;
             }
         }
+        let dragging_key = self.slider_dragging.map(slider_key);
         for (key, wave) in &self.slider_waves {
-            if let Some(released) = wave.released {
-                let total = DURATION_SLIDER_WAVE_HOLD + DURATION_SLIDER_WAVE_OUT;
-                if now.saturating_duration_since(released) >= total {
-                    continue;
+            match wave.released {
+                Some(released) => {
+                    let total = DURATION_SLIDER_WAVE_HOLD + DURATION_SLIDER_WAVE_OUT;
+                    if now.saturating_duration_since(released) >= total {
+                        continue;
+                    }
                 }
+                None if dragging_key.as_deref() != Some(key.as_str()) => continue,
+                None => {}
             }
-            let _ = key;
             return true;
         }
         for ripple in self.ripples.values() {
@@ -7726,6 +7736,29 @@ mod tests {
         );
         approx(pulse_end, 0.0);
         assert!(!center.slider_waves.contains_key(&key));
+    }
+
+    #[test]
+    fn switching_slider_drag_releases_previous_wave_and_ignores_orphans() {
+        let mut center = ControlCenter::default();
+        let now = Instant::now();
+        center.begin_slider_drag(ControlSlider::Volume, 0.4, now);
+        assert!(center.animating(now));
+        center.begin_slider_drag(ControlSlider::Mic, 0.3, now);
+        let volume_key = slider_key(ControlSlider::Volume);
+        let mic_key = slider_key(ControlSlider::Mic);
+        assert!(center.slider_waves.get(&volume_key).unwrap().released.is_some());
+        assert!(center.slider_waves.get(&mic_key).unwrap().released.is_none());
+        center.slider_waves.insert(
+            "slider:orphan".to_string(),
+            SliderWaveAnim {
+                started: now,
+                released: None,
+            },
+        );
+        assert!(center.animating(now));
+        center.cancel_slider_drag(now);
+        assert!(!center.animating(now + Duration::from_secs(10)));
     }
 
     #[test]
