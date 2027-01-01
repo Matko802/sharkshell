@@ -8435,7 +8435,7 @@ mod tests {
         state.brightness_available = true;
         state.brightness = 0.4;
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = Theme::default();
         let mut center = ControlCenter::default();
 
@@ -8510,7 +8510,7 @@ mod tests {
         let now = Instant::now();
         let state = daemon();
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = Theme::default();
         let mut center = ControlCenter::default();
         center.volume_expanded = true;
@@ -8565,7 +8565,7 @@ mod tests {
         state.brightness_available = true;
         state.brightness = 0.5;
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = Theme::default();
         let mut center = ControlCenter::default();
         let (_pixmap, layout) = draw_control_center(
@@ -8632,7 +8632,7 @@ mod tests {
         state.audio.streams.push(stream(7, "Music", 0.5, false));
         state.audio.streams.push(stream(8, "Video", 0.2, true));
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = Theme::default();
         let mut center = ControlCenter::default();
         center.volume_expanded = true;
@@ -8690,7 +8690,7 @@ mod tests {
         let now = Instant::now();
         let state = daemon();
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = Theme::default();
         let mut center = ControlCenter::default();
         center.editing = true;
@@ -8748,7 +8748,7 @@ mod tests {
         let now = Instant::now();
         let state = daemon();
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = Theme::default();
         let mut center = ControlCenter::default();
         let _ = draw_control_center(
@@ -8874,7 +8874,7 @@ mod tests {
             eth("eth1", "disconnected"),
         ];
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = Theme::default();
         let mut center = ControlCenter::default();
         center.net_expanded = true;
@@ -8956,7 +8956,7 @@ mod tests {
         ];
         state.net_known_ssids = vec!["Home".to_string(), "Open".to_string()];
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = Theme::default();
         let mut center = ControlCenter::default();
         center.net_expanded = true;
@@ -9012,7 +9012,7 @@ mod tests {
         state.net_radio = "enabled".to_string();
         state.net_networks = vec![wifi("Home", 60, true, false)];
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = Theme::default();
         let mut center = ControlCenter::default();
         center.net_expanded = true;
@@ -9072,7 +9072,7 @@ mod tests {
         state.net_last_error = "Connection failed".to_string();
         state.net_connecting = "Home".to_string();
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = Theme::default();
         let mut center = ControlCenter::default();
         center.net_expanded = true;
@@ -9163,7 +9163,7 @@ mod tests {
             .map(|index| wifi(&format!("Net{index}"), 50, false, false))
             .collect();
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = Theme::default();
         let mut center = ControlCenter::default();
         center.net_expanded = true;
@@ -9208,7 +9208,7 @@ mod tests {
         let now = Instant::now();
         let state = daemon();
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = Theme::default();
         let mut center = ControlCenter::default();
         center.editing = true;
@@ -9268,7 +9268,7 @@ mod tests {
         let now = Instant::now();
         let state = daemon();
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let mut center = ControlCenter::default();
         let mut square_theme = Theme::default();
         square_theme.corner = 0.0;
@@ -9334,7 +9334,7 @@ mod tests {
         let now = Instant::now();
         let state = daemon();
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = Theme::default();
         let mut center = ControlCenter::default();
         let hit = ControlHit::Header(HeaderButton::Settings);
@@ -9399,7 +9399,7 @@ mod tests {
         let now = Instant::now();
         let state = daemon();
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = Theme::default();
         let mut center = ControlCenter::default();
         let _ = draw_control_center(&state, &mut center, &theme, &fonts, &mut icons, 900.0, 1.0, now, None);
@@ -9449,7 +9449,7 @@ mod tests {
         let now = Instant::now();
         let state = daemon();
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = Theme::default();
         let mut center = ControlCenter::default();
         center.editing = true;
@@ -9574,7 +9574,7 @@ mod tests {
     #[test]
     fn eth_toggle_colors_animate_slow_effects_and_overlay_only_handle() {
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = Theme::default();
         let hit = ControlHit::EthernetToggle("eth0".to_string());
         assert!(!hit_has_ripple(&hit));
@@ -9649,7 +9649,7 @@ mod tests {
     #[test]
     fn eth_toggle_disabled_colors_match_qml_tokens() {
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = Theme::default();
         let hit = ControlHit::EthernetToggle("eth0".to_string());
         let rect = Rect::new(0.0, 0.0, 52.0, 30.0);
@@ -9684,7 +9684,7 @@ mod tests {
     #[test]
     fn network_row_hover_is_immediate_and_label_color_animates() {
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = Theme::default();
         let state = daemon();
         let mut network = wifi("Open", 50, false, false);
@@ -9737,7 +9737,7 @@ mod tests {
         state.net_radio = "enabled".to_string();
         state.net_networks = vec![wifi("Home", 60, true, false)];
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = Theme::default();
         let mut center = ControlCenter::default();
         center.net_expanded = true;

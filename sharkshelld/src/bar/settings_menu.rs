@@ -418,8 +418,6 @@ pub struct SettingsData {
     pub static_rgb_available: bool,
     pub dark_mode: bool,
     pub renderer: String,
-    pub icon_theme: String,
-    pub icon_themes: Vec<(String, String)>,
     pub pause_mode: String,
     pub visualizer: VisSettings,
     pub visualizer_available: bool,
@@ -454,8 +452,6 @@ impl Default for SettingsData {
             static_rgb_available: false,
             dark_mode: true,
             renderer: "auto".into(),
-            icon_theme: "sharkshell-material".into(),
-            icon_themes: Vec::new(),
             pause_mode: "off".into(),
             visualizer: VisSettings::default(),
             visualizer_available: visualizer_backend_available(),
@@ -497,15 +493,6 @@ impl SettingsData {
         data
     }
 
-    pub fn icon_theme_label(&self) -> String {
-        for (id, name) in &self.icon_themes {
-            if id == &self.icon_theme {
-                return name.clone();
-            }
-        }
-        self.icon_theme.clone()
-    }
-
     pub fn pause_mode_label(&self) -> &'static str {
         match self.pause_mode.as_str() {
             "fullscreen" => "Fullscreen",
@@ -541,17 +528,6 @@ impl SettingsData {
             };
             if value != self.renderer {
                 self.renderer = value.to_string();
-                changed = true;
-            }
-        }
-        if let Some(value) = settings::get_str(&doc, "appearance", "iconTheme") {
-            let value = if value.trim().is_empty() {
-                "sharkshell-material".to_string()
-            } else {
-                value.to_string()
-            };
-            if value != self.icon_theme {
-                self.icon_theme = value;
                 changed = true;
             }
         }
@@ -678,12 +654,6 @@ impl SettingsData {
                 if let Some(value) = msg.get("darkMode").and_then(Value::as_bool) {
                     if value != self.dark_mode {
                         self.dark_mode = value;
-                        changed = true;
-                    }
-                }
-                if let Some(value) = msg.get("iconTheme").and_then(Value::as_str) {
-                    if !value.is_empty() && value != self.icon_theme {
-                        self.icon_theme = value.to_string();
                         changed = true;
                     }
                 }
@@ -1003,63 +973,6 @@ fn file_stamp(path: &Path) -> Option<(u128, u64)> {
 
 fn visualizer_backend_available() -> bool {
     true
-}
-
-pub fn scan_icon_themes() -> Vec<(String, String)> {
-    let home = env::var("HOME").unwrap_or_default();
-    let data_home = env::var("XDG_DATA_HOME")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| format!("{}/.local/share", home));
-    let dirs = [
-        format!("{}/icons", data_home),
-        format!("{}/.icons", home),
-        "/usr/share/icons".to_string(),
-        "/run/current-system/sw/share/icons".to_string(),
-    ];
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for dir in dirs {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            let Some(id) = path.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            if !seen.insert(id.to_string()) {
-                continue;
-            }
-            let index = path.join("index.theme");
-            let Ok(text) = fs::read_to_string(&index) else {
-                continue;
-            };
-            if !text.lines().any(|line| line.starts_with("Directories=")) {
-                continue;
-            }
-            let name = text
-                .lines()
-                .find_map(|line| line.strip_prefix("Name="))
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or(id);
-            out.push((id.to_string(), name.to_string()));
-        }
-    }
-    out.sort_by(|a, b| {
-        if a.0 == "sharkshell-material" {
-            return std::cmp::Ordering::Less;
-        }
-        if b.0 == "sharkshell-material" {
-            return std::cmp::Ordering::Greater;
-        }
-        a.1.to_lowercase().cmp(&b.1.to_lowercase())
-    });
-    out
 }
 
 pub fn collect_info() -> InfoData {
@@ -1418,8 +1331,6 @@ pub enum VisAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Wallpaper,
-    ToggleIconThemes,
-    SetIconTheme(String),
     CyclePauseWallpaper,
     CycleRenderer,
     ToggleDebug,
@@ -1509,7 +1420,6 @@ pub struct SettingsMenuState {
     pub hover: Option<SettingsHit>,
     pub keyboard_hover: bool,
     pub scroll: f32,
-    pub icon_theme_expanded: bool,
     pub debug_expanded: bool,
     pub expanded_app: Option<usize>,
     pub app_search: String,
@@ -1546,7 +1456,6 @@ impl Default for SettingsMenuState {
             hover: None,
             keyboard_hover: true,
             scroll: 0.0,
-            icon_theme_expanded: false,
             debug_expanded: false,
             expanded_app: None,
             app_search: String::new(),
@@ -1588,7 +1497,6 @@ impl SettingsMenuState {
         self.hover = None;
         self.keyboard_hover = true;
         self.scroll = 0.0;
-        self.icon_theme_expanded = false;
         self.debug_expanded = false;
         self.expanded_app = None;
         self.app_search.clear();
@@ -1706,7 +1614,6 @@ impl SettingsMenuState {
         self.hover = None;
         self.keyboard_hover = true;
         self.scroll = 0.0;
-        self.icon_theme_expanded = false;
         self.debug_expanded = false;
         self.expanded_app = None;
         self.app_search.clear();
@@ -2110,8 +2017,7 @@ pub struct SettingsHub {
 
 impl SettingsHub {
     pub fn new() -> Self {
-        let mut data = SettingsData::new();
-        data.icon_themes = scan_icon_themes();
+        let data = SettingsData::new();
         SettingsHub {
             data,
             state: SettingsMenuState::default(),
@@ -2124,7 +2030,6 @@ impl SettingsHub {
         self.prune_pending();
         self.state.prepare(tab);
         self.data.reload(true);
-        self.data.icon_themes = scan_icon_themes();
         SettingsOutcome {
             redraw: true,
             close: false,
@@ -2245,15 +2150,6 @@ impl SettingsHub {
             Action::Wallpaper => {
                 outcome.close = true;
                 outcome.picker = Some("wallpaper");
-            }
-            Action::ToggleIconThemes => {
-                self.state.icon_theme_expanded = !self.state.icon_theme_expanded;
-            }
-            Action::SetIconTheme(name) => {
-                self.data.icon_theme = name.clone();
-                self.state.icon_theme_expanded = false;
-                settings::set_str("appearance", "iconTheme", name);
-                send_daemon(json!({"op": "theme.setIconTheme", "theme": name}));
             }
             Action::CyclePauseWallpaper => {
                 let next = match self.data.pause_mode.as_str() {
@@ -2969,37 +2865,6 @@ fn build_page_items(data: &SettingsData, state: &SettingsMenuState, tab: usize) 
                 action: Action::Wallpaper,
                 active: None,
             });
-            items.push(PageItem::Gap(4.0));
-            items.push(PageItem::Value {
-                icon: "apps",
-                label: "Icon theme",
-                value: data.icon_theme_label(),
-                action: Action::ToggleIconThemes,
-                active: None,
-            });
-            if state.icon_theme_expanded {
-                if data.icon_themes.is_empty() {
-                    items.push(PageItem::Gap(4.0));
-                    items.push(PageItem::Info {
-                        label: "No icon themes found".into(),
-                        value: String::new(),
-                    });
-                } else {
-                    for (i, (id, name)) in data.icon_themes.iter().enumerate() {
-                        if i > 0 {
-                            items.push(PageItem::Gap(2.0));
-                        }
-                        items.push(PageItem::Option {
-                            label: name.clone(),
-                            selected: id == &data.icon_theme,
-                            action: Action::SetIconTheme(id.clone()),
-                            indent: 60.0,
-                            right: 14.0,
-                        });
-                    }
-                }
-                items.push(PageItem::Gap(10.0));
-            }
             items.push(PageItem::Gap(4.0));
             items.push(PageItem::Value {
                 icon: "player-pause",

@@ -3,7 +3,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
 
-use crate::{audio_watch, settings, Ctx, Routes};
+use crate::{audio_watch, Ctx, Routes};
 
 pub(crate) const TARGETS: &[(&str, &[&str])] = &[
     ("bar", &["toggle", "show", "hide", "menu"]),
@@ -20,7 +20,6 @@ pub(crate) const TARGETS: &[(&str, &[&str])] = &[
     ("brightness", &["set", "up", "down"]),
     ("keyboard-brightness", &["set", "up", "down"]),
     ("perf", &["set", "cycle", "get"]),
-    ("icontheme", &["set", "cycle", "rescan", "state"]),
     ("power", &["toggle", "close"]),
     ("launcher", &["toggle", "close"]),
     ("emoji", &["toggle", "close", "update"]),
@@ -209,10 +208,6 @@ enum Mapped {
     KeyboardBrightnessSet(f64),
     KeyboardBrightnessStep(i64),
     PerfGet,
-    IconThemeSet(String),
-    IconThemeCycle,
-    IconThemeRescan,
-    IconThemeState,
     Calculator,
 }
 
@@ -442,23 +437,6 @@ fn resolve(request: &IpcRequest) -> Result<Mapped, String> {
             expect_args(request, 0)?;
             Mapped::PerfGet
         }
-        ("icontheme", "set") => {
-            expect_args(request, 1)?;
-            let name = crate::look::icon_theme_name(arg(request, 0)?);
-            Mapped::IconThemeSet(name)
-        }
-        ("icontheme", "cycle") => {
-            expect_args(request, 0)?;
-            Mapped::IconThemeCycle
-        }
-        ("icontheme", "rescan") => {
-            expect_args(request, 0)?;
-            Mapped::IconThemeRescan
-        }
-        ("icontheme", "state") => {
-            expect_args(request, 0)?;
-            Mapped::IconThemeState
-        }
         ("power", "toggle") => {
             expect_args(request, 0)?;
             Mapped::Op(json!({"op": "ui.power.toggle"}))
@@ -527,42 +505,10 @@ fn snapshot_field(ctx: &Ctx, kind: &str, field: &str) -> Option<Value> {
         .cloned()
 }
 
-fn current_icon_theme(ctx: &Ctx) -> String {
-    let doc = settings::load();
-    if let Some(value) = settings::get_str(&doc, "appearance", "iconTheme") {
-        return crate::look::icon_theme_name(value);
-    }
-    if let Some(value) = snapshot_field(ctx, "theme", "iconTheme")
-        .and_then(|value| value.as_str().map(str::to_string))
-    {
-        return crate::look::icon_theme_name(&value);
-    }
-    crate::look::DEFAULT_ICON_THEME.to_string()
-}
-
 fn settings_start_tab(ctx: &Ctx) -> i64 {
     snapshot_field(ctx, "ui_state", "settings_start_tab")
         .and_then(|value| value.as_i64())
         .unwrap_or(0)
-}
-
-fn apply_icon_theme(ctx: &Ctx, routes: &Routes, name: &str) {
-    let name = crate::look::icon_theme_name(name);
-    crate::handle_command(
-        ctx,
-        routes,
-        json!({
-            "op": "settings.store.set",
-            "section": "appearance",
-            "key": "iconTheme",
-            "value": name,
-        }),
-    );
-    crate::handle_command(
-        ctx,
-        routes,
-        json!({"op": "theme.setIconTheme", "theme": name}),
-    );
 }
 
 fn launch_detached(program: &str) -> Result<(), String> {
@@ -681,35 +627,6 @@ fn execute(ctx: &Ctx, routes: &Routes, mapped: Mapped) -> Result<Value, String> 
             Ok(Value::Null)
         }
         Mapped::PerfGet => Ok(Value::String(crate::perf::current_mode())),
-        Mapped::IconThemeSet(name) => {
-            apply_icon_theme(ctx, routes, &name);
-            Ok(Value::Null)
-        }
-        Mapped::IconThemeCycle => {
-            let current = current_icon_theme(ctx);
-            let themes = crate::bar::settings_menu::scan_icon_themes();
-            let next = if themes.is_empty() {
-                current
-            } else {
-                let index = themes.iter().position(|(id, _)| id == &current);
-                let next_index = match index {
-                    Some(index) => (index + 1) % themes.len(),
-                    None => 0,
-                };
-                themes[next_index].0.clone()
-            };
-            apply_icon_theme(ctx, routes, &next);
-            Ok(Value::Null)
-        }
-        Mapped::IconThemeRescan => {
-            let _ = crate::bar::settings_menu::scan_icon_themes();
-            Ok(Value::Null)
-        }
-        Mapped::IconThemeState => {
-            let current = current_icon_theme(ctx);
-            let count = crate::bar::settings_menu::scan_icon_themes().len();
-            Ok(Value::String(format!("current={current} themes={count}")))
-        }
         Mapped::Calculator => {
             launch_detached("gnome-calculator")?;
             Ok(Value::Null)
@@ -907,14 +824,6 @@ mod tests {
         assert_eq!(
             resolve(&request("perf", "get", &[])).unwrap(),
             Mapped::PerfGet
-        );
-        assert_eq!(
-            resolve(&request("icontheme", "set", &["  adwaita  "])).unwrap(),
-            Mapped::IconThemeSet("adwaita".to_string())
-        );
-        assert_eq!(
-            resolve(&request("icontheme", "state", &[])).unwrap(),
-            Mapped::IconThemeState
         );
         assert_eq!(
             resolve(&request("wallpaper", "openLock", &[])).unwrap(),

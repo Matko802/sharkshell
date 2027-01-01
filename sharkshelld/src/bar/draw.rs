@@ -2381,7 +2381,7 @@ mod tests {
     use super::*;
 
     fn painter_setup() -> (Fonts, IconCache) {
-        (Fonts::load(), IconCache::new("sharkshell-material".to_string()))
+        (Fonts::load(), IconCache::new())
     }
 
     #[test]

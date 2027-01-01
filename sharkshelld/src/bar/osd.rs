@@ -1784,7 +1784,7 @@ mod tests {
         let t0 = Instant::now();
         let start = t0 + Duration::from_millis(1500);
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let mut osd = VolumeOsd::new(t0);
         let unmuted = audio(50, false);
         osd.on_audio(start, &audio(49, false), &unmuted, false, false, 0);

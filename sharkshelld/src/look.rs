@@ -14,6 +14,7 @@ use crate::colors::{
     get_colours_for_wall, scheme_from_seed, seed_hex_for_cached_image, SCHEME_CACHE_VERSION,
 };
 use crate::cover::{extract_with_palette as extract_cover, palette_from_seed, CoverPalette};
+use crate::icons::MATERIAL_ICON_THEME;
 use crate::{cache_dir, home, niri_socket, settings, Ctx};
 
 const BLUR_DEF: f64 = 16.0;
@@ -21,8 +22,6 @@ const CORNER_DEF: f64 = 16.0;
 const RADIUS_MAX: f64 = 32.0;
 const AMOUNT_DEF: f64 = 0.15;
 const AMOUNT_MAX: f64 = 0.5;
-pub(crate) const DEFAULT_ICON_THEME: &str = "sharkshell-material";
-const GENERATED_ICON_THEME: &str = "sharkshell-material";
 
 fn sharkshell_cache() -> PathBuf {
     cache_dir().join("sharkshell")
@@ -46,15 +45,6 @@ fn write_file(path: &Path, text: &str) -> bool {
         let _ = fs::create_dir_all(parent);
     }
     fs::write(path, text).is_ok()
-}
-
-pub(crate) fn icon_theme_name(value: &str) -> String {
-    let cleaned = value.trim().replace('\n', "").replace('\r', "");
-    if cleaned.is_empty() {
-        DEFAULT_ICON_THEME.to_string()
-    } else {
-        cleaned
-    }
 }
 
 fn data_home() -> PathBuf {
@@ -154,7 +144,7 @@ fn refresh_icon_caches(icons_dir: &Path) {
         let name = entry.file_name().to_string_lossy().into_owned();
         if path.join("index.theme").is_file() {
             refresh_icon_cache(&path, false);
-        } else if name == "hicolor" || name == GENERATED_ICON_THEME {
+        } else if name == "hicolor" || name == MATERIAL_ICON_THEME {
             refresh_icon_cache(&path, true);
         }
     }
@@ -229,7 +219,7 @@ fn sync_runtime_assets() {
 }
 
 fn ensure_material_icon_theme(state: &LookState) -> bool {
-    let dest = icons_data_dir().join(GENERATED_ICON_THEME);
+    let dest = icons_data_dir().join(MATERIAL_ICON_THEME);
     let fill = theme_role(&state.roles, "on_surface", "#ffffff");
     match crate::icons::ensure_theme(&dest, &fill) {
         Some(changed) => {
@@ -239,6 +229,14 @@ fn ensure_material_icon_theme(state: &LookState) -> bool {
             true
         }
         None => false,
+    }
+}
+
+fn app_icon_theme(state: &LookState) -> &'static str {
+    if ensure_material_icon_theme(state) {
+        MATERIAL_ICON_THEME
+    } else {
+        "Adwaita"
     }
 }
 
@@ -1312,9 +1310,8 @@ fn theme_signature(state: &LookState) -> String {
     let mut keys: Vec<&String> = state.roles.keys().collect();
     keys.sort();
     let mut sig = format!(
-        "{}|{}|{}|",
+        "{}|{}|",
         state.dark_mode,
-        state.icon_theme,
         crate::icons::THEME_VERSION
     );
     for key in keys {
@@ -1352,13 +1349,7 @@ fn app_theme_outputs_ready() -> bool {
 fn push_app_theme(state: &LookState) {
     let home = home();
     let gen_dir = sharkshell_config();
-    let icon = if state.icon_theme == GENERATED_ICON_THEME
-        && !ensure_material_icon_theme(state)
-    {
-        "Adwaita"
-    } else {
-        state.icon_theme.as_str()
-    };
+    let icon = app_icon_theme(state);
     let _ = write_file(&gen_dir.join("kde-dynamic.colors"), &kde_colors_text(state));
     push_kde_theme(state, icon);
     let _ = write_file(
@@ -1390,9 +1381,9 @@ fn push_app_theme(state: &LookState) {
     );
 }
 
-fn reset_app_theme(icon_theme: &str) {
+fn reset_app_theme(state: &LookState) {
     let home = home();
-    let icon = icon_theme_name(icon_theme);
+    let icon = app_icon_theme(state);
     let _ = fs::remove_file(home.join(".config/qtengine/config.json"));
     let _ = fs::remove_file(sharkshell_config().join("kde-dynamic.colors"));
     let _ = fs::remove_file(home.join(".local/share/color-schemes/SharkDynamic.colors"));
@@ -1410,7 +1401,7 @@ fn reset_app_theme(icon_theme: &str) {
     );
     let path = home.join(".config/kdeglobals");
     let current = fs::read_to_string(&path).unwrap_or_default();
-    let text = update_ini_sections(&current, &[("Icons", "Theme", icon.as_str())]);
+    let text = update_ini_sections(&current, &[("Icons", "Theme", icon)]);
     let _ = write_file(&path, &text);
     dconf_push(true, &icon);
 }
@@ -1447,7 +1438,6 @@ fn reload_niri() {
 
 struct LookState {
     dark_mode: bool,
-    icon_theme: String,
     roles: HashMap<String, String>,
     seed: String,
     scheme: String,
@@ -1513,9 +1503,6 @@ impl LookState {
             .ok();
         let doc = settings::load();
         let dark_mode = settings::get_bool(&doc, "appearance", "darkMode").unwrap_or(true);
-        let icon_theme = icon_theme_name(
-            settings::get_str(&doc, "appearance", "iconTheme").unwrap_or(DEFAULT_ICON_THEME),
-        );
         let scheme_wall = read_trim(&cache.join("dynamic-scheme-wall")).unwrap_or_default();
         let scheme_text_dark =
             fs::read_to_string(cache.join("dynamic-scheme-dark.json")).unwrap_or_default();
@@ -1581,7 +1568,6 @@ impl LookState {
         });
         let mut state = Self {
             dark_mode,
-            icon_theme,
             roles: HashMap::new(),
             seed: String::new(),
             scheme: "dynamic".into(),
@@ -1662,11 +1648,10 @@ impl LookState {
         state.rgb_palette = rgb_palette_for_state(&state);
         let sig = theme_signature(&state);
         let cached_sig = read_trim(&cache.join("app-theme.sig")).unwrap_or_default();
-        let icon_ready = state.icon_theme != GENERATED_ICON_THEME
-            || crate::icons::theme_ready(
-                &icons_data_dir().join(GENERATED_ICON_THEME),
-                &theme_role(&state.roles, "on_surface", "#ffffff"),
-            );
+        let icon_ready = crate::icons::theme_ready(
+            &icons_data_dir().join(MATERIAL_ICON_THEME),
+            &theme_role(&state.roles, "on_surface", "#ffffff"),
+        );
         if cached_sig == sig && icon_ready && app_theme_outputs_ready() {
             state.last_theme_sig = sig;
         }
@@ -1678,7 +1663,6 @@ impl LookState {
             "type": "theme",
             "roles": self.roles,
             "darkMode": self.dark_mode,
-            "iconTheme": self.icon_theme,
             "generating": self.generating,
             "appsThemed": !self.roles.is_empty(),
             "scheme": self.scheme,
@@ -2270,13 +2254,6 @@ fn watch_inputs(
         set_dark_internal(state, dark, tx);
         dirty = true;
     }
-    if let Some(value) = settings::get_str(&doc, "appearance", "iconTheme") {
-        let value = icon_theme_name(value);
-        if value != state.icon_theme {
-            state.icon_theme = value;
-            dirty = true;
-        }
-    }
     if let Some(value) = settings::get_f64(&doc, "appearance", "transparencyAmount") {
         let value = value.clamp(0.0, AMOUNT_MAX);
         if (value - state.amount).abs() > 0.0001 {
@@ -2689,21 +2666,6 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             settings::set_bool("appearance", "darkMode", dark);
                             changed = true;
                         }
-                        "theme.setIconTheme" | "look.setIconTheme" | "apptheme.setIconTheme" => {
-                            let value = message
-                                .get("theme")
-                                .or_else(|| message.get("name"))
-                                .or_else(|| message.get("value"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("");
-                            let value = icon_theme_name(value);
-                            if value != state.icon_theme {
-                                state.icon_theme = value;
-                                settings::set_str("appearance", "iconTheme", &state.icon_theme);
-                                state.last_theme_sig.clear();
-                                changed = true;
-                            }
-                        }
                         "theme.refreshFoot" | "look.refreshFoot" | "transparency.refreshFoot" => {
                             changed = true;
                         }
@@ -2829,7 +2791,7 @@ pub fn run(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             changed = true;
                         }
                         "apptheme.reset" => {
-                            reset_app_theme(&state.icon_theme);
+                            reset_app_theme(&state);
                             state.last_theme_sig.clear();
                             changed = true;
                         }

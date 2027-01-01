@@ -75,7 +75,6 @@ pub struct Theme {
     pub on_error_container: Color,
     pub tertiary: Color,
     pub dark: bool,
-    pub icon_theme: String,
     pub transparent: bool,
     pub transparency_amount: f64,
     pub corner: f64,
@@ -112,7 +111,6 @@ impl Default for Theme {
             on_error_container: Color::rgba(0xff, 0xda, 0xd6, 255),
             tertiary: Color::rgba(0x7d, 0xd2, 0xc9, 255),
             dark: true,
-            icon_theme: "sharkshell-material".to_string(),
             transparent: false,
             transparency_amount: 0.15,
             corner: 16.0,
@@ -1559,11 +1557,6 @@ impl DaemonState {
         if let Some(ratio) = msg.get("coverRatio") {
             let parsed = ratio.as_f64().filter(|value| value.is_finite()).unwrap_or(0.0);
             self.theme.cover_ratio = if parsed > 0.0 { parsed } else { 1.0 };
-        }
-        if let Some(theme) = msg.get("iconTheme").and_then(Value::as_str) {
-            if !theme.is_empty() {
-                self.theme.icon_theme = theme.to_string();
-            }
         }
         self.refresh_bg_alpha();
     }

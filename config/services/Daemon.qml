@@ -137,9 +137,6 @@ Singleton {
   property bool perfHasPerformance: false
   property bool perfDegraded: false
   readonly property string perfModeName: root.perfMode === "performance" ? "Performance" : (root.perfMode === "power-saver" ? "Power Saver" : "Balanced")
-  property string iconThemeDefault: "sharkshell-material"
-  property var iconThemeThemes: []
-  property string iconThemeCurrent: "sharkshell-material"
   property string visualizerMode: "bars"
   property int visualizerBars: 48
   property int visualizerWidth: 140
@@ -515,65 +512,6 @@ Singleton {
       root.overviewOpen = !!event.OverviewOpenedOrClosed.is_open
     }
     root.niriEvent(event)
-  }
-
-  function iconThemeNormalize(value) {
-    const name = String(value || "").trim()
-    return name === "" ? root.iconThemeDefault : name
-  }
-
-  function parseIconThemes(text) {
-    const list = []
-    const lines = String(text || "").split("\n")
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-      if (line.length === 0)
-        continue
-      const parts = line.split("\t")
-      if (parts.length < 2)
-        continue
-      const id = parts[0].trim()
-      const name = parts[1].trim() || id
-      if (id !== "")
-        list.push({ id: id, name: name })
-    }
-    list.sort((a, b) => {
-      if (a.id === root.iconThemeDefault)
-        return -1
-      if (b.id === root.iconThemeDefault)
-        return 1
-      return a.name.localeCompare(b.name)
-    })
-    root.iconThemeThemes = list
-  }
-
-  function setIconTheme(name) {
-    const value = root.iconThemeNormalize(name)
-    root.iconThemeCurrent = value
-    root.settingsSet("appearance", "iconTheme", value)
-    root.send({ op: "theme.setIconTheme", theme: value })
-  }
-
-  function cycleIconTheme() {
-    if (root.iconThemeThemes.length === 0) {
-      root.setIconTheme(root.iconThemeCurrent)
-      return
-    }
-    let idx = -1
-    for (let i = 0; i < root.iconThemeThemes.length; i++) {
-      if (root.iconThemeThemes[i].id === root.iconThemeCurrent) {
-        idx = i
-        break
-      }
-    }
-    const next = root.iconThemeThemes[(idx + 1) % root.iconThemeThemes.length]
-    if (next)
-      root.setIconTheme(next.id)
-  }
-
-  function rescanIconThemes() {
-    if (!iconThemeScan.running)
-      iconThemeScan.running = true
   }
 
   function perfSetMode(mode) {
@@ -1260,7 +1198,6 @@ Singleton {
           root.settingsRevision = Number(msg.revision) || 0
         if (msg.data && typeof msg.data === "object")
           root.settingsData = msg.data
-        root.iconThemeCurrent = root.iconThemeNormalize(root.settingsValue("appearance", "iconTheme", root.iconThemeDefault))
         root.settingsReloaded()
         return
       }
@@ -1494,8 +1431,6 @@ Singleton {
         return
       }
       if (msg.type === "theme") {
-        if (msg.iconTheme !== undefined)
-          root.iconThemeCurrent = root.iconThemeNormalize(msg.iconTheme)
         if (msg.roles && typeof msg.roles === "object")
           root.themeRoles = msg.roles
         if (msg.darkMode !== undefined)
@@ -1696,31 +1631,10 @@ Singleton {
     onTriggered: if (!niriFallback.running) niriFallback.running = true
   }
 
-  Process {
-    id: iconThemeScan
-    running: false
-    command: ["sh", "-c",
-      "for dir in \"${XDG_DATA_HOME:-$HOME/.local/share}/icons\" \"$HOME/.icons\" /usr/share/icons /run/current-system/sw/share/icons; do "
-      + "[ -d \"$dir\" ] || continue; "
-      + "for f in \"$dir\"/*/index.theme; do "
-      + "[ -f \"$f\" ] || continue; "
-      + "grep -q '^Directories=' \"$f\" || continue; "
-      + "id=$(basename \"$(dirname \"$f\")\"); "
-      + "name=$(sed -n 's/^Name=//p' \"$f\" | head -n1); "
-      + "[ -n \"$name\" ] || name=\"$id\"; "
-      + "printf '%s\\t%s\\n' \"$id\" \"$name\"; "
-      + "done; "
-      + "done | awk -F '\\t' '!seen[$1]++'"]
-    stdout: StdioCollector {
-      onStreamFinished: root.parseIconThemes(text())
-    }
-  }
-
   Component.onCompleted: {
     socket.connected = true
     root.send({ op: "apps.refresh" })
     root.mediaSyncArt(true)
-    root.iconThemeCurrent = root.iconThemeNormalize(root.settingsValue("appearance", "iconTheme", root.iconThemeDefault))
   }
 
   Timer {

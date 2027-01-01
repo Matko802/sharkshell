@@ -87,7 +87,6 @@ pub fn defaults() -> Value {
             "lockWallpaperPosition": { "x": 0.5, "y": 0.5 },
             "pauseWallpaper": "off",
             "darkMode": true,
-            "iconTheme": "sharkshell-material",
             "blurRadius": 16.0,
             "cornerRadius": 16.0,
             "transparency": false,

@@ -3,6 +3,7 @@ use std::fs;
 use std::path::Path;
 
 pub const THEME_VERSION: &str = "4";
+pub(crate) const MATERIAL_ICON_THEME: &str = "sharkshell-material";
 const MATERIAL_FONT: &[u8] = include_bytes!("../fonts/material-icons.ttf");
 
 const MATERIAL_THEME_ICONS: &[(&str, &str, u32)] = &[

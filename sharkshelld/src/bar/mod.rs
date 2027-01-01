@@ -1285,7 +1285,7 @@ impl App {
         session_lock_manager: Option<ExtSessionLockManagerV1>,
         event_tx: channel::Sender<AppEvent>,
     ) -> Self {
-        let icons = IconCache::new(DaemonState::default().theme.icon_theme);
+        let icons = IconCache::new();
         let mut app = App {
             registry_state,
             output_state,
@@ -1470,8 +1470,6 @@ impl App {
     fn resolve_tray_views(&mut self) {
         let scale = self.max_scale();
         let px = (16.0 * scale).round().max(1.0) as u32;
-        let theme = self.state.theme.icon_theme.clone();
-        self.icons.set_theme(theme);
         let mut views = Vec::new();
         for item in &self.tray_items {
             if item.passive {
@@ -6228,7 +6226,6 @@ impl App {
                 let theme_like = matches!(kind, "theme" | "transparency" | "corner");
                 let old_launcher_open = self.state.ui.launcher_open;
                 let old_launcher_pending = self.state.ui.launcher_close_pending;
-                let old_theme_icon = self.state.theme.icon_theme.clone();
                 let old_theme = theme_like.then(|| self.state.theme.clone());
                 let old_ui = (kind == "bar_ui").then(|| self.state.ui.clone());
                 let old_net = (kind == "net").then(|| self.state.net_fingerprint());
@@ -6281,7 +6278,6 @@ impl App {
                 let theme_changed = old_theme
                     .as_ref()
                     .is_some_and(|old| old != &self.state.theme);
-                let theme_icon_changed = self.state.theme.icon_theme != old_theme_icon;
                 let ui_changed = old_ui
                     .as_ref()
                     .is_some_and(|old| old != &self.state.ui);
@@ -6389,10 +6385,6 @@ impl App {
                     }
                 }
                 if state_changed && !media_position_only {
-                    if theme_icon_changed {
-                        self.icons.clear();
-                        self.resolve_tray_views();
-                    }
                     if self.state.locked != old_lock {
                         self.lock_sync_state(qh);
                         self.update_vis_wanted();

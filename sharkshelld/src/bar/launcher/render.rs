@@ -1119,7 +1119,7 @@ mod tests {
     fn draw_launcher_renders_pin_hover_and_selection() {
         let now = base();
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = test_theme();
         let mut state = state_with(vec![result("a", "A"), result("b", "B")], now);
         state.hover = Some(1);
@@ -1232,7 +1232,7 @@ mod tests {
     fn scaled_list_clip_covers_full_row() {
         let now = base();
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = test_theme();
         let state = state_with(vec![result("a", "Alpha")], now);
         let (pixmap, layout) = draw_launcher(
@@ -1268,7 +1268,7 @@ mod tests {
     fn draw_launcher_handles_empty_missing_icon_and_zero_size() {
         let now = base();
         let fonts = Fonts::load();
-        let mut icons = IconCache::new("sharkshell-material".to_string());
+        let mut icons = IconCache::new();
         let theme = test_theme();
         let mut state = state_with(
             vec![LauncherResult {

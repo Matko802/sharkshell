@@ -10,6 +10,7 @@ use fontdue::{Font, FontSettings, Metrics};
 use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
 use crate::bar::model::Color;
+use crate::icons::MATERIAL_ICON_THEME;
 
 const MATERIAL_FONT_BYTES: &[u8] = include_bytes!("../../fonts/material-icons.ttf");
 const MATERIAL_OUTLINED_FONT_BYTES: &[u8] = include_bytes!("../../fonts/material-icons-outlined.otf");
@@ -313,41 +314,22 @@ pub struct TrayIconSource {
 }
 
 pub struct IconCache {
-    by_name: HashMap<(String, u32, String), Option<Rc<Pixmap>>>,
+    by_name: HashMap<(String, u32), Option<Rc<Pixmap>>>,
     symbols: HashMap<(String, u32, u32), Option<Rc<Pixmap>>>,
     by_path: HashMap<(String, u32), Option<Rc<Pixmap>>>,
     theme_index: HashMap<String, HashMap<String, PathBuf>>,
     desktop_icon: HashMap<String, Option<String>>,
-    theme_name: String,
 }
 
 impl IconCache {
-    pub fn new(theme_name: String) -> Self {
+    pub fn new() -> Self {
         IconCache {
             by_name: HashMap::new(),
             symbols: HashMap::new(),
             by_path: HashMap::new(),
             theme_index: HashMap::new(),
             desktop_icon: HashMap::new(),
-            theme_name,
         }
-    }
-
-    pub fn set_theme(&mut self, theme: String) {
-        if self.theme_name != theme {
-            self.theme_name = theme;
-            self.by_name.clear();
-            self.by_name.shrink_to_fit();
-        }
-    }
-
-    pub fn clear(&mut self) {
-        self.by_name.clear();
-        self.by_name.shrink_to_fit();
-        self.symbols.clear();
-        self.symbols.shrink_to_fit();
-        self.by_path.clear();
-        self.by_path.shrink_to_fit();
     }
 
     pub fn symbol_pixmap(&mut self, name: &str, px: u32, color: Color) -> Option<Rc<Pixmap>> {
@@ -377,7 +359,7 @@ impl IconCache {
         if name.is_empty() {
             return None;
         }
-        let key = (name.to_string(), px, self.theme_name.clone());
+        let key = (name.to_string(), px);
         if let Some(cached) = self.by_name.get(&key) {
             return cached.clone();
         }
@@ -464,7 +446,7 @@ impl IconCache {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         let mut queue: VecDeque<String> = VecDeque::new();
-        queue.push_back(self.theme_name.clone());
+        queue.push_back(MATERIAL_ICON_THEME.to_string());
         let mut fallback_added = false;
         loop {
             let Some(theme) = queue.pop_front() else {
@@ -472,7 +454,7 @@ impl IconCache {
                     break;
                 }
                 fallback_added = true;
-                for fallback in ["sharkshell-material", "Adwaita", "hicolor"] {
+                for fallback in [MATERIAL_ICON_THEME, "Adwaita", "hicolor"] {
                     if !seen.contains(fallback) {
                         queue.push_back(fallback.to_string());
                     }
