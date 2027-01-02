@@ -1,7 +1,8 @@
-{ pkgs }:
+{ pkgs, sourceOnly ? false }:
 let
   version = (pkgs.lib.importTOML ./sharkshelld/Cargo.toml).package.version;
-  depsSrc = pkgs.runCommand "source" { } ''
+  sourceAttrs = pkgs.lib.optionalAttrs sourceOnly { allowSubstitutes = false; };
+  depsSrc = pkgs.runCommand "source" sourceAttrs ''
     mkdir -p $out/src
     cp ${./sharkshelld/Cargo.toml} $out/Cargo.toml
     cp ${./sharkshelld/Cargo.lock} $out/Cargo.lock
@@ -10,14 +11,14 @@ let
     printf 'fn main() {}\n' > $out/src/colors.rs
     printf 'fn main() {}\n' > $out/src/gamescope_clipboard.rs
   '';
-  appSrc = pkgs.runCommand "source" { } ''
+  appSrc = pkgs.runCommand "source" sourceAttrs ''
     mkdir -p $out/fonts
     cp ${./sharkshelld/Cargo.toml} $out/Cargo.toml
     cp ${./sharkshelld/Cargo.lock} $out/Cargo.lock
     cp -r ${./sharkshelld/src} $out/src
     cp ${./config/fonts/material-icons.ttf} $out/fonts/material-icons.ttf
   '';
-  deps = pkgs.rustPlatform.buildRustPackage {
+  deps = pkgs.rustPlatform.buildRustPackage ({
     pname = "sharkshelld-deps";
     inherit version;
     src = depsSrc;
@@ -29,9 +30,9 @@ let
       mkdir -p $out
       cp -r target/. $out/
     '';
-  };
+  } // sourceAttrs);
 in
-pkgs.rustPlatform.buildRustPackage {
+pkgs.rustPlatform.buildRustPackage ({
   pname = "sharkshelld";
   inherit version;
 
@@ -59,4 +60,4 @@ pkgs.rustPlatform.buildRustPackage {
     platforms = pkgs.lib.platforms.linux;
     mainProgram = "sharkshelld";
   };
-}
+} // sourceAttrs)

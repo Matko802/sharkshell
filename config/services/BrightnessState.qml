@@ -1,7 +1,7 @@
 pragma Singleton
 import QtQuick
 import Quickshell
-import Quickshell.Io
+import qs.services
 
 Scope {
   id: root
@@ -9,35 +9,40 @@ Scope {
   property bool available: false
   property string device: ""
   property real bright: -1
+  property bool keyboardAvailable: false
+  property real keyboardBright: -1
 
   function set(p) {
-    if (!root.available)
-      return
-    if (setProc.running)
-      return
-    setProc.pct = Math.round(Math.min(1, Math.max(0, p)) * 100)
-    setProc.command = root.setCommand(setProc.pct)
-    setProc.running = true
+    const v = Math.min(1, Math.max(0, p))
+    root.bright = v
+    Daemon.send({ op: "brightness.set", value: v })
   }
 
-  function setCommand(pct) {
-    const dev = root.device
-    let s = "if command -v brightnessctl >/dev/null 2>&1; then"
-    s += " brightnessctl --quiet set " + pct + "%;"
-    s += " elif [ -n \"" + dev + "\" ]; then"
-    s += " m=$(cat /sys/class/backlight/" + dev + "/max_brightness 2>/dev/null);"
-    s += " v=$((m * " + pct + " / 100));"
-    s += " [ \"$v\" -lt 1 ] && v=1;"
-    s += " busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager SetBrightness ssu backlight \"" + dev + "\" \"$v\";"
-    s += " fi"
-    return ["bash", "-c", s]
+  function setKeyboard(p) {
+    const v = Math.min(1, Math.max(0, p))
+    root.keyboardBright = v
+    Daemon.send({ op: "keyboard_brightness.set", value: v })
+  }
+
+  function stepKeyboard(delta) {
+    Daemon.send({ op: "keyboard_brightness.step", delta: Math.round(delta) })
+  }
+
+  function resetKeyboard() {
+    root.setKeyboard(1)
   }
 
   function apply() {
     root.available = SystemStats.backlightAvailable
     root.device = SystemStats.backlightDevice
-    root.bright = SystemStats.backlightMax > 0 && SystemStats.backlightValue >= 0
-      ? Math.min(1, Math.max(0, SystemStats.backlightValue / SystemStats.backlightMax))
+    root.bright = SystemStats.backlightBright >= 0
+      ? Math.min(1, Math.max(0, SystemStats.backlightBright))
+      : (SystemStats.backlightMax > 0 && SystemStats.backlightValue >= 0
+        ? Math.min(1, Math.max(0, SystemStats.backlightValue / SystemStats.backlightMax))
+        : -1)
+    root.keyboardAvailable = SystemStats.keyboardAvailable
+    root.keyboardBright = SystemStats.keyboardBright >= 0
+      ? Math.min(1, Math.max(0, SystemStats.keyboardBright))
       : -1
   }
 
@@ -48,8 +53,5 @@ Scope {
     }
   }
 
-  Process {
-    id: setProc
-    property int pct: 50
-  }
+  Component.onCompleted: root.apply()
 }

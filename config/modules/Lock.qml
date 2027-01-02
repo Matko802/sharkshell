@@ -36,7 +36,12 @@ Scope {
         property bool uiVisible: true
         property string lockWallpaper: WallpaperState.effectiveLockPath
         property bool menuOpen: false
+        property bool showPassword: false
         readonly property bool contentShown: surf.uiVisible
+        onContentShownChanged: {
+          if (!surf.contentShown)
+            surf.dismissOsds()
+        }
         readonly property bool liquidCover: VisualizerState.followMusic && DynamicTheme.coverPath !== "" && WallpaperState.lockPath === ""
         readonly property bool liquidReady: lockLiquidLoader.item ? lockLiquidLoader.item.ready : false
 
@@ -44,6 +49,7 @@ Scope {
           if (LockState.locked) {
             surf.uiVisible = true
             surf.menuOpen = false
+            surf.showPassword = false
             PowerState.forceClose()
             passwordBox.text = ""
             lockContext.currentText = ""
@@ -62,7 +68,15 @@ Scope {
         function goIdle() {
           surf.uiVisible = false
           surf.menuOpen = false
+          surf.showPassword = false
+          surf.dismissOsds()
           PowerState.forceClose()
+        }
+
+        function dismissOsds() {
+          lockVolume.shown = false
+          lockBrightness.shown = false
+          lockKeyboard.shown = false
         }
 
         function openMenu(section) {
@@ -271,7 +285,10 @@ Scope {
               TextInput {
                 id: passwordBox
                 anchors.fill: parent
-                anchors.margins: 10
+                anchors.leftMargin: 10
+                anchors.rightMargin: 36
+                anchors.topMargin: 10
+                anchors.bottomMargin: 10
                 verticalAlignment: TextInput.AlignVCenter
                 color: M3.surfaceOn
                 font.pixelSize: 14
@@ -281,7 +298,7 @@ Scope {
                 clip: true
                 focus: true
                 enabled: !lockContext.unlockInProgress
-                echoMode: TextInput.Password
+                echoMode: surf.showPassword ? TextInput.Normal : TextInput.Password
                 inputMethodHints: Qt.ImhSensitiveData
 
                 onTextChanged: {
@@ -302,6 +319,39 @@ Scope {
 
                   function onCurrentTextChanged() {
                     passwordBox.text = lockContext.currentText;
+                  }
+                }
+              }
+
+              Rectangle {
+                id: passwordToggle
+                width: 28
+                height: 28
+                anchors.right: parent.right
+                anchors.rightMargin: 4
+                anchors.verticalCenter: parent.verticalCenter
+                radius: Math.min(width / 2, M3.shapeFull)
+                color: toggleMouse.containsMouse ? M3.alpha(M3.surfaceVariantOn, 0.14) : "transparent"
+
+                QIcon {
+                  anchors.centerIn: parent
+                  name: surf.showPassword ? "eye-off" : "eye"
+                  size: 18
+                  color: surf.showPassword ? M3.primary : (toggleMouse.containsMouse ? M3.surfaceOn : M3.surfaceVariantOn)
+                }
+
+                MouseArea {
+                  id: toggleMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  enabled: !lockContext.unlockInProgress
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: {
+                    if (lockContext.unlockInProgress)
+                      return
+                    surf.showPassword = !surf.showPassword
+                    passwordBox.forceActiveFocus()
+                    surf.wake()
                   }
                 }
               }
@@ -389,33 +439,60 @@ Scope {
 
         VolumeCard {
           id: lockVolume
+          kind: "volume"
           anchors.horizontalCenter: parent.horizontalCenter
           anchors.bottom: parent.bottom
+        }
 
-          Connections {
-            target: Audio
-            function onVolChanged() {
-              if (LockState.locked && surf.contentShown) {
-                lockVolume.show()
-                if (ControlState.sliderDrags === 0)
-                  Audio.playVolumeSound()
-              }
-            }
-            function onMutedChanged() {
-              if (LockState.locked && surf.contentShown) {
-                lockVolume.show()
-                if (ControlState.sliderDrags === 0)
-                  Audio.playVolumeSound()
-              }
+        VolumeCard {
+          id: lockBrightness
+          kind: "brightness"
+          anchors.horizontalCenter: parent.horizontalCenter
+          anchors.bottom: parent.bottom
+        }
+
+        VolumeCard {
+          id: lockKeyboard
+          kind: "keyboard"
+          anchors.horizontalCenter: parent.horizontalCenter
+          anchors.bottom: parent.bottom
+        }
+
+        Connections {
+          target: Audio
+          function onVolChanged() {
+            if (LockState.locked && surf.contentShown) {
+              lockVolume.show()
+              if (ControlState.sliderDrags === 0)
+                Audio.playVolumeSound()
             }
           }
-
-          Connections {
-            target: LockState
-            function onLockedChanged() {
-              if (!LockState.locked)
-                lockVolume.shown = false
+          function onMutedChanged() {
+            if (LockState.locked && surf.contentShown) {
+              lockVolume.show()
+              if (ControlState.sliderDrags === 0)
+                Audio.playVolumeSound()
             }
+          }
+        }
+
+        Connections {
+          target: BrightnessState
+          function onBrightChanged() {
+            if (LockState.locked && surf.contentShown && BrightnessState.available)
+              lockBrightness.show()
+          }
+          function onKeyboardBrightChanged() {
+            if (LockState.locked && surf.contentShown && BrightnessState.keyboardAvailable)
+              lockKeyboard.show()
+          }
+        }
+
+        Connections {
+          target: LockState
+          function onLockedChanged() {
+            if (!LockState.locked)
+              surf.dismissOsds()
           }
         }
 
@@ -448,19 +525,29 @@ Scope {
         }
 
         Connections {
+          target: lockContext
+          function onFailed() {
+            surf.showPassword = false
+          }
+        }
+
+        Connections {
           target: LockState
           function onLockedChanged() {
             if (LockState.locked) {
               surf.uiVisible = true
               surf.menuOpen = false
+              surf.showPassword = false
               PowerState.forceClose()
               passwordBox.text = ""
               lockContext.currentText = ""
               idleTimer.restart()
             } else {
+              surf.showPassword = false
               passwordBox.text = ""
               lockContext.currentText = ""
               idleTimer.stop()
+              surf.dismissOsds()
               PowerState.forceClose()
             }
           }

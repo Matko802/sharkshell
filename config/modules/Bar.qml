@@ -137,10 +137,26 @@ Item {
 
         Item { Layout.preferredWidth: 18; Layout.preferredHeight: 18; QIcon { anchors.centerIn: parent; name: Audio.icon; size: 18; color: (root.qsHover && !root.menuOpen) ? Theme.bg : Theme.fg } }
         Item { Layout.preferredWidth: 18; Layout.preferredHeight: 18; QIcon { anchors.centerIn: parent; name: Network.online ? Network.icon : "wifi-off"; size: 18; color: (root.qsHover && !root.menuOpen) ? Theme.bg : (Network.online ? Theme.fg : Theme.muted2) } }
-        Item {
-          Layout.preferredWidth: 18; Layout.preferredHeight: 18
-          visible: bat.batName !== ""
-          QIcon { anchors.centerIn: parent; name: bat.batName; size: 18; color: (root.qsHover && !root.menuOpen) ? Theme.bg : Theme.fg }
+        Row {
+          Layout.preferredHeight: 18
+          Layout.alignment: Qt.AlignVCenter
+          spacing: 4
+          visible: bat.present
+          QIcon {
+            anchors.verticalCenter: parent.verticalCenter
+            name: bat.batName
+            size: 18
+            color: (root.qsHover && !root.menuOpen) ? Theme.bg : (bat.charging ? Theme.primary : (bat.low ? Theme.error : Theme.fg))
+          }
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            text: bat.percent + "%"
+            visible: bat.present
+            color: (root.qsHover && !root.menuOpen) ? Theme.bg : (bat.charging ? Theme.primary : (bat.low ? Theme.error : Theme.fg))
+            font.family: Theme.fontFamily
+            font.pixelSize: 12
+            font.features: ({ "tnum": 1 })
+          }
         }
       }
 
@@ -308,21 +324,72 @@ Item {
   }
 
   component Battery: Item {
-    readonly property string batName: {
-      try {
-        const dev = UPower.displayDevice
-        if (!dev || !dev.ready || !dev.isLaptopBattery)
-          return ""
-        const p = Math.max(0, Math.min(100, Math.round(dev.percentage * 100)))
-        const lv = Math.floor(p / 10) * 10
-        if (dev.state === UPowerDeviceState.Charging && lv < 100)
-          return "bat-" + lv + "-chg"
-        if (dev.state === UPowerDeviceState.FullyCharged)
-          return "bat-charged"
-        return "bat-" + lv
-      } catch (e) {
+    id: battery
+
+    property bool warned: false
+
+    readonly property var dev: {
+      try { return UPower.displayDevice } catch (e) { return null }
+    }
+    readonly property bool present: !!(dev && dev.ready && dev.isLaptopBattery)
+    readonly property int percent: {
+      if (!present)
+        return 0
+      return Math.max(0, Math.min(100, Math.round(dev.percentage * 100)))
+    }
+    readonly property string status: {
+      if (!present)
         return ""
+      if (dev.state === UPowerDeviceState.Charging)
+        return "Charging"
+      if (dev.state === UPowerDeviceState.FullyCharged)
+        return "Full"
+      if (dev.state === UPowerDeviceState.Discharging)
+        return "Discharging"
+      if (dev.state === UPowerDeviceState.Empty)
+        return "Empty"
+      if (dev.state === UPowerDeviceState.PendingCharge)
+        return "PendingCharge"
+      return "Unknown"
+    }
+    readonly property bool charging: status === "Charging"
+    readonly property bool low: present && percent <= 20 && status !== "Full"
+    readonly property string batName: {
+      if (!present)
+        return ""
+      const lv = Math.floor(percent / 10) * 10
+      if (charging && lv < 100)
+        return "bat-" + lv + "-chg"
+      if (status === "Full")
+        return "bat-charged"
+      return "bat-" + lv
+    }
+
+    function checkWarning() {
+      if (!present) {
+        warned = false
+        return
       }
+      const lowNow = percent <= 20 && status !== "Charging" && status !== "Full"
+      if (!lowNow) {
+        warned = false
+        return
+      }
+      if (warned)
+        return
+      warned = true
+      NotificationServer.send("SharkShell", "battery-caution", "Battery low", "Plug in your charger. Battery is at " + percent + "%.", 2, 0)
+    }
+
+    onPercentChanged: checkWarning()
+    onStatusChanged: checkWarning()
+    onPresentChanged: checkWarning()
+
+    Timer {
+      interval: 1000
+      running: battery.present
+      repeat: true
+      onTriggered: battery.checkWarning()
     }
   }
 
@@ -388,19 +455,64 @@ Item {
       root.lastSound = 0
       root.lastFrame = 0
       root.lastRestart = Date.now()
-      visProc.running = false
-      restartTimer.restart()
+      if (root.visWanted)
+        VisualizerState.refreshStream(true)
+    }
+
+    function handleFrame(raw) {
+      if (!root.visWanted || !raw)
+        return
+      const arr = []
+      for (let i = 0; i < raw.length; i++) {
+        const v = Number(raw[i])
+        if (!isNaN(v)) arr.push(Util.clampPct(v))
+      }
+      if (arr.length === 0) return
+      const now = Date.now()
+      root.lastFrame = now
+      const silent = root.frameSilent(arr)
+      if (silent && !root.hasAudio) return
+      if (silent) {
+        if (root.lastSound > 0 && now - root.lastSound > root.silenceMs && !hideTimer.running)
+          hideTimer.restart()
+        return
+      }
+      hideTimer.stop()
+      root.lastSound = now
+      root.noteSignal()
+      if (now - root.lastDisplay < root.displayInterval) return
+      root.lastDisplay = now
+      if (VisualizerState.mode === "wave") {
+        root.waveLevels = VisualizerState.stabilize(root.waveLevels, arr)
+        var history = root.waveHistory.concat(root.waveLevels)
+        if (history.length > root.historyCap)
+          history = history.slice(history.length - root.historyCap)
+        root.waveHistory = history
+      } else {
+        root.levels = arr
+      }
     }
 
     onVisWantedChanged: {
-      if (!root.visWanted) {
+      if (root.visWanted) {
+        root.lastFrame = 0
+        root.lastRestart = Date.now()
+        VisualizerState.acquireVisualizer("bar")
+      } else {
         hideTimer.stop()
         root.clearVisual()
         root.hasAudio = false
         root.lastSound = 0
-        visProc.running = false
+        VisualizerState.releaseVisualizer("bar")
       }
     }
+
+    Component.onCompleted: {
+      if (root.visWanted)
+        VisualizerState.acquireVisualizer("bar")
+    }
+
+    Component.onDestruction: VisualizerState.releaseVisualizer("bar")
 
     Timer {
       interval: 1000
@@ -423,22 +535,14 @@ Item {
       onTriggered: {
         if (!root.visWanted) return
         const now = Date.now()
-        if (!visProc.running) {
-          if (now - root.lastRestart < 1000) return
-          root.lastRestart = now
-          visProc.running = true
+        if (root.lastFrame === 0) {
+          if (now - root.lastRestart > 3000)
+            root.restartVis()
           return
         }
-        if (root.lastFrame > 0 && now - root.lastFrame > 5000 && now - root.lastRestart > 5000)
+        if (now - root.lastFrame > 5000 && now - root.lastRestart > 5000)
           root.restartVis()
       }
-    }
-
-    Timer {
-      id: restartTimer
-      interval: 200
-      repeat: false
-      onTriggered: if (root.visWanted) visProc.running = true
     }
 
     Timer {
@@ -452,50 +556,6 @@ Item {
       }
     }
 
-    Process {
-      id: visProc
-      command: Daemon.guarded(["sh", "-c", VisualizerState.command(VisualizerState.mode, root.topBars)])
-      onStarted: root.lastFrame = Date.now()
-      onExited: {
-        hideTimer.stop()
-        root.clearVisual()
-      }
-      stdout: SplitParser {
-        onRead: data => {
-          const parts = String(data).split(";")
-          const arr = []
-          for (let i = 0; i < parts.length; i++) {
-            const v = parseInt(parts[i], 10)
-            if (!isNaN(v)) arr.push(Util.clampPct(v))
-          }
-          if (arr.length === 0) return
-          const now = Date.now()
-          root.lastFrame = now
-          const silent = root.frameSilent(arr)
-          if (silent && !root.hasAudio) return
-          if (silent) {
-            if (root.lastSound > 0 && now - root.lastSound > root.silenceMs && !hideTimer.running)
-              hideTimer.restart()
-            return
-          }
-          hideTimer.stop()
-          root.lastSound = now
-          root.noteSignal()
-          if (now - root.lastDisplay < root.displayInterval) return
-          root.lastDisplay = now
-          if (VisualizerState.mode === "wave") {
-            root.waveLevels = VisualizerState.stabilize(root.waveLevels, arr)
-            var history = root.waveHistory.concat(root.waveLevels)
-            if (history.length > root.historyCap)
-              history = history.slice(history.length - root.historyCap)
-            root.waveHistory = history
-          } else {
-            root.levels = arr
-          }
-        }
-      }
-    }
-
     Connections {
       target: VisualizerState
       function onModeChanged() {
@@ -506,6 +566,9 @@ Item {
       }
       function onFpsChanged() {
         root.restartVis()
+      }
+      function onFrame(arr) {
+        root.handleFrame(arr)
       }
     }
 

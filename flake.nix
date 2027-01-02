@@ -1,6 +1,11 @@
 {
   description = "sharkshell - Quickshell desktop shell backed by a native Rust daemon";
 
+  nixConfig = {
+    extra-substituters = [ "https://matko802.cachix.org" ];
+    extra-trusted-public-keys = [ "matko802.cachix.org-1:XgfwWEXjAMFMhj2ukAN/33IHbXAmJj3A/LPJ4xdgFSk=" ];
+  };
+
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
     qtengine = {
@@ -19,10 +24,12 @@
       packages = forAllSystems (pkgs:
         let
           sharkshellPkgs = pkgs.callPackage ./packaging.nix { };
+          sharkshellSourcePkgs = pkgs.callPackage ./packaging.nix { sourceOnly = true; };
           sharkshelld = pkgs.callPackage ./sharkshelld.nix { };
         in {
           default = sharkshellPkgs.sharkshell;
           sharkshell = sharkshellPkgs.sharkshell;
+          from-source = sharkshellSourcePkgs.sharkshell;
           sharkshell-config = sharkshellPkgs.qsConfig;
           shark-colors = sharkshellPkgs.sharkColorsBin;
           sharkshelld = sharkshelld;
@@ -43,6 +50,9 @@
             quickshell
             rustc
             cargo
+            pkg-config
+            cmake
+            nasm
           ];
         };
       });

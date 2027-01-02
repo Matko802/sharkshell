@@ -108,6 +108,7 @@ Singleton {
     "bat-100-chg": 0xE1A3,
     "bat-charged": 0xE1A3,
     "bat-caution": 0xE19C,
+    "battery-caution": 0xE19C,
     "error": 0xE000,
     "logout": 0xE9BA,
     "opacity": 0xE91C,
@@ -133,7 +134,9 @@ Singleton {
     "dark-mode": 0xE51C,
     "light-mode": 0xE518,
     "bar-chart": 0xE26B,
-    "graphic-eq": 0xE1B8
+    "graphic-eq": 0xE1B8,
+    "keyboard": 0xE312,
+    "link-off": 0xE16F,
   })
 
   readonly property var outlined: ({

@@ -12,6 +12,7 @@ Scope {
 
   property int meaningfulCount: 0
   property int revision: 0
+  property int _localSeq: -1
 
   function isMeaningful(n) {
     if (!n) return false
@@ -118,6 +119,33 @@ Scope {
       }
       addPopup(notif)
     }
+  }
+
+  function send(appName, appIcon, summary, body, urgency, expireTimeout) {
+    const id = root._localSeq--
+    const notif = {
+      id: id,
+      appName: appName || "",
+      desktopEntry: "",
+      appIcon: appIcon || "",
+      summary: summary || "",
+      body: body || "",
+      urgency: urgency === undefined ? 1 : urgency,
+      expireTimeout: expireTimeout === undefined ? 0 : expireTimeout,
+      image: "",
+      actions: [],
+      local: true,
+      dismiss: function() {}
+    }
+    root.notifications = [notif, ...root.notifications.filter(n => n && n.id !== id)]
+    root.meaningfulCount = root.notifications.length
+    root.centerInsert(notif)
+    if ((root.dnd && notif.urgency !== NotificationUrgency.Critical) || ControlState.open || ClockState.open || SettingsState.open) {
+      root.hiddenToasts = [...root.hiddenToasts, id]
+      return id
+    }
+    root.addPopup(notif)
+    return id
   }
 
   function addPopup(notif) {

@@ -21,7 +21,10 @@ Scope {
   property bool followMusic: false
   property bool sharkvisAvailable: false
   property bool cavaAvailable: false
+  property bool builtinAvailable: false
   property bool backendsChecked: false
+  property var owners: ({})
+  signal frame(var arr)
   readonly property bool visualizerAvailable: root.sharkvisAvailable || root.cavaAvailable
   readonly property var modes: ["bars", "wave", "oscilloscope"]
   readonly property var barOptions: [24, 32, 48, 64]
@@ -155,8 +158,37 @@ Scope {
     return sharkvis + "; " + cava + "; exit 0"
   }
   function checkBackends() {
-    if (!root.backendsChecked && !backendCheck.running)
-      backendCheck.running = true
+    if (root.builtinAvailable || root.backendsChecked || backendCheck.running)
+      return
+    backendCheck.running = true
+  }
+  function hasOwners() {
+    return Object.keys(root.owners).length > 0
+  }
+  function refreshStream(force) {
+    if (!root.hasOwners())
+      return
+    Daemon.send({
+      op: "visualizer.streamStart",
+      consumer: "qml",
+      mode: root.mode,
+      bars: root.bars,
+      fps: root.renderFps,
+      force: !!force
+    })
+  }
+  function acquireVisualizer(owner) {
+    if (root.owners[owner])
+      return
+    root.owners[owner] = true
+    root.refreshStream()
+  }
+  function releaseVisualizer(owner) {
+    if (!root.owners[owner])
+      return
+    delete root.owners[owner]
+    if (!root.hasOwners())
+      Daemon.send({ op: "visualizer.streamStop", consumer: "qml" })
   }
   function setTopbar(v) {
     root.topbar = !!v
@@ -182,6 +214,24 @@ Scope {
   Connections {
     target: SettingsStore
     function onReloaded() { root.loadFromSettings() }
+  }
+
+  Connections {
+    target: Daemon
+    function onMessage(msg) {
+      if (!msg)
+        return
+      if (msg.type === "visualizer") {
+        if (msg.sharkvis_available !== undefined) {
+          root.builtinAvailable = !!msg.sharkvis_available
+          root.backendsChecked = true
+          root.sharkvisAvailable = root.builtinAvailable
+          root.cavaAvailable = root.builtinAvailable ? false : root.cavaAvailable
+        }
+      } else if (msg.type === "visualizer_frame") {
+        root.frame(msg.data)
+      }
+    }
   }
 
   Component.onCompleted: {
@@ -214,10 +264,11 @@ Scope {
     }
     onExited: {
       root.backendsChecked = true
-      root.sharkvisAvailable = root.foundSharkvis
-      root.cavaAvailable = root.foundCava
+      root.sharkvisAvailable = root.builtinAvailable || root.foundSharkvis
+      root.cavaAvailable = root.builtinAvailable ? false : root.foundCava
     }
   }
-  onBarsChanged: cavaConfFile.setText(root.cavaConfText())
-  onFpsChanged: cavaConfFile.setText(root.cavaConfText())
+  onModeChanged: root.refreshStream()
+  onBarsChanged: { cavaConfFile.setText(root.cavaConfText()); root.refreshStream() }
+  onFpsChanged: { cavaConfFile.setText(root.cavaConfText()); root.refreshStream() }
 }

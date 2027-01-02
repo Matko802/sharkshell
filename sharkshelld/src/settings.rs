@@ -51,6 +51,7 @@ pub fn defaults() -> Value {
         },
         "power": {
             "profile": "balanced",
+            "keyboardBrightness": -1.0,
             "lockTimeout": 300,
             "screenOffDelay": 300,
             "lockedScreenOffDelay": 60,
@@ -75,6 +76,9 @@ pub fn defaults() -> Value {
         },
         "wallpaperPicker": {
             "directories": "",
+        },
+        "system": {
+            "renderer": "auto",
         },
     })
 }

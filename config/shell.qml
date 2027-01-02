@@ -4,7 +4,6 @@ import Quickshell.Wayland
 import QtQuick
 import QtQuick.Window
 import QtQuick.Layouts
-import QtQuick.Effects
 import Quickshell.Services.Polkit
 import qs.components
 import qs.daemons
@@ -42,6 +41,51 @@ ShellRoot {
     function lock(): void { LockState.locked = true }
     function toggleBlur(): void { root.lockBlurEnabled = !root.lockBlurEnabled }
     function setBlur(v: bool): void { root.lockBlurEnabled = v }
+  }
+
+  IpcHandler {
+    target: "audio"
+    function up(): void {
+      const base = Audio.vol < 0 ? 50 : Audio.vol
+      Audio.setVol(base + 5)
+    }
+    function down(): void {
+      const base = Audio.vol < 0 ? 50 : Audio.vol
+      Audio.setVol(base - 5)
+    }
+    function mute(): void { Audio.toggleMute() }
+  }
+
+  IpcHandler {
+    target: "brightness"
+    function set(v: real): void {
+      BrightnessState.set(v / 100)
+    }
+    function up(): void {
+      if (!BrightnessState.available)
+        return
+      const base = BrightnessState.bright < 0 ? 0 : BrightnessState.bright
+      BrightnessState.set(base + 0.05)
+    }
+    function down(): void {
+      if (!BrightnessState.available)
+        return
+      const base = BrightnessState.bright < 0 ? 0 : BrightnessState.bright
+      BrightnessState.set(base - 0.05)
+    }
+  }
+
+  IpcHandler {
+    target: "keyboard-brightness"
+    function set(v: real): void {
+      BrightnessState.setKeyboard(v / 100)
+    }
+    function up(): void {
+      BrightnessState.stepKeyboard(1)
+    }
+    function down(): void {
+      BrightnessState.stepKeyboard(-1)
+    }
   }
 
   Binding {
@@ -171,6 +215,27 @@ ShellRoot {
       VolumeOSD {
         required property var modelData
         screen: modelData
+        kind: "volume"
+      }
+    }
+  }
+  Variants {
+    model: Quickshell.screens
+    delegate: Component {
+      VolumeOSD {
+        required property var modelData
+        screen: modelData
+        kind: "brightness"
+      }
+    }
+  }
+  Variants {
+    model: Quickshell.screens
+    delegate: Component {
+      VolumeOSD {
+        required property var modelData
+        screen: modelData
+        kind: "keyboard"
       }
     }
   }
@@ -373,6 +438,7 @@ ShellRoot {
     id: osd
 
     property var screen
+    property string kind: "volume"
     property bool armed: false
     property bool loaded: false
     property bool pendingShow: false
@@ -396,8 +462,12 @@ ShellRoot {
     function trigger() {
       if (!osd.armed || ControlState.open || LockState.locked)
         return
+      if (osd.kind === "brightness" && !BrightnessState.available)
+        return
+      if (osd.kind === "keyboard" && !BrightnessState.keyboardAvailable)
+        return
       osd.showCard()
-      if (ControlState.sliderDrags === 0)
+      if (osd.kind === "volume" && ControlState.sliderDrags === 0)
         Audio.playVolumeSound()
     }
 
@@ -418,8 +488,21 @@ ShellRoot {
 
     Connections {
       target: Audio
+      enabled: osd.kind === "volume"
       function onVolChanged() { osd.trigger() }
       function onMutedChanged() { osd.trigger() }
+    }
+
+    Connections {
+      target: BrightnessState
+      enabled: osd.kind === "brightness"
+      function onBrightChanged() { osd.trigger() }
+    }
+
+    Connections {
+      target: BrightnessState
+      enabled: osd.kind === "keyboard"
+      function onKeyboardBrightChanged() { osd.trigger() }
     }
 
     Loader {
@@ -455,6 +538,7 @@ ShellRoot {
 
           VolumeCard {
             id: bar
+            kind: osd.kind
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
             onShownChanged: if (!bar.shown) osd.releaseCard()
@@ -723,7 +807,7 @@ ShellRoot {
     id: window
 
     readonly property bool wallpaperPaused: {
-      if (IdleManager.gaming || LockState.locked || OverviewState.open)
+      if (IdleManager.gaming || LockState.locked)
         return true
       const mode = WallpaperState.pauseMode
       if (mode === "fullscreen")
@@ -749,16 +833,6 @@ ShellRoot {
 
       anchors.fill: parent
       clip: true
-      layer.enabled: OverviewState.open
-      layer.smooth: true
-      layer.textureSize: Qt.size(Math.max(1, Math.round(bg.width * 0.5)), Math.max(1, Math.round(bg.height * 0.5)))
-      layer.effect: MultiEffect {
-        blurEnabled: true
-        blurMax: 50
-        blurMultiplier: 1.2
-        brightness: -0.1
-        blur: 0.8
-      }
 
       WallpaperBackground {
         anchors.fill: parent

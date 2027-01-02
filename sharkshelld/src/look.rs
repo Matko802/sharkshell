@@ -794,18 +794,27 @@ fn niri_corners_text(radius: f64) -> String {
 }
 
 fn niri_keys_text() -> String {
-    [
-        "binds {",
-        "  XF86PowerOff allow-when-locked=true { spawn \"powermenu\"; }",
-        "  XF86Calculator { spawn \"calculator\"; }",
-        "  XF86AudioRaiseVolume allow-when-locked=true { spawn \"wpctl\" \"set-volume\" \"-l\" \"1.0\" \"@DEFAULT_AUDIO_SINK@\" \"5%+\"; }",
-        "  XF86AudioLowerVolume allow-when-locked=true { spawn \"wpctl\" \"set-volume\" \"@DEFAULT_AUDIO_SINK@\" \"5%-\"; }",
-        "  XF86AudioMute allow-when-locked=true { spawn \"wpctl\" \"set-mute\" \"@DEFAULT_AUDIO_SINK@\" \"toggle\"; }",
-        "  XF86AudioPlay allow-when-locked=true { spawn \"playpause\"; }",
-        "}",
-    ]
-    .join("\n")
-        + "\n"
+    let mut lines = vec![
+        "binds {".to_string(),
+        "  XF86PowerOff allow-when-locked=true { spawn \"powermenu\"; }".to_string(),
+        "  XF86Calculator { spawn \"calculator\"; }".to_string(),
+        "  XF86AudioRaiseVolume allow-when-locked=true { spawn \"sharkshellctl\" \"audio\" \"up\"; }".to_string(),
+        "  XF86AudioLowerVolume allow-when-locked=true { spawn \"sharkshellctl\" \"audio\" \"down\"; }".to_string(),
+        "  XF86AudioMute allow-when-locked=true { spawn \"sharkshellctl\" \"audio\" \"mute\"; }".to_string(),
+        "  XF86AudioPlay allow-when-locked=true { spawn \"playpause\"; }".to_string(),
+        "  XF86MonBrightnessUp allow-when-locked=true { spawn \"sharkshellctl\" \"brightness\" \"up\"; }".to_string(),
+        "  XF86MonBrightnessDown allow-when-locked=true { spawn \"sharkshellctl\" \"brightness\" \"down\"; }".to_string(),
+        "  XF86KbdBrightnessUp allow-when-locked=true { spawn \"sharkshellctl\" \"keyboard-brightness\" \"up\"; }".to_string(),
+        "  XF86KbdBrightnessDown allow-when-locked=true { spawn \"sharkshellctl\" \"keyboard-brightness\" \"down\"; }".to_string(),
+    ];
+    if crate::keyboard_backlight::available() {
+        lines.push(
+            "  XF86KbdLightOnOff allow-when-locked=true { spawn \"sharkshellctl\" \"keyboard-brightness\" \"up\"; }"
+                .to_string(),
+        );
+    }
+    lines.push("}".to_string());
+    lines.join("\n") + "\n"
 }
 
 fn kitty_transparency_text(transparent: bool, amount: f64) -> String {

@@ -12,8 +12,38 @@ Rectangle {
 
   property bool shown: false
   property bool exiting: false
+  property string kind: "volume"
 
-  readonly property bool muted: Audio.muted || Audio.vol <= 0
+  readonly property real currentValue: {
+    if (root.kind === "brightness")
+      return BrightnessState.bright < 0 ? 0 : Math.max(0, Math.min(1, BrightnessState.bright))
+    if (root.kind === "keyboard")
+      return BrightnessState.keyboardBright < 0 ? 0 : Math.max(0, Math.min(1, BrightnessState.keyboardBright))
+    return Audio.vol < 0 ? 0 : Math.max(0, Math.min(1, Audio.vol / 100))
+  }
+  readonly property bool muted: root.kind === "volume" && (Audio.muted || Audio.vol <= 0)
+  readonly property string icon: {
+    if (root.kind === "brightness")
+      return root.currentValue < 0.25 ? "brightness-low" : "brightness-high"
+    if (root.kind === "keyboard")
+      return "keyboard"
+    return Audio.icon
+  }
+
+  function setValue(v) {
+    const clamped = Math.max(0, Math.min(1, v))
+    if (root.kind === "brightness")
+      BrightnessState.set(clamped)
+    else if (root.kind === "keyboard")
+      BrightnessState.setKeyboard(clamped)
+    else
+      Audio.setVol(clamped * 100)
+  }
+
+  function activateIcon() {
+    if (root.kind === "volume")
+      Audio.toggleMute()
+  }
 
   width: Pixel.snap(380, root.dpr)
   height: Pixel.snap(56, root.dpr)
@@ -71,7 +101,7 @@ Rectangle {
       QIcon {
         x: (parent.width - width) / 2
         y: (parent.height - height) / 2
-        name: Audio.icon
+        name: root.icon
         size: 20
         color: root.muted ? M3.errorContainerOn : M3.secondaryContainerOn
 
@@ -81,7 +111,7 @@ Rectangle {
       MouseArea {
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
-        onClicked: Audio.toggleMute()
+        onClicked: root.activateIcon()
       }
     }
 
@@ -91,15 +121,15 @@ Rectangle {
       Layout.preferredHeight: 36
       Layout.alignment: Qt.AlignVCenter
       wavy: true
-      value: Audio.vol < 0 ? 0 : Audio.vol / 100
+      value: root.currentValue
       onUserSet: v => {
-        Audio.setVol(v * 100)
+        root.setValue(v)
         hideTimer.restart()
       }
     }
 
     Text {
-      text: Math.max(0, Math.round(osdSlider.shown * 100))
+      text: Math.min(100, Math.max(0, Math.round(osdSlider.shown * 100)))
       color: root.muted ? M3.surfaceVariantOn : M3.primary
       font.family: Theme.fontFamily
       font.pixelSize: M3.labelLarge

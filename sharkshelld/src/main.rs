@@ -19,15 +19,20 @@ use serde_json::{json, Value};
 
 mod apps;
 mod artwork;
+mod brightness;
+mod charge;
 mod colors;
 mod cover;
 #[allow(dead_code)]
 mod gamescope_clipboard;
 mod icons;
 mod idle;
+mod keyboard_backlight;
 mod look;
 mod media;
 mod settings;
+mod vis_audio;
+mod visualizer;
 
 pub type Clients = Arc<Mutex<Vec<UnixStream>>>;
 
@@ -388,8 +393,55 @@ fn prepare_runtime() {
     let _ = fs::create_dir_all(cache_dir().join("sharkshell"));
 }
 
+fn probe_renderer() -> &'static str {
+    let forced = |value: &str| match value.trim().to_ascii_lowercase().as_str() {
+        "vulkan" | "vk" => Some("vulkan"),
+        "opengl" | "gl" | "egl" | "gles" => Some("opengl"),
+        "software" | "cpu" | "skia" => Some("software"),
+        _ => None,
+    };
+    let doc = settings::load();
+    if let Some(value) = settings::get_str(&doc, "system", "renderer") {
+        if let Some(backend) = forced(value) {
+            return backend;
+        }
+    }
+    if let Ok(value) = env::var("SHARKSHELL_RENDERER") {
+        if let Some(backend) = forced(&value) {
+            return backend;
+        }
+    }
+    let render_node = Path::new("/dev/dri/renderD128").exists();
+    let vulkan_icd = [
+        "/run/opengl-driver/share/vulkan/icd.d",
+        "/usr/share/vulkan/icd.d",
+        "/etc/vulkan/icd.d",
+    ]
+    .iter()
+    .any(|path| {
+        fs::read_dir(path)
+            .map(|entries| {
+                entries.flatten().any(|entry| {
+                    entry.path().extension().and_then(|ext| ext.to_str()) == Some("json")
+                })
+            })
+            .unwrap_or(false)
+    });
+    if render_node && vulkan_icd {
+        return "vulkan";
+    }
+    if render_node || Path::new("/dev/dri/card0").exists() {
+        return "opengl";
+    }
+    "software"
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.get(1).map(String::as_str) == Some("probe-renderer") {
+        println!("{}", probe_renderer());
+        return;
+    }
     if args
         .first()
         .and_then(|arg| Path::new(arg).file_name())
@@ -405,7 +457,7 @@ fn main() {
     serve(None)
 }
 
-fn hold_power_key_inhibitor() -> Option<OwnedFd> {
+fn hold_inhibitor(what: &'static str, reason: &'static str) -> Option<OwnedFd> {
     zbus::block_on(async {
         let connection = zbus::Connection::system().await.ok()?;
         let reply = connection
@@ -414,18 +466,27 @@ fn hold_power_key_inhibitor() -> Option<OwnedFd> {
                 "/org/freedesktop/login1",
                 Some("org.freedesktop.login1.Manager"),
                 "Inhibit",
-                &(
-                    "handle-power-key",
-                    "sharkshell",
-                    "Power key handling is owned by sharkshell",
-                    "block",
-                ),
+                &(what, "sharkshell", reason, "block"),
             )
             .await
             .ok()?;
         let fd: zbus::OwnedFd = reply.body().deserialize().ok()?;
         Some(OwnedFd::from(fd))
     })
+}
+
+fn hold_power_key_inhibitor() -> Option<OwnedFd> {
+    hold_inhibitor(
+        "handle-power-key",
+        "Power key handling is owned by sharkshell",
+    )
+}
+
+fn hold_lid_switch_inhibitor() -> Option<OwnedFd> {
+    hold_inhibitor(
+        "handle-lid-switch",
+        "Lid switch handling is owned by sharkshell",
+    )
 }
 
 fn serve(child: Option<Child>) -> ! {
@@ -447,6 +508,19 @@ fn serve(child: Option<Child>) -> ! {
     };
 
     let _inhibitor = hold_power_key_inhibitor();
+    let _ = keyboard_backlight::restore_saved();
+    let (keyboard_available, keyboard_bright) = keyboard_backlight::status();
+    ctx.publish(json!({
+        "type": "keyboard_brightness",
+        "available": keyboard_available,
+        "bright": keyboard_bright,
+    }));
+    thread::spawn(keyboard_backlight::monitor);
+    thread::spawn(charge::monitor);
+    {
+        let ctx = ctx.clone();
+        thread::spawn(move || visualizer::run(ctx));
+    }
 
     let (idle_tx, idle_rx) = mpsc::channel::<Value>();
     let (look_tx, look_rx) = mpsc::channel::<Value>();
@@ -481,6 +555,10 @@ fn serve(child: Option<Child>) -> ! {
         let ctx = ctx.clone();
         let idle_tx = idle_tx.clone();
         thread::spawn(move || input_loop(ctx, idle_tx));
+    }
+    {
+        let idle_tx = idle_tx.clone();
+        thread::spawn(move || lid_loop(idle_tx));
     }
     {
         let ctx = ctx.clone();
@@ -595,6 +673,74 @@ fn handle_command(ctx: &Ctx, routes: &Routes, message: Value) {
         .unwrap_or("")
         .to_string();
     if op.is_empty() {
+        return;
+    }
+    if visualizer::handle(ctx, &message) {
+        return;
+    }
+    if op == "brightness.set" {
+        let value = message
+            .get("value")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        let (available, _, _, max) = read_backlight();
+        let published = if available && max > 0 {
+            let target = ((max as f64 * value).round() as i64).clamp(0, max);
+            target as f64 / max as f64
+        } else {
+            value
+        };
+        brightness::set(value);
+        if available {
+            ctx.publish(json!({
+                "type": "brightness",
+                "available": true,
+                "bright": published,
+            }));
+        }
+        return;
+    }
+    if op == "charge.set" {
+        let value = message
+            .get("value")
+            .and_then(Value::as_i64)
+            .unwrap_or(charge::MAX_LIMIT)
+            .clamp(charge::MIN_LIMIT, charge::MAX_LIMIT);
+        let actual = charge::write_limit(value).or_else(charge::read_limit);
+        if let Some(limit) = actual {
+            charge::save_limit(limit);
+            ctx.publish(json!({
+                "type": "charge",
+                "limit": limit,
+            }));
+        }
+        return;
+    }
+    if op == "keyboard_brightness.set" {
+        let value = message
+            .get("value")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        if let Some(published) = keyboard_backlight::set(value) {
+            ctx.publish(json!({
+                "type": "keyboard_brightness",
+                "available": true,
+                "bright": published,
+            }));
+        }
+        return;
+    }
+    if op == "keyboard_brightness.step" {
+        let delta = message.get("delta").and_then(Value::as_i64).unwrap_or(0);
+        if let Some(published) = keyboard_backlight::step(delta) {
+            ctx.publish(json!({
+                "type": "keyboard_brightness",
+                "available": true,
+                "bright": published,
+            }));
+        }
         return;
     }
     if let Some(sender) = route(routes, &op) {
@@ -1202,6 +1348,12 @@ fn stats_loop(ctx: Ctx) {
         let gpu = read_gpu();
         let (backlight_available, backlight_device, backlight_value, backlight_max) =
             read_backlight();
+        let backlight_bright = if backlight_max > 0 && backlight_value >= 0 {
+            (backlight_value as f64 / backlight_max as f64).clamp(0.0, 1.0)
+        } else {
+            -1.0
+        };
+        let (keyboard_available, keyboard_bright) = keyboard_backlight::status();
 
         let message = json!({
             "type": "stats",
@@ -1215,6 +1367,10 @@ fn stats_loop(ctx: Ctx) {
             "backlight_device": backlight_device,
             "backlight_value": backlight_value,
             "backlight_max": backlight_max,
+            "backlight_bright": backlight_bright,
+            "keyboard_backlight_available": keyboard_available,
+            "keyboard_backlight_bright": keyboard_bright,
+            "charge_limit": charge::current_limit(),
         });
         ctx.publish(message);
 
@@ -1496,6 +1652,7 @@ fn net_publish(ctx: &Ctx, st: &mut NetState) {
         "active_ssid": st.active_ssid,
         "radio": st.sysfs.get("radio").cloned().unwrap_or(json!("enabled")),
         "wifi_present": st.sysfs.get("wifi_present").cloned().unwrap_or(json!(false)),
+        "wifi": st.sysfs.get("wifi").cloned().unwrap_or(Value::Null),
         "iface": iface,
         "down": down,
         "up": up,
@@ -1646,6 +1803,43 @@ fn net_loop(ctx: Ctx, rx: mpsc::Receiver<Value>) {
                             net_refresh(&mut st);
                             net_publish(&ctx, &mut st);
                         }
+                    }
+                    "net.disconnect" => {
+                        let target = message
+                            .get("ssid")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let iface = st
+                            .sysfs
+                            .get("wifi")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let (ok, output) = if !iface.is_empty() {
+                            nmcli(&["device", "disconnect", &iface])
+                        } else if !target.is_empty() {
+                            nmcli(&["connection", "down", "id", &target])
+                        } else {
+                            (false, String::new())
+                        };
+                        if ok {
+                            st.ssid.clear();
+                            st.active_ssid.clear();
+                            st.last_error.clear();
+                            st.failed_ssid.clear();
+                            net_refresh(&mut st);
+                            net_scan(&mut st);
+                        } else if !target.is_empty() || !iface.is_empty() {
+                            st.last_error = format!(
+                                "failed to disconnect {}",
+                                if target.is_empty() { &iface } else { &target }
+                            );
+                            if !output.trim().is_empty() {
+                                eprintln!("sharkshelld: nmcli disconnect: {}", output.trim());
+                            }
+                        }
+                        net_publish(&ctx, &mut st);
                     }
                     "net.forget" => {
                         let target = message
@@ -1859,9 +2053,142 @@ fn open_input_device(path: &Path) -> Option<InputDevice> {
     })
 }
 
+fn lid_loop(idle_tx: mpsc::Sender<Value>) {
+    loop {
+        let mut device = None;
+        if let Ok(entries) = fs::read_dir("/dev/input") {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().to_string();
+                if !name.starts_with("event") {
+                    continue;
+                }
+                if let Some((fd, closed)) = open_lid_switch(&path) {
+                    device = Some((fd, closed));
+                    break;
+                }
+            }
+        }
+        let Some((fd, mut last_closed)) = device else {
+            thread::sleep(Duration::from_secs(2));
+            continue;
+        };
+        let _inhibitor = hold_lid_switch_inhibitor();
+        if last_closed {
+            let _ = idle_tx.send(json!({"op": "idle.lid", "closed": true}));
+        }
+        loop {
+            let mut poll = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ready = unsafe { libc::poll(&mut poll, 1, 1000) };
+            if ready < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            if ready == 0 {
+                continue;
+            }
+            if poll.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                break;
+            }
+            if poll.revents & libc::POLLIN == 0 {
+                continue;
+            }
+            let mut buf = [0u8; 24 * 64];
+            let count = unsafe {
+                libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len())
+            };
+            if count < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock {
+                    continue;
+                }
+                break;
+            }
+            if count == 0 {
+                continue;
+            }
+            for chunk in buf[..count as usize].chunks_exact(24) {
+                let kind = u16::from_ne_bytes([chunk[16], chunk[17]]);
+                let code = u16::from_ne_bytes([chunk[18], chunk[19]]);
+                let value = i32::from_ne_bytes([chunk[20], chunk[21], chunk[22], chunk[23]]);
+                if kind == EV_SW && code == SW_LID {
+                    let closed = value != 0;
+                    if closed != last_closed {
+                        last_closed = closed;
+                        let _ = idle_tx.send(json!({"op": "idle.lid", "closed": closed}));
+                    }
+                }
+            }
+        }
+        unsafe {
+            libc::close(fd);
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn open_lid_switch(path: &Path) -> Option<(libc::c_int, bool)> {
+    let name = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let fd = unsafe {
+        libc::open(
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return None;
+    }
+    let mut switches = [0u8; 96];
+    let read_switches = unsafe {
+        libc::ioctl(
+            fd,
+            eviocgbit(EV_SW as u32, switches.len() as u32),
+            switches.as_mut_ptr(),
+        )
+    } >= 0;
+    if !read_switches || !bit_set(&switches, SW_LID as u32) {
+        unsafe {
+            libc::close(fd);
+        }
+        return None;
+    }
+    let mut state = [0u8; 8];
+    let closed = if unsafe { libc::ioctl(fd, eviocgsw(state.len() as u32), state.as_mut_ptr()) } >= 0
+    {
+        bit_set(&state, SW_LID as u32)
+    } else {
+        false
+    };
+    Some((fd, closed))
+}
+
 const EV_KEY: u16 = 0x01;
 const EV_ABS: u16 = 0x03;
 const EV_REL: u16 = 0x02;
+const EV_SW: u16 = 0x05;
+const SW_LID: u16 = 0;
+
+fn eviocgbit(event_type: u32, length: u32) -> libc::c_ulong {
+    const READ: u32 = 2;
+    ((READ << 30) | (length << 16) | ((b'E' as u32) << 8) | (0x20 + event_type)) as libc::c_ulong
+}
+
+fn eviocgsw(length: u32) -> libc::c_ulong {
+    const READ: u32 = 2;
+    ((READ << 30) | (length << 16) | ((b'E' as u32) << 8) | 0x1b) as libc::c_ulong
+}
+
+fn bit_set(bits: &[u8], index: u32) -> bool {
+    let byte = (index / 8) as usize;
+    bits.get(byte)
+        .map(|value| value & (1 << (index % 8)) != 0)
+        .unwrap_or(false)
+}
 
 pub fn read_text(path: impl AsRef<Path>) -> String {
     fs::read_to_string(path).unwrap_or_default()
@@ -1943,6 +2270,7 @@ pub fn read_backlight() -> (bool, String, i64, i64) {
         Ok(entries) => entries,
         Err(_) => return (false, String::new(), -1, -1),
     };
+    let mut candidates = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         let base = entry.path();
@@ -1954,6 +2282,26 @@ pub fn read_backlight() -> (bool, String, i64, i64) {
             .ok()
             .and_then(|text| text.trim().parse::<i64>().ok())
             .unwrap_or(-1);
+        let kind = fs::read_to_string(base.join("type"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let rank = match kind.as_str() {
+            "raw" => 0,
+            "platform" => 1,
+            "firmware" => 2,
+            _ if !name.starts_with("acpi_video") => 1,
+            _ => 2,
+        };
+        candidates.push((rank, name, value, max));
+    }
+    candidates.sort_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| right.3.cmp(&left.3))
+            .then_with(|| left.1.cmp(&right.1))
+    });
+    if let Some((_, name, value, max)) = candidates.into_iter().next() {
         return (true, name, value, max);
     }
     (false, String::new(), -1, -1)

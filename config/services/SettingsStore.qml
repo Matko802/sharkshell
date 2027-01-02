@@ -46,6 +46,7 @@ Scope {
       },
       power: {
         profile: "balanced",
+        keyboardBrightness: -1.0,
         lockTimeout: 300,
         screenOffDelay: 300,
         lockedScreenOffDelay: 60,
@@ -70,6 +71,9 @@ Scope {
       },
       wallpaperPicker: {
         directories: ""
+      },
+      system: {
+        renderer: "auto"
       }
     }
   }

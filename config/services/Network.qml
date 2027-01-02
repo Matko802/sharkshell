@@ -130,17 +130,38 @@ Scope {
     Daemon.send({ op: "net.connect", ssid: ssid, password: password || "" })
   }
 
+  function anyEthConnected() {
+    for (let i = 0; i < root.ethDevices.length; i++) {
+      if (root.ethChecked(root.ethDevices[i].name))
+        return true
+    }
+    return false
+  }
+
+  function disconnect(ssid) {
+    if (!root.wifiPresent || root.connecting !== "" || !ssid)
+      return
+    const active = root.activeSsid === ssid || root.networks.some(n => n && n.ssid === ssid && n.active)
+    if (!active)
+      return
+    Daemon.send({ op: "net.disconnect", ssid: ssid })
+  }
+
   onExpandedChanged: {
     if (root.expanded)
       root.scan()
   }
 
-  onEthDevicesChanged: root.reconcileEthPending()
+  onEthDevicesChanged: {
+    root.reconcileEthPending()
+    if (!root.wifiPresent && !root.anyEthConnected())
+      root.expanded = false
+  }
 
   onWifiPresentChanged: {
     if (!root.wifiPresent) {
       root.wifiPending = ""
-      if (root.ethDevices.length === 0)
+      if (!root.anyEthConnected())
         root.expanded = false
     }
   }

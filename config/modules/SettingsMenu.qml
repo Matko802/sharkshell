@@ -52,8 +52,28 @@ Item {
     { name: "Wallpaper", glyph: "wallpaper", action: "wallpaper", hint: "Set desktop wallpaper" },
     { name: "Icon theme", glyph: "apps", kind: "iconTheme" },
     { name: "Pause wallpaper", glyph: "player-pause", kind: "pauseWallpaper" },
-    { name: "Static colors", glyph: "brightness", kind: "staticRgb" }
+    { name: "Static colors", glyph: "brightness", kind: "staticRgb" },
+    { name: "Renderer", glyph: "cpu", kind: "renderer" }
   ]
+  readonly property string rendererSetting: String(SettingsStore.value("system", "renderer", "auto") || "auto")
+  readonly property string rendererLabel: root.rendererModeLabel(root.rendererSetting)
+
+  function rendererModeLabel(value) {
+    const v = String(value || "").trim().toLowerCase()
+    if (v === "vulkan" || v === "vk")
+      return "Vulkan"
+    if (v === "opengl" || v === "gl" || v === "egl" || v === "gles")
+      return "OpenGL"
+    if (v === "software" || v === "cpu" || v === "skia")
+      return "Software"
+    return "Auto"
+  }
+
+  function cycleRenderer() {
+    const current = root.rendererLabel
+    const next = current === "Auto" ? "vulkan" : (current === "Vulkan" ? "opengl" : (current === "OpenGL" ? "software" : "auto"))
+    SettingsStore.set("system", "renderer", next)
+  }
 
   readonly property var sources: !root.shown ? [] : Pipewire.nodes.values
     .filter(n => n && n.audio && !n.isStream && !n.isSink)
@@ -158,6 +178,9 @@ Item {
       } else if (item.kind === "pauseWallpaper") {
         root.selIdx = i
         WallpaperState.cyclePauseMode()
+      } else if (item.kind === "renderer") {
+        root.selIdx = i
+        root.cycleRenderer()
       } else {
         SettingsState.close()
         root.choose(item.action)
@@ -601,6 +624,18 @@ Item {
                             TransparencyState.resetAmount()
                             TransparencyState.setTransparent(true)
                           }
+                        }
+                      }
+
+                      SectionTitle { text: "Graphics" }
+
+                      Group {
+                        ValueRow {
+                          icon: "cpu"
+                          label: "Renderer"
+                          valueText: root.rendererLabel
+                          active: root.selIdx === 4
+                          onActivated: root.activate(4)
                         }
                       }
                     }
@@ -1065,12 +1100,48 @@ Item {
                         }
                       }
 
+                      SectionTitle {
+                        visible: BrightnessState.keyboardAvailable
+                        text: "Keyboard"
+                      }
+
+                      Group {
+                        visible: BrightnessState.keyboardAvailable
+
+                        SliderRow {
+                          icon: "keyboard"
+                          label: "Keyboard brightness"
+                          value: BrightnessState.keyboardBright < 0 ? 0 : Math.max(0, Math.min(1, BrightnessState.keyboardBright))
+                          text: Math.round((BrightnessState.keyboardBright < 0 ? 0 : Math.max(0, Math.min(1, BrightnessState.keyboardBright))) * 100) + "%"
+                          onUserSet: v => BrightnessState.setKeyboard(v)
+                          onReset: BrightnessState.resetKeyboard()
+                        }
+                      }
+
+                      SectionTitle {
+                        visible: SystemStats.chargeLimit >= 0
+                        text: "Battery"
+                      }
+
+                      Group {
+                        visible: SystemStats.chargeLimit >= 0
+
+                        SliderRow {
+                          icon: "bat-100-chg"
+                          label: "Charge limit"
+                          value: Math.max(0, Math.min(1, (SystemStats.chargeLimit - 40) / 60))
+                          text: SystemStats.chargeLimit + "%"
+                          onUserSet: v => Daemon.send({ op: "charge.set", value: Math.round(40 + Math.max(0, Math.min(1, v)) * 60) })
+                          onReset: Daemon.send({ op: "charge.set", value: 100 })
+                        }
+                      }
+
                       SectionTitle { text: "Screen Behavior" }
 
                       Group {
                         SliderRow {
                           icon: "lock"
-                          label: "Lock"
+                          label: "Lock the screen after"
                           value: IdleManager.lockTimeout / 1800
                           text: root.fmtDur(IdleManager.lockTimeout)
                           onUserSet: v => IdleManager.setLockTimeout(v * 1800)
@@ -1081,18 +1152,7 @@ Item {
 
                         SliderRow {
                           icon: "device-desktop"
-                          label: "Locked"
-                          value: IdleManager.lockedScreenOffDelay / 1800
-                          text: root.fmtDur(IdleManager.lockedScreenOffDelay)
-                          onUserSet: v => IdleManager.setLockedScreenOffDelay(v * 1800)
-                          onReset: IdleManager.setLockedScreenOffDelay(IdleManager.lockedScreenOffDef)
-                        }
-
-                        Divider {}
-
-                        SliderRow {
-                          icon: "device-desktop"
-                          label: "Monitor"
+                          label: "Turn off the screen after"
                           value: IdleManager.screenOffDelay / 1800
                           text: root.fmtDur(IdleManager.screenOffDelay)
                           onUserSet: v => IdleManager.setScreenOffDelay(v * 1800)
@@ -1103,7 +1163,7 @@ Item {
 
                         SliderRow {
                           icon: "suspend"
-                          label: "Sleep"
+                          label: "Automatic suspend"
                           value: IdleManager.suspendTimeout / 3600
                           text: root.fmtDur(IdleManager.suspendTimeout)
                           onUserSet: v => IdleManager.setSuspendTimeout(v * 3600)

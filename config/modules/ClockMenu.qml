@@ -1003,6 +1003,37 @@ Item {
                       property var waveHistory: []
                       readonly property int historyCap: 2048
                       readonly property int visBars: VisualizerState.bars
+                      readonly property bool visActive: root.shown && root.activeTab === 2 && VisualizerState.visualizerAvailable && Audio.hasStreams && !LockState.locked
+                      function handleVisFrame(raw) {
+                        if (!visActive || !raw)
+                          return
+                        const arr = []
+                        for (let i = 0; i < raw.length; i++) {
+                          const v = Number(raw[i])
+                          if (!isNaN(v)) arr.push(Util.clampPct(v))
+                        }
+                        if (arr.length === 0) return
+                        if (VisualizerState.mode === "wave") {
+                          mediaSingle.waveLevels = VisualizerState.stabilize(mediaSingle.waveLevels, arr)
+                          var history = mediaSingle.waveHistory.concat(mediaSingle.waveLevels)
+                          if (history.length > mediaSingle.historyCap)
+                            history = history.slice(history.length - mediaSingle.historyCap)
+                          mediaSingle.waveHistory = history
+                        } else {
+                          mediaSingle.levels = arr
+                        }
+                      }
+                      onVisActiveChanged: {
+                        if (visActive)
+                          VisualizerState.acquireVisualizer("clock")
+                        else
+                          VisualizerState.releaseVisualizer("clock")
+                      }
+                      Component.onCompleted: {
+                        if (visActive)
+                          VisualizerState.acquireVisualizer("clock")
+                      }
+                      Component.onDestruction: VisualizerState.releaseVisualizer("clock")
                      property var cur: MediaState.current
                      property string rawArt: cur && cur.trackArtUrl ? String(cur.trackArtUrl) : ""
                      property bool artFallback: false
@@ -1076,32 +1107,6 @@ Item {
                               Layout.preferredHeight: 150
                               color: "transparent"
                               clip: true
-                              Process {
-                                id: visProc
-                                running: root.shown && root.activeTab === 2 && VisualizerState.visualizerAvailable && Audio.hasStreams && !LockState.locked
-                                command: Daemon.guarded(["sh", "-c", VisualizerState.command(VisualizerState.mode, VisualizerState.bars)])
-                                stdout: SplitParser {
-                                  onRead: data => {
-                                    const parts = String(data).split(";")
-                                    const arr = []
-                                    for (let i = 0; i < parts.length; i++) {
-                                      const v = parseInt(parts[i], 10)
-                                      if (!isNaN(v)) arr.push(Util.clampPct(v))
-                                    }
-                                    if (arr.length > 0) {
-                                      if (VisualizerState.mode === "wave") {
-                                        mediaSingle.waveLevels = VisualizerState.stabilize(mediaSingle.waveLevels, arr)
-                                        var history = mediaSingle.waveHistory.concat(mediaSingle.waveLevels)
-                                        if (history.length > mediaSingle.historyCap)
-                                          history = history.slice(history.length - mediaSingle.historyCap)
-                                        mediaSingle.waveHistory = history
-                                      } else {
-                                        mediaSingle.levels = arr
-                                      }
-                                    }
-                                  }
-                                }
-                              }
                               Row {
                                 id: barRow
                                 anchors.fill: parent
@@ -1186,9 +1191,10 @@ Item {
                               }
                               Connections {
                                 target: VisualizerState
-                                function onModeChanged() { mediaSingle.waveLevels = []; mediaSingle.waveHistory = []; if (visProc.running) { visProc.running = false; visProc.running = true } }
-                                function onBarsChanged() { mediaSingle.waveLevels = []; mediaSingle.waveHistory = []; if (visProc.running) { visProc.running = false; visProc.running = true } }
-                                function onFpsChanged() { mediaSingle.waveLevels = []; mediaSingle.waveHistory = []; if (visProc.running) { visProc.running = false; visProc.running = true } }
+                                function onModeChanged() { mediaSingle.waveLevels = []; mediaSingle.waveHistory = [] }
+                                function onBarsChanged() { mediaSingle.waveLevels = []; mediaSingle.waveHistory = [] }
+                                function onFpsChanged() { mediaSingle.waveLevels = []; mediaSingle.waveHistory = [] }
+                                function onFrame(arr) { mediaSingle.handleVisFrame(arr) }
                               }
                             }
 

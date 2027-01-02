@@ -40,9 +40,9 @@ Scope {
   property int _micVol: -1
   property bool _micMuted: false
 
-  readonly property int vol: sinkReady ? Math.round(sink.audio.volumes[0] * 100) : (root._vol >= 0 ? root._vol : -1)
+  readonly property int vol: sinkReady ? Math.max(0, Math.min(100, Math.round(sink.audio.volumes[0] * 100))) : (root._vol >= 0 ? root._vol : -1)
   readonly property bool muted: sinkReady ? sink.audio.muted : root._muted
-  readonly property int micVol: sourceReady ? Math.round(source.audio.volumes[0] * 100) : (root._micVol >= 0 ? root._micVol : -1)
+  readonly property int micVol: sourceReady ? Math.max(0, Math.min(100, Math.round(source.audio.volumes[0] * 100))) : (root._micVol >= 0 ? root._micVol : -1)
   readonly property bool micMuted: sourceReady ? source.audio.muted : root._micMuted
 
   readonly property string icon: muted
@@ -162,6 +162,13 @@ Scope {
       return ""
     const p = node.properties || {}
     return String(p["application.name"] || p["media.name"] || node.description || node.name || "Application")
+  }
+
+  function streamLevel(node) {
+    if (!node || !node.audio || !node.audio.volumes || node.audio.volumes.length === 0)
+      return 0
+    const level = Number(node.audio.volumes[0])
+    return Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0
   }
 
   function setStreamVol(node, p) {

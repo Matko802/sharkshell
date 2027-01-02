@@ -41,6 +41,13 @@ Rectangle {
     return card.allTileIds.filter(id => added.indexOf(id) < 0)
   }
   readonly property bool hasAudioStreams: Audio.streams.length > 0
+  readonly property bool hasConnectedEth: {
+    for (let i = 0; i < Network.ethDevices.length; i++) {
+      if (Network.ethChecked(Network.ethDevices[i].name))
+        return true
+    }
+    return false
+  }
 
   property bool active: true
   property bool swallowClicks: false
@@ -698,7 +705,7 @@ Rectangle {
         }
 
         Text {
-          text: Math.max(0, Math.round(volSlider.shown * 100)) + "%"
+          text: Math.min(100, Math.max(0, Math.round(volSlider.shown * 100))) + "%"
           color: (Audio.muted || Audio.vol <= 0) ? card.qsMuted : card.qsAccent
           font.family: card.qsFont
           font.pixelSize: M3.labelLarge
@@ -797,8 +804,7 @@ Rectangle {
 
                 required property var modelData
                 readonly property bool muted: !!(modelData.audio && modelData.audio.muted)
-                readonly property real level: (modelData.audio && modelData.audio.volumes && modelData.audio.volumes.length > 0)
-                  ? modelData.audio.volumes[0] : 0
+                readonly property real level: Audio.streamLevel(modelData)
 
                 Layout.fillWidth: true
                 Layout.preferredHeight: 42
@@ -847,7 +853,7 @@ Rectangle {
                 }
 
                 Text {
-                  text: Math.max(0, Math.round(appVolSlider.shown * 100)) + "%"
+                  text: Math.min(100, Math.max(0, Math.round(appVolSlider.shown * 100))) + "%"
                   color: appVolumeRow.muted ? card.qsMuted : card.qsAccent
                   font.family: card.qsFont
                   font.pixelSize: M3.labelLarge
@@ -897,7 +903,7 @@ Rectangle {
         }
 
         Text {
-          text: Math.max(0, Math.round(micSlider.shown * 100)) + "%"
+          text: Math.min(100, Math.max(0, Math.round(micSlider.shown * 100))) + "%"
           color: Audio.micMuted ? card.qsMuted : card.qsAccent
           font.family: card.qsFont
           font.pixelSize: M3.labelLarge
@@ -967,7 +973,7 @@ Rectangle {
 
       Item {
         id: tileGrid
-        visible: card.tiles.length > 0 && (card.editing || card.tiles.some(t => t.id !== "wifi" || Network.wifiPresent || Network.ethDevices.length > 0))
+        visible: card.tiles.length > 0 && (card.editing || card.tiles.some(t => t.id !== "wifi" || Network.wifiPresent || card.hasConnectedEth))
         Layout.fillWidth: true
         Layout.preferredHeight: card.gridHeight
 
@@ -1050,7 +1056,7 @@ Rectangle {
             }
             readonly property bool added: tile !== null
             readonly property bool networkTile: modelData === "wifi"
-            readonly property bool shownTile: added && (card.editing || !networkTile || Network.wifiPresent || Network.ethDevices.length > 0)
+            readonly property bool shownTile: added && (card.editing || !networkTile || Network.wifiPresent || card.hasConnectedEth)
             property int slot: tile ? parseInt(tile.slot, 10) || 0 : 0
             property bool span2: tile ? tile.span === 2 : false
 
@@ -1209,7 +1215,7 @@ Rectangle {
       }
 
       Item {
-        readonly property bool shown: Network.expanded && !card.editing && (Network.ethDevices.length > 0 || (Network.wifiPresent && Network.wifiToggleChecked))
+        readonly property bool shown: Network.expanded && !card.editing && (card.hasConnectedEth || (Network.wifiPresent && Network.wifiToggleChecked))
         Layout.fillWidth: true
         Layout.preferredHeight: shown ? wifiCard.implicitHeight : 0
         visible: shown || height > 0.5
@@ -1312,7 +1318,7 @@ Rectangle {
             }
 
             Label {
-              visible: Network.ethDevices.length > 0
+              visible: card.hasConnectedEth
               text: "Ethernet"
               color: card.qsMuted
               font.pixelSize: 11
@@ -1321,7 +1327,7 @@ Rectangle {
             }
 
             Repeater {
-              model: Network.ethDevices
+              model: Network.ethDevices.filter(d => Network.ethChecked(d.name))
               delegate: Rectangle {
                 required property var modelData
                 readonly property bool active: Network.ethChecked(modelData.name)
@@ -1603,6 +1609,18 @@ Rectangle {
                           name: isActive ? "check" : "wifi-lock"
                           size: 13
                           color: isActive ? card.qsAccent : card.qsMuted
+                        }
+                      }
+
+                      RoundIconButton {
+                        diameter: 22
+                        iconSize: 13
+                        icon: "link-off"
+                        fgColor: card.qsAccent
+                        visible: isActive && Network.connecting === ""
+                        onClicked: {
+                          card.activity()
+                          Network.disconnect(modelData.ssid)
                         }
                       }
 
