@@ -839,7 +839,7 @@ pub fn card_pixel_bounds(
     let x0 = (card.x * scale).floor() as i32 - 1;
     let y0 = (card.y * scale).floor() as i32 - 1;
     let x1 = (card.x * scale + card.w * scale).ceil() as i32 + 1;
-    let y1 = (card.y * scale + card.h * scale).ceil() as i32 + 1;
+    let y1 = y0 + (card.h * scale).ceil() as i32 + 3;
     if x0 >= x1 || y0 >= y1 {
         None
     } else {
@@ -859,6 +859,67 @@ pub fn draw_launcher(
     card_offset: f32,
     focused: bool,
     reuse: Option<Pixmap>,
+) -> (Pixmap, LauncherLayout) {
+    draw_launcher_inner(
+        state,
+        theme,
+        fonts,
+        icons,
+        width,
+        height,
+        scale,
+        now,
+        card_offset,
+        focused,
+        reuse,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_launcher_cached(
+    state: &LauncherState,
+    theme: &Theme,
+    fonts: &Fonts,
+    icons: &mut IconCache,
+    width: f32,
+    height: f32,
+    scale: f32,
+    now: Instant,
+    card_offset: f32,
+    focused: bool,
+    reuse: Option<Pixmap>,
+) -> (Pixmap, LauncherLayout) {
+    draw_launcher_inner(
+        state,
+        theme,
+        fonts,
+        icons,
+        width,
+        height,
+        scale,
+        now,
+        card_offset,
+        focused,
+        reuse,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_launcher_inner(
+    state: &LauncherState,
+    theme: &Theme,
+    fonts: &Fonts,
+    icons: &mut IconCache,
+    width: f32,
+    height: f32,
+    scale: f32,
+    now: Instant,
+    card_offset: f32,
+    focused: bool,
+    reuse: Option<Pixmap>,
+    keep_cached: bool,
 ) -> (Pixmap, LauncherLayout) {
     let s = if scale.is_finite() && scale > 0.0 {
         scale
@@ -898,10 +959,15 @@ pub fn draw_launcher(
     };
     let pw = (x1 - x0).max(1) as u32;
     let ph = (y1 - y0).max(1) as u32;
-    let mut pixmap = match reuse {
-        Some(pix) if pix.width() == pw && pix.height() == ph => pix,
-        _ => Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
-    };
+    let reuse = reuse.filter(|pix| pix.width() == pw && pix.height() == ph);
+    if keep_cached {
+        if let Some(pix) = reuse {
+            return (pix, layout);
+        }
+    }
+    let mut pixmap = reuse.unwrap_or_else(|| {
+        Pixmap::new(pw, ph).unwrap_or_else(|| Pixmap::new(1, 1).unwrap())
+    });
     pixmap.fill(tiny_skia::Color::TRANSPARENT);
     let icon_px = (ROW_ICON_SIZE * s).round().max(1.0) as u32;
     let row_icons: Vec<Option<Rc<Pixmap>>> = layout

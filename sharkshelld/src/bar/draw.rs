@@ -123,6 +123,115 @@ pub(crate) fn transform_pixmap(
     Some(tmp)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn fill_clip_mask(
+    data: &mut [u8],
+    width: u32,
+    height: u32,
+    cx0: i32,
+    cy0: i32,
+    cx1: i32,
+    cy1: i32,
+    rx: i32,
+    ry: i32,
+    rw: i32,
+    rh: i32,
+    radius: f32,
+) {
+    let w = width as i32;
+    let h = height as i32;
+    let cx0 = cx0.max(0);
+    let cy0 = cy0.max(0);
+    let cx1 = cx1.min(w);
+    let cy1 = cy1.min(h);
+    if cx0 >= cx1 || cy0 >= cy1 {
+        return;
+    }
+    let row_bytes = width as usize;
+    let has_round = radius > 0.0 && rw > 0 && rh > 0;
+    if !has_round {
+        let x0 = cx0 as usize;
+        let x1 = cx1 as usize;
+        for y in cy0..cy1 {
+            let start = y as usize * row_bytes;
+            if let Some(row) = data.get_mut(start..start + row_bytes) {
+                row[x0..x1].fill(255);
+            }
+        }
+        return;
+    }
+    let r = radius.min(rw as f32 / 2.0).min(rh as f32 / 2.0);
+    let y0 = cy0.max(ry);
+    let y1 = cy1.min(ry + rh);
+    let x0 = cx0.max(rx);
+    let x1 = cx1.min(rx + rw);
+    if y0 >= y1 || x0 >= x1 {
+        return;
+    }
+    let top_corner_end = ry as f32 + r;
+    let bottom_corner_start = (ry + rh) as f32 - r;
+    if r <= 0.0 || (y0 as f32 >= top_corner_end && y1 as f32 <= bottom_corner_start) {
+        let x0 = x0 as usize;
+        let x1 = x1 as usize;
+        for y in y0..y1 {
+            let start = y as usize * row_bytes;
+            if let Some(row) = data.get_mut(start..start + row_bytes) {
+                row[x0..x1].fill(255);
+            }
+        }
+        return;
+    }
+    for y in y0..y1 {
+        let yf = y as f32;
+        let full_row = yf >= top_corner_end && yf + 1.0 <= bottom_corner_start;
+        let (left, right) = if full_row {
+            (rx as f32, (rx + rw) as f32)
+        } else {
+            let mut lsum = 0.0;
+            let mut rsum = 0.0;
+            for i in 0..4 {
+                let sy = yf + (i as f32 + 0.5) * 0.25;
+                let inset = if sy < top_corner_end {
+                    let dy = top_corner_end - sy;
+                    r - (r * r - dy * dy).max(0.0).sqrt()
+                } else if sy > bottom_corner_start {
+                    let dy = sy - bottom_corner_start;
+                    r - (r * r - dy * dy).max(0.0).sqrt()
+                } else {
+                    0.0
+                };
+                lsum += rx as f32 + inset;
+                rsum += (rx + rw) as f32 - inset;
+            }
+            (lsum * 0.25, rsum * 0.25)
+        };
+        let x_start = (left.floor() as i32).max(x0);
+        let x_end = (right.ceil() as i32).min(x1);
+        if x_start >= x_end {
+            continue;
+        }
+        let start = y as usize * row_bytes;
+        let Some(row) = data.get_mut(start..start + row_bytes) else {
+            continue;
+        };
+        let full0 = (left.ceil() as i32).max(x_start);
+        let full1 = (right.floor() as i32).min(x_end);
+        if full0 < full1 {
+            row[full0 as usize..full1 as usize].fill(255);
+        }
+        let p0_end = full0.min(x_end);
+        for x in x_start..p0_end {
+            let cov = (right.min(x as f32 + 1.0) - left.max(x as f32)).clamp(0.0, 1.0);
+            row[x as usize] = (cov * 255.0 + 0.5) as u8;
+        }
+        let p1_start = full1.max(x_start);
+        for x in p1_start..x_end {
+            let cov = (right.min(x as f32 + 1.0) - left.max(x as f32)).clamp(0.0, 1.0);
+            row[x as usize] = (cov * 255.0 + 0.5) as u8;
+        }
+    }
+}
+
 pub struct Painter<'a> {
     pixmap: Option<Pixmap>,
     width: u32,
@@ -357,14 +466,10 @@ impl<'a> Painter<'a> {
         h: f32,
         round: Option<(f32, f32, f32, f32, f32)>,
     ) {
-        if self.clip_active || self.clip_rect.is_some() {
-            self.clear_clip();
-        }
         let x = (x + self.offset_x).round();
         let y = (y + self.offset_y).round();
         let w = w.round().max(1.0);
         let h = h.round().max(1.0);
-        self.clip_rect = Some([x, y, x + w, y + h]);
         let (round_x, round_y, round_w, round_h, radius) = match round {
             Some((rx, ry, rw, rh, r)) if r > 0.0 && rw > 0.0 && rh > 0.0 => (
                 (rx + self.offset_x).round(),
@@ -375,7 +480,14 @@ impl<'a> Painter<'a> {
             ),
             _ => (0.0, 0.0, 0.0, 0.0, 0.0),
         };
-        if let Some(scene) = self.scene.as_mut() {
+        if self.scene.is_some() {
+            if self.clip_active || self.clip_rect.is_some() {
+                self.clear_clip();
+            }
+            self.clip_rect = Some([x, y, x + w, y + h]);
+            let Some(scene) = self.scene.as_mut() else {
+                return;
+            };
             scene.commands.push(GpuCommand::ClipPush {
                 x,
                 y,
@@ -390,29 +502,30 @@ impl<'a> Painter<'a> {
             self.clip_active = true;
             return;
         }
-        let Some(rect) = Rect::from_xywh(x, y, w, h) else {
-            return;
+        self.clip_active = false;
+        self.clip_rect = Some([x, y, x + w, y + h]);
+        let mut mask = match self.clip_mask.take() {
+            Some(mask) if mask.width() == self.width && mask.height() == self.height => mask,
+            _ => match Mask::new(self.width, self.height) {
+                Some(mask) => mask,
+                None => return,
+            },
         };
-        let Some(mut mask) = Mask::new(self.width, self.height) else {
-            return;
-        };
-        let path = PathBuilder::from_rect(rect);
-        mask.fill_path(
-            &path,
-            FillRule::Winding,
-            false,
-            Transform::identity(),
+        mask.data_mut().fill(0);
+        fill_clip_mask(
+            mask.data_mut(),
+            self.width,
+            self.height,
+            x.round() as i32,
+            y.round() as i32,
+            (x + w).round() as i32,
+            (y + h).round() as i32,
+            round_x.round() as i32,
+            round_y.round() as i32,
+            round_w.round() as i32,
+            round_h.round() as i32,
+            radius,
         );
-        if radius > 0.0 {
-            if let Some(round_path) = rrect_path(round_x, round_y, round_w, round_h, radius) {
-                mask.intersect_path(
-                    &round_path,
-                    FillRule::Winding,
-                    true,
-                    Transform::identity(),
-                );
-            }
-        }
         self.clip_mask = Some(mask);
     }
 

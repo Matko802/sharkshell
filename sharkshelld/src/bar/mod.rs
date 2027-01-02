@@ -633,6 +633,7 @@ struct LauncherSurface {
     configured: bool,
     layout: launcher::render::LauncherLayout,
     card_cache: Option<Pixmap>,
+    cache_clean: bool,
     pointer: (f32, f32),
     hover: Option<launcher::render::LauncherHit>,
     applied_input: Option<(bool, i32, i32, i32, i32, u32, u32)>,
@@ -866,6 +867,43 @@ fn clear_before_card_blit(
             if next.0 <= rect.0 && next.1 <= rect.1 && next.2 >= rect.2 && next.3 >= rect.3 {
                 return;
             }
+            if rect.1 < next.1 {
+                clear_shm_rect(
+                    canvas,
+                    width,
+                    height,
+                    (rect.0, rect.1, rect.2, next.1.min(rect.3)),
+                );
+            }
+            if rect.3 > next.3 {
+                clear_shm_rect(
+                    canvas,
+                    width,
+                    height,
+                    (rect.0, next.3.max(rect.1), rect.2, rect.3),
+                );
+            }
+            let y0 = rect.1.max(next.1);
+            let y1 = rect.3.min(next.3);
+            if y1 > y0 {
+                if rect.0 < next.0 {
+                    clear_shm_rect(
+                        canvas,
+                        width,
+                        height,
+                        (rect.0, y0, next.0.min(rect.2), y1),
+                    );
+                }
+                if rect.2 > next.2 {
+                    clear_shm_rect(
+                        canvas,
+                        width,
+                        height,
+                        (next.2.max(rect.0), y0, rect.2, y1),
+                    );
+                }
+            }
+            return;
         }
     }
     clear_shm_rect(canvas, width, height, rect);
@@ -1333,6 +1371,8 @@ struct App {
     exit: bool,
     event_tx: channel::Sender<AppEvent>,
     pending: PendingRedraws,
+    anim_frame_at: Option<Instant>,
+    anim_frame_due: bool,
 }
 
 impl App {
@@ -1421,6 +1461,8 @@ impl App {
             exit: false,
             event_tx,
             pending: PendingRedraws::default(),
+            anim_frame_at: None,
+            anim_frame_due: true,
         };
         app.update_clock();
         app
@@ -2703,7 +2745,15 @@ impl App {
     }
 
     fn redraw_clock_animation(&mut self) -> bool {
-        self.redraw_clock_inner(true)
+        if !self.anim_frame_due {
+            return false;
+        }
+        let at = Instant::now();
+        let drew = self.redraw_clock_inner(true);
+        if drew {
+            self.anim_frame_at = Some(at);
+        }
+        drew
     }
 
     fn clock_patch_layout(&self, now: Instant, tab: usize) -> Option<(ClockLayout, f32)> {
@@ -3657,7 +3707,15 @@ impl App {
     }
 
     fn redraw_power_animation(&mut self) -> bool {
-        self.redraw_power_inner(true)
+        if !self.anim_frame_due {
+            return false;
+        }
+        let at = Instant::now();
+        let drew = self.redraw_power_inner(true);
+        if drew {
+            self.anim_frame_at = Some(at);
+        }
+        drew
     }
 
     fn redraw_power_inner(&mut self, allow_cache: bool) -> bool {
@@ -4066,7 +4124,15 @@ impl App {
     }
 
     fn redraw_control_animation(&mut self) -> bool {
-        self.redraw_control_inner(true)
+        if !self.anim_frame_due {
+            return false;
+        }
+        let at = Instant::now();
+        let drew = self.redraw_control_inner(true);
+        if drew {
+            self.anim_frame_at = Some(at);
+        }
+        drew
     }
 
     fn redraw_control_inner(&mut self, allow_cache: bool) -> bool {
@@ -4652,6 +4718,7 @@ impl App {
             configured: false,
             layout: launcher::render::LauncherLayout::default(),
             card_cache: None,
+            cache_clean: false,
             pointer: (-1.0, -1.0),
             hover: None,
             applied_input: None,
@@ -4734,14 +4801,22 @@ impl App {
     }
 
     fn redraw_launcher(&mut self) -> bool {
-        self.redraw_launcher_inner()
+        self.redraw_launcher_inner(false)
     }
 
     fn redraw_launcher_animation(&mut self) -> bool {
-        self.redraw_launcher_inner()
+        if !self.anim_frame_due {
+            return false;
+        }
+        let at = Instant::now();
+        let drew = self.redraw_launcher_inner(true);
+        if drew {
+            self.anim_frame_at = Some(at);
+        }
+        drew
     }
 
-    fn redraw_launcher_inner(&mut self) -> bool {
+    fn redraw_launcher_inner(&mut self, allow_cache: bool) -> bool {
         let now = Instant::now();
         let Some((surface_w, surface_h, scale, full_w, full_h)) =
             self.launcher_surface.as_ref().and_then(|s| {
@@ -4775,24 +4850,47 @@ impl App {
             self.launcher.surface_ready(now);
         }
         let offset = self.launcher.card_offset(now);
+        let content_active = self.launcher.state.has_active_animation(now);
+        let reuse_cache = allow_cache
+            && !content_active
+            && self
+                .launcher_surface
+                .as_ref()
+                .is_some_and(|s| s.card_cache.is_some() && s.cache_clean);
         let reuse = self
             .launcher_surface
             .as_mut()
             .and_then(|s| s.card_cache.take());
         let focused = !self.launcher.closing && !self.state.locked;
-        let (pixmap, layout) = launcher::render::draw_launcher(
-            &self.launcher.state,
-            &self.state.theme,
-            &self.fonts,
-            &mut self.icons,
-            surface_w,
-            surface_h,
-            scale,
-            now,
-            offset,
-            focused,
-            reuse,
-        );
+        let (pixmap, layout) = if reuse_cache {
+            launcher::render::draw_launcher_cached(
+                &self.launcher.state,
+                &self.state.theme,
+                &self.fonts,
+                &mut self.icons,
+                surface_w,
+                surface_h,
+                scale,
+                now,
+                offset,
+                focused,
+                reuse,
+            )
+        } else {
+            launcher::render::draw_launcher(
+                &self.launcher.state,
+                &self.state.theme,
+                &self.fonts,
+                &mut self.icons,
+                surface_w,
+                surface_h,
+                scale,
+                now,
+                offset,
+                focused,
+                reuse,
+            )
+        };
         let blur = launcher::launcher_blur(
             self.state.theme.transparent,
             self.state.locked,
@@ -4808,6 +4906,7 @@ impl App {
         };
         surface.layout = layout;
         surface.card_cache = Some(pixmap);
+        surface.cache_clean = !content_active;
         let old_rect = surface.buffer_dirty[index];
         let patch = {
             let LauncherSurface {
@@ -5009,14 +5108,7 @@ impl App {
                 .is_some_and(|s| s.configured);
             let spatial_active =
                 ready && (self.launcher.open_pending || self.launcher.card_animating(now));
-            if spatial_active || outcome.redraw {
-                self.redraw_launcher_inner();
-            }
-            let still_spatial = self
-                .launcher_surface
-                .as_ref()
-                .is_some_and(|s| s.configured)
-                && (self.launcher.open_pending || self.launcher.card_animating(now));
+            let content_active = self.launcher.state.has_active_animation(now);
             let hold_active = self.launcher.state.hold.as_ref().is_some_and(|hold| {
                 !hold.fired
                     && matches!(
@@ -5024,9 +5116,23 @@ impl App {
                         launcher::state::HoldSource::Kbd | launcher::state::HoldSource::Mouse
                     )
             });
-            animating = still_spatial
-                || hold_active
-                || self.launcher.state.has_active_animation(now);
+            let animation_active = content_active || hold_active;
+            if outcome.redraw || content_active {
+                if !animation_active || self.anim_frame_due {
+                    let drew = self.redraw_launcher_inner(false);
+                    if drew && animation_active {
+                        self.anim_frame_at = Some(now);
+                    }
+                }
+            } else if spatial_active {
+                self.redraw_launcher_animation();
+            }
+            let still_spatial = self
+                .launcher_surface
+                .as_ref()
+                .is_some_and(|s| s.configured)
+                && (self.launcher.open_pending || self.launcher.card_animating(now));
+            animating = still_spatial || animation_active;
         }
         let delay = outcome.deadline.map(|deadline| {
             deadline
@@ -5526,7 +5632,15 @@ impl App {
     }
 
     fn redraw_settings_animation(&mut self) -> bool {
-        self.redraw_settings_inner(true)
+        if !self.anim_frame_due {
+            return false;
+        }
+        let at = Instant::now();
+        let drew = self.redraw_settings_inner(true);
+        if drew {
+            self.anim_frame_at = Some(at);
+        }
+        drew
     }
 
     fn redraw_settings_inner(&mut self, allow_cache: bool) -> bool {
@@ -6809,14 +6923,12 @@ impl App {
         let clock_tick = self.update_clock();
         let tick_start = Instant::now();
         let now = tick_start;
+        self.anim_frame_due = self.anim_frame_at.map_or(true, |at| {
+            now.saturating_duration_since(at) >= Duration::from_millis(16)
+        });
         self.flush_pending_redraws();
         let lock_delay = self.lock_tick(qh, now);
         let control_slider_delay = self.flush_control_sliders(now);
-        let frame_delay = || {
-            Duration::from_millis(16)
-                .saturating_sub(tick_start.elapsed())
-                .max(Duration::from_millis(1))
-        };
         let mut outcome = self.volume_osd.tick(now);
         if self.volume_osd.animating(now) {
             outcome.redraw = true;
@@ -7280,6 +7392,20 @@ impl App {
         if let Some(deadline) = keyboard_deadline {
             delay = delay.min(deadline.max(Duration::from_millis(1)));
         }
+        let anim_frame_at = self.anim_frame_at;
+        let frame_delay = || {
+            let now = Instant::now();
+            match anim_frame_at {
+                Some(at) if now < at + Duration::from_millis(16) => {
+                    (at + Duration::from_millis(16))
+                        .saturating_duration_since(now)
+                        .max(Duration::from_millis(1))
+                }
+                _ => Duration::from_millis(16)
+                    .saturating_sub(tick_start.elapsed())
+                    .max(Duration::from_millis(1)),
+            }
+        };
         if settings_animating {
             delay = delay.min(frame_delay());
         }
